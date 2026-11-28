@@ -123,6 +123,12 @@ impl HumanAuth {
                     return Err(AuthError::Denied);
                 }
             }
+            Payload::PlanActivation { .. } => {
+                // The exact reviewed draft must still be the project's head and
+                // no plan may already be active. Graph validity is rechecked by
+                // the activation transaction itself.
+                plan_revision(tx, project, payload).await?;
+            }
         }
         Ok(())
     }
@@ -357,6 +363,7 @@ impl HumanAuth {
             .deadline
             .min(expires)
             .min(r.try_get::<i64, _>("expires_at")?);
+        let mut activation_sequence = None;
         let sequence = match &action.payload {
             Payload::GitRepository { proposal, digest } => {
                 let deadline = crate::controller_keys::github_app::consent::apply(
@@ -493,6 +500,24 @@ impl HumanAuth {
                 }
                 None
             }
+            Payload::PlanActivation { .. } => {
+                let revision = plan_revision(&mut tx, p, &action.payload).await?;
+                // The exact-action id is the idempotent activation request; the
+                // verified human Owner is the recorded actor. No legacy
+                // owner_actor or PlanAuthorization callback is consulted.
+                let receipt = crate::activate_in(
+                    &mut tx,
+                    &revision,
+                    &RequestId::new(id.0.clone()).map_err(|_| AuthError::InvalidInput)?,
+                    &PrincipalId::new(s.user()?.to_owned()).map_err(|_| AuthError::InvalidInput)?,
+                    &crate::orchestration::planning::Assignments(self.planning.as_ref()),
+                    rolvya_plan_validator::Limits::default(),
+                )
+                .await
+                .map_err(|_| AuthError::Denied)?;
+                activation_sequence = Some(receipt.sequence);
+                None
+            }
         };
         one(sqlx::query("INSERT INTO human_owner_effects VALUES(?,?,?)")
             .bind(&id.0)
@@ -545,6 +570,7 @@ impl HumanAuth {
         Ok(GovernanceReceipt {
             action: id.clone(),
             financial_sequence: sequence,
+            activation_sequence,
         })
     }
     pub(in crate::controller_keys::human_auth::sessions) async fn hold_owner_actions(
@@ -865,4 +891,50 @@ impl HumanAuth {
             financial_sequence: sequence,
         })
     }
+}
+
+/// Current head draft exactly matching the payload, with no active plan.
+async fn plan_revision(
+    tx: &mut Transaction<'_, Sqlite>,
+    project: &ProjectId,
+    payload: &Payload,
+) -> Result<crate::Revision, AuthError> {
+    let Payload::PlanActivation {
+        plan_id,
+        version,
+        fingerprint,
+    } = payload
+    else {
+        return Err(AuthError::InvalidInput);
+    };
+    let row = sqlx::query("SELECT p.draft_plan_id,p.draft_version,v.fingerprint,v.state,EXISTS(SELECT 1 FROM plan_versions a WHERE a.project_id=p.project_id AND a.state='active') AS active FROM projects p LEFT JOIN plan_versions v ON v.project_id=p.project_id AND v.plan_id=p.draft_plan_id AND v.version=p.draft_version WHERE p.project_id=?")
+        .bind(project.as_str())
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(AuthError::Denied)?;
+    if row.try_get::<bool, _>("active")? {
+        return Err(AuthError::Conflict);
+    }
+    if row
+        .try_get::<Option<String>, _>("draft_plan_id")?
+        .as_deref()
+        != Some(plan_id.as_str())
+        || row.try_get::<Option<i64>, _>("draft_version")? != Some(*version)
+        || row.try_get::<Option<String>, _>("fingerprint")?.as_deref() != Some(fingerprint.as_str())
+        || row.try_get::<Option<String>, _>("state")?.as_deref() != Some("draft")
+    {
+        return Err(AuthError::StaleVersion);
+    }
+    Ok(crate::Revision {
+        key: rolvya_domain::plan::PlanKey {
+            project_id: project.clone(),
+            plan_id: rolvya_domain::ids::PlanId::new(plan_id.clone())
+                .map_err(|_| AuthError::InvalidInput)?,
+            version: rolvya_domain::ids::PlanVersion::new(
+                u64::try_from(*version).map_err(|_| AuthError::InvalidInput)?,
+            )
+            .map_err(|_| AuthError::InvalidInput)?,
+        },
+        fingerprint: fingerprint.clone(),
+    })
 }

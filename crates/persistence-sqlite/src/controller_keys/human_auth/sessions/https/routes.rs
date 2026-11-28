@@ -1,3 +1,4 @@
+use super::super::owner::PanelActionKind;
 use super::*;
 use axum::{Extension, body::to_bytes, extract::State};
 use serde::Deserialize;
@@ -281,12 +282,17 @@ impl HumanBrowserServer {
             response.headers_mut().append(header::SET_COOKIE, cookie);
             return Ok(response);
         }
-        let mut budget_command =
-            if project_resource == Some("budget") && method == axum::http::Method::POST {
-                Some(decode::<super::budget::Command>(&body)?)
-            } else {
-                None
-            };
+        let post = method == axum::http::Method::POST;
+        let mut budget_command = match project_resource {
+            Some("budget") if post => Some(OwnerCommand::Budget(decode(&body)?)),
+            Some("plan/activation") if post => Some(OwnerCommand::Plan(decode(&body)?)),
+            _ => None,
+        };
+        let mut plan_draft = if project_resource == Some("plan/draft") && post {
+            Some(decode::<super::plan::DraftInput>(&body)?)
+        } else {
+            None
+        };
         let login = matches!(
             path.as_str(),
             "/api/control/v1/auth/password"
@@ -327,7 +333,7 @@ impl HumanBrowserServer {
             | "/api/control/v1/auth/activity"
             | "/api/control/v1/auth/interaction" => Operation::Write,
             "/api/control/v1/auth/project-binding" => Operation::Write,
-            _ if budget_command.is_some() => Operation::Write,
+            _ if budget_command.is_some() || plan_draft.is_some() => Operation::Write,
             _ => Operation::Read,
         };
         if !login && (op == Operation::Read) != (method == axum::http::Method::GET) {
@@ -390,9 +396,7 @@ impl HumanBrowserServer {
                 "/api/control/v1/auth/password" => Some(TransportOperation::Password),
                 "/api/control/v1/auth/email" => Some(TransportOperation::IssueEmail),
                 "/api/control/v1/auth/email/confirm" => Some(TransportOperation::ConfirmEmail),
-                _ => budget_command
-                    .as_ref()
-                    .and_then(super::budget::Command::transport),
+                _ => budget_command.as_ref().and_then(OwnerCommand::transport),
             },
             peer: channel.peer,
             expires: now + if path.ends_with("/events") { 120 } else { 15 },
@@ -674,19 +678,36 @@ impl HumanBrowserServer {
                 let p =
                     rolvya_domain::ids::ProjectId::new(p).map_err(|_| AuthError::InvalidInput)?;
                 let handle = h.as_ref().ok_or(AuthError::Denied)?;
-                if kind == "budget" {
-                    return self
-                        .budget_command(
-                            handle,
-                            &p,
-                            budget_command.take().ok_or(AuthError::InvalidInput)?,
-                            context,
-                            &client,
-                        )
-                        .await;
+                match budget_command.take() {
+                    Some(OwnerCommand::Budget(command)) if kind == "budget" => {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
+                    Some(OwnerCommand::Plan(command)) if kind == "plan/activation" => {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
+                    Some(_) => return Err(AuthError::InvalidInput),
+                    None => {}
+                }
+                if kind == "plan/draft" {
+                    let input = plan_draft.take().ok_or(AuthError::InvalidInput)?;
+                    return self.plan_draft(handle, &p, input, context).await;
+                }
+                if kind == "plan/review" {
+                    return self.plan_review(handle, &p, context).await;
                 }
                 if let Some(id) = kind.strip_prefix("budget/") {
-                    return self.budget_status(handle, &p, id, context).await;
+                    return self
+                        .budget_status(handle, &p, id, context, PanelActionKind::Budget)
+                        .await;
+                }
+                if let Some(id) = kind.strip_prefix("plan/activation/") {
+                    return self
+                        .budget_status(handle, &p, id, context, PanelActionKind::PlanActivation)
+                        .await;
                 }
                 self.auth.inspect_session(handle, context).await?;
                 if paged {
@@ -767,5 +788,20 @@ impl HumanBrowserServer {
             StatusCode::OK,
             &serde_json::json!({"schema":1,"state":state}),
         ))
+    }
+}
+
+/// The only browser exact-action ceremonies: a budget increase or (RC-03) the
+/// first activation of the exact reviewed frozen plan.
+enum OwnerCommand {
+    Budget(super::budget::Command),
+    Plan(super::budget::Command<super::plan::PlanProposal>),
+}
+impl OwnerCommand {
+    fn transport(&self) -> Option<TransportOperation> {
+        match self {
+            Self::Budget(c) => c.transport(),
+            Self::Plan(c) => c.transport(),
+        }
     }
 }

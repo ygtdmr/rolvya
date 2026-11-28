@@ -391,11 +391,6 @@ impl PlanStore {
         authorization: &impl PlanAuthorization,
     ) -> Result<Revision, StoreError> {
         let revision = Revision::from_validated(plan);
-        let key = revision.key();
-        let number = version(key)?;
-        if plan.canonical_bytes().len() > MAX_CANONICAL_BYTES {
-            return Err(StoreError::Integrity);
-        }
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         authorize(
             &mut tx,
@@ -405,56 +400,7 @@ impl PlanStore {
             authorization,
         )
         .await?;
-        let head = head(&mut tx, &key.project_id).await?;
-        let existing=sqlx::query("SELECT fingerprint,canonical FROM plan_versions WHERE project_id=? AND plan_id=? AND version=?")
-            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).fetch_optional(&mut *tx).await?;
-        if let Some(row) = existing {
-            if row.try_get::<String, _>("fingerprint")? != revision.fingerprint
-                || row.try_get::<Vec<u8>, _>("canonical")? != plan.canonical_bytes()
-            {
-                return Err(StoreError::Conflict);
-            }
-            if head.as_ref() != Some(&revision) {
-                return Err(StoreError::StaleRevision);
-            }
-            tx.commit().await?;
-            return Ok(revision);
-        }
-        if head.as_ref() != expected {
-            return Err(StoreError::StaleRevision);
-        }
-        if active_exists(&mut tx, &key.project_id).await? {
-            return Err(StoreError::AlreadyActive);
-        }
-        if head
-            .as_ref()
-            .is_some_and(|h| h.key.plan_id == key.plan_id && h.key.version >= key.version)
-        {
-            return Err(StoreError::StaleRevision);
-        }
-        sqlx::query("INSERT INTO plan_versions(project_id,plan_id,version,fingerprint,canonical,state) VALUES (?,?,?,?,?,'draft')")
-            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(revision.fingerprint()).bind(plan.canonical_bytes()).execute(&mut *tx).await?;
-        let decoded: Envelope =
-            serde_json::from_slice(plan.canonical_bytes()).map_err(|_| StoreError::Integrity)?;
-        for task in &decoded.plan.tasks {
-            sqlx::query("INSERT INTO tasks(project_id,plan_id,version,task_id,parent_task_id,kind,definition) VALUES (?,?,?,?,?,?,?)")
-                .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(task.id.as_str())
-                .bind(task.parent.as_ref().map(|p|p.task_id.as_str()))
-                .bind(if task.kind==TaskKind::Group {"group"}else{"executable_leaf"})
-                .bind(serde_json::to_string(task).map_err(|_|StoreError::Integrity)?).execute(&mut *tx).await?;
-        }
-        for task in &decoded.plan.tasks {
-            for dependency in &task.dependencies {
-                sqlx::query("INSERT INTO task_dependencies(project_id,plan_id,version,predecessor_id,successor_id) VALUES (?,?,?,?,?)")
-                .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(dependency.task_id.as_str()).bind(task.id.as_str()).execute(&mut *tx).await?;
-            }
-        }
-        sqlx::query("UPDATE projects SET draft_plan_id=?,draft_version=? WHERE project_id=?")
-            .bind(key.plan_id.as_str())
-            .bind(number)
-            .bind(key.project_id.as_str())
-            .execute(&mut *tx)
-            .await?;
+        let revision = save_draft_in(&mut tx, plan, expected).await?;
         tx.commit().await?;
         Ok(revision)
     }
@@ -506,8 +452,6 @@ impl PlanStore {
         policy: &impl AssignmentPolicy,
         limits: Limits,
     ) -> Result<ActivationReceipt, StoreError> {
-        let key = revision.key();
-        let number = version(key)?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         authorize(
             &mut tx,
@@ -517,42 +461,9 @@ impl PlanStore {
             authorization,
         )
         .await?;
-        if let Some(row)=sqlx::query("SELECT sequence,plan_id,version,fingerprint,actor FROM activation_events WHERE project_id=? AND request_id=?")
-            .bind(key.project_id.as_str()).bind(request.as_str()).fetch_optional(&mut *tx).await? {
-            if row.try_get::<String,_>("plan_id")?!=key.plan_id.as_str()||row.try_get::<i64,_>("version")?!=number||row.try_get::<String,_>("fingerprint")?!=revision.fingerprint()||row.try_get::<String,_>("actor")?!=actor.as_str() {return Err(StoreError::IdempotencyConflict);}
-            let complete:i64=sqlx::query_scalar("SELECT count(*) FROM plan_versions v WHERE v.project_id=? AND v.plan_id=? AND v.version=? AND v.state='active' AND v.activated_event=? AND v.fingerprint=? AND (SELECT count(*) FROM task_runtime r WHERE r.project_id=v.project_id AND r.plan_id=v.plan_id AND r.version=v.version)=(SELECT count(*) FROM tasks t WHERE t.project_id=v.project_id AND t.plan_id=v.plan_id AND t.version=v.version)")
-                .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(row.try_get::<i64,_>("sequence")?).bind(revision.fingerprint()).fetch_one(&mut *tx).await?;
-            if complete!=1 {return Err(StoreError::Integrity);}
-            let receipt=ActivationReceipt{revision:revision.clone(),actor:actor.clone(),request_id:request.clone(),sequence:row.try_get("sequence")?};
-            tx.commit().await?;return Ok(receipt);
-        }
-        if head(&mut tx, &key.project_id).await?.as_ref() != Some(revision) {
-            return Err(StoreError::StaleRevision);
-        }
-        if active_exists(&mut tx, &key.project_id).await? {
-            return Err(StoreError::AlreadyActive);
-        }
-        let loaded = read_plan(&mut tx, key, policy, limits).await?;
-        if loaded.active || loaded.revision != *revision {
-            return Err(StoreError::StaleRevision);
-        }
-        sqlx::query("INSERT INTO task_runtime(project_id,plan_id,version,task_id,state) SELECT project_id,plan_id,version,task_id,'planned' FROM tasks WHERE project_id=? AND plan_id=? AND version=?")
-            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).execute(&mut *tx).await?;
-        let result=sqlx::query("INSERT INTO activation_events(project_id,plan_id,version,fingerprint,actor,request_id) VALUES (?,?,?,?,?,?)")
-            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(revision.fingerprint()).bind(actor.as_str()).bind(request.as_str()).execute(&mut *tx).await?;
-        let sequence = result.last_insert_rowid();
-        let updated=sqlx::query("UPDATE plan_versions SET state='active',activated_event=? WHERE project_id=? AND plan_id=? AND version=? AND state='draft'")
-            .bind(sequence).bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).execute(&mut *tx).await?;
-        if updated.rows_affected() != 1 {
-            return Err(StoreError::Integrity);
-        }
+        let receipt = activate_in(&mut tx, revision, request, actor, policy, limits).await?;
         tx.commit().await?;
-        Ok(ActivationReceipt {
-            revision: revision.clone(),
-            actor: actor.clone(),
-            request_id: request.clone(),
-            sequence,
-        })
+        Ok(receipt)
     }
     /// SQLite-supported consistent local snapshot, not an encrypted off-host backup.
     /// Destination must not exist. Failure leaves the file for operator diagnosis.
@@ -579,6 +490,118 @@ impl PlanStore {
         Ok(())
     }
 }
+/// Draft persistence inside a caller-owned writer transaction. The caller has
+/// already established authority; this performs no authorization of its own.
+pub(crate) async fn save_draft_in(
+    tx: &mut Transaction<'_, Sqlite>,
+    plan: &ValidatedPlan<'_>,
+    expected: Option<&Revision>,
+) -> Result<Revision, StoreError> {
+    let revision = Revision::from_validated(plan);
+    let key = revision.key();
+    let number = version(key)?;
+    if plan.canonical_bytes().len() > MAX_CANONICAL_BYTES {
+        return Err(StoreError::Integrity);
+    }
+    let head = head(tx, &key.project_id).await?;
+    let existing=sqlx::query("SELECT fingerprint,canonical FROM plan_versions WHERE project_id=? AND plan_id=? AND version=?")
+            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).fetch_optional(&mut **tx).await?;
+    if let Some(row) = existing {
+        if row.try_get::<String, _>("fingerprint")? != revision.fingerprint
+            || row.try_get::<Vec<u8>, _>("canonical")? != plan.canonical_bytes()
+        {
+            return Err(StoreError::Conflict);
+        }
+        if head.as_ref() != Some(&revision) {
+            return Err(StoreError::StaleRevision);
+        }
+        return Ok(revision);
+    }
+    if head.as_ref() != expected {
+        return Err(StoreError::StaleRevision);
+    }
+    if active_exists(tx, &key.project_id).await? {
+        return Err(StoreError::AlreadyActive);
+    }
+    if head
+        .as_ref()
+        .is_some_and(|h| h.key.plan_id == key.plan_id && h.key.version >= key.version)
+    {
+        return Err(StoreError::StaleRevision);
+    }
+    sqlx::query("INSERT INTO plan_versions(project_id,plan_id,version,fingerprint,canonical,state) VALUES (?,?,?,?,?,'draft')")
+            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(revision.fingerprint()).bind(plan.canonical_bytes()).execute(&mut **tx).await?;
+    let decoded: Envelope =
+        serde_json::from_slice(plan.canonical_bytes()).map_err(|_| StoreError::Integrity)?;
+    for task in &decoded.plan.tasks {
+        sqlx::query("INSERT INTO tasks(project_id,plan_id,version,task_id,parent_task_id,kind,definition) VALUES (?,?,?,?,?,?,?)")
+                .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(task.id.as_str())
+                .bind(task.parent.as_ref().map(|p|p.task_id.as_str()))
+                .bind(if task.kind==TaskKind::Group {"group"}else{"executable_leaf"})
+                .bind(serde_json::to_string(task).map_err(|_|StoreError::Integrity)?).execute(&mut **tx).await?;
+    }
+    for task in &decoded.plan.tasks {
+        for dependency in &task.dependencies {
+            sqlx::query("INSERT INTO task_dependencies(project_id,plan_id,version,predecessor_id,successor_id) VALUES (?,?,?,?,?)")
+                .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(dependency.task_id.as_str()).bind(task.id.as_str()).execute(&mut **tx).await?;
+        }
+    }
+    sqlx::query("UPDATE projects SET draft_plan_id=?,draft_version=? WHERE project_id=?")
+        .bind(key.plan_id.as_str())
+        .bind(number)
+        .bind(key.project_id.as_str())
+        .execute(&mut **tx)
+        .await?;
+    Ok(revision)
+}
+/// Activation inside a caller-owned writer transaction. The caller has already
+/// established authority; `actor` is recorded in the append-only receipt.
+pub(crate) async fn activate_in(
+    tx: &mut Transaction<'_, Sqlite>,
+    revision: &Revision,
+    request: &RequestId,
+    actor: &PrincipalId,
+    policy: &impl AssignmentPolicy,
+    limits: Limits,
+) -> Result<ActivationReceipt, StoreError> {
+    let key = revision.key();
+    let number = version(key)?;
+    if let Some(row)=sqlx::query("SELECT sequence,plan_id,version,fingerprint,actor FROM activation_events WHERE project_id=? AND request_id=?")
+            .bind(key.project_id.as_str()).bind(request.as_str()).fetch_optional(&mut **tx).await? {
+            if row.try_get::<String,_>("plan_id")?!=key.plan_id.as_str()||row.try_get::<i64,_>("version")?!=number||row.try_get::<String,_>("fingerprint")?!=revision.fingerprint()||row.try_get::<String,_>("actor")?!=actor.as_str() {return Err(StoreError::IdempotencyConflict);}
+            let complete:i64=sqlx::query_scalar("SELECT count(*) FROM plan_versions v WHERE v.project_id=? AND v.plan_id=? AND v.version=? AND v.state='active' AND v.activated_event=? AND v.fingerprint=? AND (SELECT count(*) FROM task_runtime r WHERE r.project_id=v.project_id AND r.plan_id=v.plan_id AND r.version=v.version)=(SELECT count(*) FROM tasks t WHERE t.project_id=v.project_id AND t.plan_id=v.plan_id AND t.version=v.version)")
+                .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(row.try_get::<i64,_>("sequence")?).bind(revision.fingerprint()).fetch_one(&mut **tx).await?;
+            if complete!=1 {return Err(StoreError::Integrity);}
+            let receipt=ActivationReceipt{revision:revision.clone(),actor:actor.clone(),request_id:request.clone(),sequence:row.try_get("sequence")?};
+            return Ok(receipt);
+        }
+    if head(tx, &key.project_id).await?.as_ref() != Some(revision) {
+        return Err(StoreError::StaleRevision);
+    }
+    if active_exists(tx, &key.project_id).await? {
+        return Err(StoreError::AlreadyActive);
+    }
+    let loaded = read_plan(tx, key, policy, limits).await?;
+    if loaded.active || loaded.revision != *revision {
+        return Err(StoreError::StaleRevision);
+    }
+    sqlx::query("INSERT INTO task_runtime(project_id,plan_id,version,task_id,state) SELECT project_id,plan_id,version,task_id,'planned' FROM tasks WHERE project_id=? AND plan_id=? AND version=?")
+            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).execute(&mut **tx).await?;
+    let result=sqlx::query("INSERT INTO activation_events(project_id,plan_id,version,fingerprint,actor,request_id) VALUES (?,?,?,?,?,?)")
+            .bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).bind(revision.fingerprint()).bind(actor.as_str()).bind(request.as_str()).execute(&mut **tx).await?;
+    let sequence = result.last_insert_rowid();
+    let updated=sqlx::query("UPDATE plan_versions SET state='active',activated_event=? WHERE project_id=? AND plan_id=? AND version=? AND state='draft'")
+            .bind(sequence).bind(key.project_id.as_str()).bind(key.plan_id.as_str()).bind(number).execute(&mut **tx).await?;
+    if updated.rows_affected() != 1 {
+        return Err(StoreError::Integrity);
+    }
+    Ok(ActivationReceipt {
+        revision: revision.clone(),
+        actor: actor.clone(),
+        request_id: request.clone(),
+        sequence,
+    })
+}
 async fn authorize(
     tx: &mut Transaction<'_, Sqlite>,
     actor: &PrincipalId,
@@ -592,7 +615,15 @@ async fn authorize(
         .await?
         .ok_or(StoreError::NotFound)?;
     let owner = PrincipalId::new(owner).map_err(|_| StoreError::Integrity)?;
-    if actor != &owner || !policy.permits(&owner, actor, revision, operation) {
+    // A human-bound project's plans are drafted and activated only through the
+    // authenticated human Owner path; legacy owner_actor callbacks cannot.
+    let human: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM human_project_bindings WHERE project_id=?)",
+    )
+    .bind(revision.key.project_id.as_str())
+    .fetch_one(&mut **tx)
+    .await?;
+    if human || actor != &owner || !policy.permits(&owner, actor, revision, operation) {
         return Err(StoreError::Forbidden);
     }
     Ok(())

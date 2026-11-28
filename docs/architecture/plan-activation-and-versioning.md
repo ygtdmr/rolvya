@@ -67,6 +67,8 @@ Proposed Rust service entrypoint: `activate_plan(project, expected_plan_version,
 
 Plan activation and **billable task admission** are distinct operations. Activation need not itself spend money; the scheduler must still check budget on every billable attempt.
 
+**Implemented (RC-03, human-bound projects):** first activation is an exact human Owner action (`PlanActivation { plan_id, version, fingerprint }`) consumed with a fresh five-minute proof inside the same SQLite transaction as the existing activation (`activate_in`); the action id is the idempotent request and the verified human Owner the recorded actor. Legacy `owner_actor` policy callbacks cannot draft or activate a human-bound project. One active plan per project; supersession remains unimplemented. See [installed Owner planning](../development/installed-owner-planning.md).
+
 ## Scope changes discovered after activation
 
 Workers may report unplanned requirements and classify them as blockers. The main agent may describe a **new plan proposal** outside the active run but **must not mutate** the activated task graph, create new child tasks in it or relabel the failure as a success. Existing validated artifacts and expenses remain attributed to the old version.

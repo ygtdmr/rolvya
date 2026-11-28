@@ -239,3 +239,4 @@ Use explicit labels: **Approved**, **Proposed**, **Open**, **Implemented**, **Ve
 - [Release candidate validation](development/release-candidate-validation.md) — G1-12 build tooling, artifact/SBOM inspection, installed operator-prefix evidence and explicit incomplete offline/system acceptance.
 - [Dependency advisory hygiene](development/dependency-advisories.md) — RC-01 full-lock RustSec/Dependabot/npm audit state, scoped exceptions and removal conditions.
 - [Installed runtime composition](development/installed-runtime.md) — RC-02 closed control-loop supervisor, heartbeat liveness, restart/SIGKILL guarantees and limitations.
+- [Installed Owner planning and first activation](development/installed-owner-planning.md) — RC-03 planner boundary, Owner draft/review REST, exact-action first activation, legacy bypass closure and limitations.

@@ -520,6 +520,8 @@ pub struct HumanAuth {
     browser_authority: Arc<dyn sessions::BrowserAuthority>,
     incident_authority: Arc<dyn sessions::IncidentAuthority>,
     project_binding: Arc<dyn sessions::owner::ProjectBindingAuthority>,
+    /// RC-03 main planner and its assignment policy; closed in production.
+    planning: Arc<dyn crate::orchestration::planning::PlanningAuthority>,
     #[cfg(test)]
     hook: Box<dyn Fn(Checkpoint) -> Result<(), AuthError> + Send + Sync>,
 }
@@ -547,6 +549,7 @@ impl HumanAuth {
             browser_authority: Arc::new(Unimplemented),
             incident_authority: Arc::new(Unimplemented),
             project_binding: Arc::new(Unimplemented),
+            planning: Arc::new(crate::orchestration::planning::ClosedPlanning),
             #[cfg(test)]
             hook: Box::new(|_| Ok(())),
         })

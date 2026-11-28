@@ -3,6 +3,7 @@
 use super::*;
 use rolvya_domain::plan::{AccessMode, PlannedTask};
 mod budget;
+pub(in crate::controller_keys::human_auth) use budget::PanelActionKind;
 mod connections;
 mod financial;
 mod operational;

@@ -10,9 +10,26 @@ pub(in crate::controller_keys::human_auth) struct PanelBudgetAction {
     pub totp: bool,
     pub proof_expires_at: Option<i64>,
     pub financial_sequence: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation_sequence: Option<i64>,
+}
+/// The only exact-action kinds the browser panel may drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::controller_keys::human_auth) enum PanelActionKind {
+    Budget,
+    PlanActivation,
+}
+impl PanelActionKind {
+    pub(in crate::controller_keys::human_auth) fn admits(self, a: &OwnerAction) -> bool {
+        match self {
+            Self::Budget => matches!(a.payload, Payload::Budget { .. }),
+            Self::PlanActivation => matches!(a.payload, Payload::PlanActivation { .. }),
+        }
+    }
 }
 impl HumanAuth {
-    pub(in crate::controller_keys::human_auth) async fn panel_budget_action(
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::controller_keys::human_auth) async fn panel_owner_action(
         &self,
         h: &SessionHandle,
         p: &ProjectId,
@@ -20,6 +37,7 @@ impl HumanAuth {
         expected: Option<&OwnerAction>,
         c: &BrowserContext,
         op: Operation,
+        kind: PanelActionKind,
     ) -> Result<Option<PanelBudgetAction>, AuthError> {
         let (mut tx, f, now) = self.browser_transaction(c, op).await?;
         // Separate session denial from project/role denial without reading a
@@ -52,6 +70,7 @@ impl HumanAuth {
             totp: flags.try_get("factor_required")?,
             proof_expires_at: None,
             financial_sequence: None,
+            activation_sequence: None,
         };
         if let Some(id) = id {
             let r =
@@ -71,7 +90,7 @@ impl HumanAuth {
                 return Err(AuthError::Denied);
             }
             let action = OwnerAction::decode(r.try_get("payload")?)?;
-            if !matches!(action.payload, Payload::Budget { .. }) {
+            if !kind.admits(&action) {
                 return Err(AuthError::Denied);
             }
             if let Some(expected) = expected {
@@ -112,6 +131,17 @@ impl HumanAuth {
                 .map(|r| r.try_get("financial_sequence"))
                 .transpose()?
                 .flatten();
+            if kind == PanelActionKind::PlanActivation && result.state == "committed" {
+                let sequence: i64 = sqlx::query_scalar(
+                    "SELECT sequence FROM activation_events WHERE project_id=? AND request_id=?",
+                )
+                .bind(p.as_str())
+                .bind(id.as_str())
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AuthError::Storage)?;
+                result.activation_sequence = Some(sequence);
+            }
         }
         self.session_checkpoint(
             c,

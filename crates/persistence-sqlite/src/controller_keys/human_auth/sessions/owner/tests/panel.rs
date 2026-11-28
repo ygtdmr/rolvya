@@ -155,25 +155,29 @@ async fn activate(f: &Fixture) -> String {
         rolvya_plan_validator::Limits::default(),
     )
     .unwrap();
+    // Fixture state only: a frozen active plan seeded directly through the
+    // transaction-level store. Human-bound activation authority itself is
+    // covered by `owner::tests::plan`; the public legacy path refuses it.
     let actor = PrincipalId::new("legacy-only-actor").unwrap();
-    let revision =
+    let mut tx =
         f.s.a
             .store
-            .save_draft(&valid, None, &actor, &PanelFixturePolicy)
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
             .await
             .unwrap();
-    f.s.a
-        .store
-        .activate(
-            &revision,
-            &request(),
-            &actor,
-            &PanelFixturePolicy,
-            &PanelFixturePolicy,
-            rolvya_plan_validator::Limits::default(),
-        )
-        .await
-        .unwrap();
+    let revision = crate::save_draft_in(&mut tx, &valid, None).await.unwrap();
+    crate::activate_in(
+        &mut tx,
+        &revision,
+        &request(),
+        &actor,
+        &PanelFixturePolicy,
+        rolvya_plan_validator::Limits::default(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
     revision.fingerprint().to_owned()
 }
 #[tokio::test]
