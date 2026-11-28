@@ -19,8 +19,25 @@ pub struct DeploymentConfig {
     pub tls_key: PathBuf,
     pub support_url: Option<String>,
     pub email: Option<super::super::human_auth::operational_mail::SmtpConfiguration>,
+    /// RC-04 offline-validation marker. The field exists only in the offline
+    /// build; the production parser rejects it as an unknown field.
+    #[cfg(feature = "offline-validation")]
+    #[serde(default)]
+    pub offline_validation: bool,
 }
 impl DeploymentConfig {
+    /// Whether this is an RC-04 offline-validation configuration. Always
+    /// `false` in a build without the feature, where the marker cannot parse.
+    pub fn is_offline_validation(&self) -> bool {
+        #[cfg(feature = "offline-validation")]
+        {
+            self.offline_validation
+        }
+        #[cfg(not(feature = "offline-validation"))]
+        {
+            false
+        }
+    }
     /// Configuration is host policy, never proof of human/provider/billing authority.
     pub fn validate(&self) -> Result<(), OperationError> {
         let invalid = OperationError::InvalidConfiguration;
@@ -52,6 +69,19 @@ impl DeploymentConfig {
                 || u.host_str().is_none()
                 || !u.username().is_empty()
                 || u.password().is_some()
+            {
+                return Err(invalid);
+            }
+        }
+        #[cfg(feature = "offline-validation")]
+        if self.offline_validation {
+            // Offline runs are loopback-only and carry no production delivery
+            // or support endpoints.
+            let local = matches!(origin.host_str(), Some("localhost" | "127.0.0.1"));
+            if !local
+                || !self.listen.ip().is_loopback()
+                || self.email.is_some()
+                || self.support_url.is_some()
             {
                 return Err(invalid);
             }

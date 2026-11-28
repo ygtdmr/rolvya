@@ -247,6 +247,27 @@ pub(crate) fn run(dist: &Path, sha: &str) -> Result<Value> {
         true,
     )?;
     runner.call("setup-replay-denied", &["prepare-setup", cfg], &[], false)?;
+    // RC-04: the packaged production binary is built without the
+    // offline-validation feature and must refuse an offline-validation
+    // configuration, even a well-formed loopback one.
+    let mut offline = original.value.clone();
+    offline["offline_validation"] = json!(true);
+    offline["canonical_origin"] = json!("https://localhost:8443");
+    offline["listen"] = json!("127.0.0.1:8443");
+    let offline_config = original.root.path().join("config/offline-validation.json");
+    private(
+        &offline_config,
+        &serde_json::to_vec(&offline).map_err(|_| "fixture config serialization failed")?,
+    )?;
+    runner.call(
+        "offline-profile-refused-by-production",
+        &[
+            "readiness",
+            offline_config.to_str().ok_or("invalid fixture path")?,
+        ],
+        &[],
+        false,
+    )?;
     let password = Zeroizing::new(String::from("Fixture-only independent enrollment!9382"));
     #[derive(Serialize)]
     struct HumanInput<'a> {

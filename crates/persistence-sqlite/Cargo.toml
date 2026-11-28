@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# RC-04 offline-validation authorities. Never enabled for the packaged
+# production controller; only the separate rolvya-controller-offline binary.
+offline-validation = []
+
 [dependencies]
 aws-config.workspace = true
 aws-sdk-ecs.workspace = true

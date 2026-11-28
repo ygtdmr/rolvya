@@ -9,6 +9,8 @@ use std::{
 mod backup;
 mod config;
 pub(crate) mod files;
+#[cfg(feature = "offline-validation")]
+mod offline;
 pub(crate) mod operator;
 mod qualification;
 mod recovery;

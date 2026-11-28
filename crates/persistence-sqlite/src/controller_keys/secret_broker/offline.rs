@@ -1,0 +1,124 @@
+//! RC-04 offline-validation credential intake. Compiled only with the
+//! `offline-validation` feature. Production keeps `Unimplemented`: a production
+//! Broker intake authority is open P0 Broker work (OQ-005), not RC-04.
+//!
+//! The offline authority admits only host-operator connection creation and
+//! first storage for `offline-` scopes in API-key mode. Everything else (reads,
+//! replacement, revocation, recovery export) stays unavailable. The secret value
+//! is still encrypted and audited by the production Broker code.
+use super::*;
+
+/// The only principal the offline intake accepts; never a human identity.
+pub const OFFLINE_OPERATOR: &str = "offline-host-operator";
+
+struct OfflineIntake;
+impl HumanAuthority for OfflineIntake {
+    fn check(&self, c: &AdminContext<'_>) -> Result<(), BrokerError> {
+        let scope = c.scope;
+        let offline = [
+            scope.connection.as_str(),
+            scope.account.as_str(),
+            scope.provider.as_str(),
+        ]
+        .into_iter()
+        .all(|s| s.starts_with("offline-"));
+        let record = match (c.action, c.record) {
+            (BrokerAction::CreateConnection, None) => true,
+            (BrokerAction::Store, Some(r)) => {
+                r.connection == *scope
+                    && r.record.as_str().starts_with("offline-")
+                    && r.purpose.as_str() == "offline-model"
+            }
+            _ => false,
+        };
+        if c.request.actor.as_str() != OFFLINE_OPERATOR
+            || !offline
+            || scope.mode != ProviderMode::ApiKey
+            || !record
+        {
+            return Err(BrokerError::Forbidden);
+        }
+        Ok(())
+    }
+}
+
+impl SecretBroker {
+    /// Production Broker storage, encryption and audit with offline intake only.
+    pub async fn open_offline(bootstrap: &ControllerBootstrap) -> Result<Self, BrokerError> {
+        let mut broker = Self::open(bootstrap).await?;
+        broker.human = Arc::new(OfflineIntake);
+        Ok(broker)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn scope(prefix: &str) -> ConnectionScope {
+        ConnectionScope {
+            project: ProjectId::new("project-o").unwrap(),
+            connection: ConnectionId::new(format!("{prefix}connection")).unwrap(),
+            account: AccountId::new(format!("{prefix}account")).unwrap(),
+            provider: ProviderId::new(format!("{prefix}provider")).unwrap(),
+            mode: ProviderMode::ApiKey,
+        }
+    }
+    fn check(
+        actor: &str,
+        scope: &ConnectionScope,
+        action: BrokerAction,
+        record: Option<&RecordScope>,
+    ) -> Result<(), BrokerError> {
+        let request = AdminRequest {
+            actor: PrincipalId::new(actor).unwrap(),
+            request_id: RequestId::new("request-1").unwrap(),
+        };
+        OfflineIntake.check(&AdminContext {
+            request: &request,
+            scope,
+            record,
+            action,
+            version: SecretVersion(1),
+            commitment: &[0; 32],
+        })
+    }
+    #[test]
+    fn offline_intake_accepts_only_operator_creation_and_first_store_of_offline_scopes() {
+        let s = scope("offline-");
+        let record = RecordScope {
+            connection: s.clone(),
+            record: RecordId::new("offline-credential").unwrap(),
+            purpose: SecretPurpose::new("offline-model").unwrap(),
+        };
+        assert!(check(OFFLINE_OPERATOR, &s, BrokerAction::CreateConnection, None).is_ok());
+        assert!(check(OFFLINE_OPERATOR, &s, BrokerAction::Store, Some(&record)).is_ok());
+        // Any other actor, scope, mode, purpose or action is refused.
+        assert!(check("owner", &s, BrokerAction::CreateConnection, None).is_err());
+        let real = scope("real-");
+        assert!(
+            check(
+                OFFLINE_OPERATOR,
+                &real,
+                BrokerAction::CreateConnection,
+                None
+            )
+            .is_err()
+        );
+        let mut cli = s.clone();
+        cli.mode = ProviderMode::CliSubscription;
+        assert!(check(OFFLINE_OPERATOR, &cli, BrokerAction::CreateConnection, None).is_err());
+        let mut purpose = record.clone();
+        purpose.purpose = SecretPurpose::new("model-api").unwrap();
+        assert!(check(OFFLINE_OPERATOR, &s, BrokerAction::Store, Some(&purpose)).is_err());
+        for action in [
+            BrokerAction::ReadMetadata,
+            BrokerAction::Replace,
+            BrokerAction::Revoke,
+            BrokerAction::Use,
+            BrokerAction::VerifyIntegrity,
+            BrokerAction::ExportRecovery,
+        ] {
+            assert!(check(OFFLINE_OPERATOR, &s, action, Some(&record)).is_err());
+        }
+    }
+}

@@ -117,6 +117,24 @@ fn lower_hex_64(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 impl OwnerAction {
+    /// Exact prepared provider connection proposal (RC-04 browser consent).
+    pub fn provider_connection(proposal: &str, digest: &str) -> Result<Self, AuthError> {
+        let action = Self {
+            payload: Payload::ProviderConnection {
+                proposal: proposal.to_owned(),
+                digest: digest.to_owned(),
+            },
+        };
+        action.validate()?;
+        Ok(action)
+    }
+    /// The prepared proposal id and digest of a provider connection action.
+    pub fn provider_proposal(&self) -> Option<(&str, &str)> {
+        match &self.payload {
+            Payload::ProviderConnection { proposal, digest } => Some((proposal, digest)),
+            _ => None,
+        }
+    }
     /// Exact plan identity and canonical fingerprint the Owner reviewed.
     pub fn plan_activation(
         plan_id: &rolvya_domain::ids::PlanId,

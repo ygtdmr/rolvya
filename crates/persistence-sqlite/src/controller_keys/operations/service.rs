@@ -66,6 +66,51 @@ impl ControllerService {
         let identity = tls_identity(&operator.config)?;
         Self::build(operator, identity, assets, None, None).await
     }
+    /// RC-04 offline-validation composition. Exists only in the offline build.
+    /// Loopback-only TLS without WebPKI trust, the offline planner, and the
+    /// offline runtime over the production registry with the offline
+    /// entitlement verifier. Persistent-storage qualification is not required:
+    /// offline runs may use disposable storage.
+    #[cfg(feature = "offline-validation")]
+    pub async fn prepare_offline(config: DeploymentConfig) -> Result<Self, OperationError> {
+        use crate::controller_keys::provider_accounts::ProviderRegistry;
+        use crate::offline::{OfflinePlanner, OfflineRuntime};
+        if !config.is_offline_validation() {
+            return Err(OperationError::InvalidConfiguration);
+        }
+        let operator = HostOperator::open_existing(config).await?;
+        let key = operator
+            .bootstrap
+            .load_existing()
+            .await
+            .map_err(|_| OperationError::RecoveryRequired)?;
+        drop(key);
+        let assets = validated_assets(&operator.config).await?;
+        let identity = offline_tls_identity(&operator.config)?;
+        let registry = std::sync::Arc::new(
+            ProviderRegistry::open_offline(&operator.bootstrap)
+                .await
+                .map_err(|_| OperationError::RecoveryRequired)?,
+        );
+        let supervisor = RuntimeSupervisor::new(
+            operator.store.clone(),
+            OfflineRuntime::new(registry.clone()),
+            crate::admission::SystemClock,
+            RuntimeConfig::default(),
+        )
+        .map_err(|_| OperationError::InvalidConfiguration)?;
+        let mut service = Self::build(
+            operator,
+            identity,
+            assets,
+            Some(launcher(supervisor)),
+            Some(std::sync::Arc::new(OfflinePlanner)),
+        )
+        .await?;
+        HumanBrowserServer::install_provider_registry(&mut service.server, registry)
+            .map_err(|_| OperationError::Unavailable)?;
+        Ok(service)
+    }
     /// Production composes only [`ClosedRuntime`] and [`ClosedPlanning`]: the loop runs, admits nothing.
     async fn build(
         operator: HostOperator,
@@ -330,6 +375,21 @@ fn tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationEr
             .ok_or(OperationError::InvalidConfiguration)?,
     )
     .map_err(|_| OperationError::Unauthorized)
+}
+#[cfg(feature = "offline-validation")]
+fn offline_tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationError> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let mut chain = Vec::new();
+    for path in &config.certificate_chain {
+        chain.push(CertificateDer::from(
+            files::private_file(path, 16384)?.to_vec(),
+        ));
+    }
+    let key_bytes = files::private_file(&config.tls_key, 16384)?;
+    let key = PrivateKeyDer::try_from(&key_bytes[..])
+        .map_err(|_| OperationError::InvalidConfiguration)?
+        .clone_key();
+    ServerIdentity::offline(chain, key).map_err(|_| OperationError::InvalidConfiguration)
 }
 async fn validated_assets(config: &DeploymentConfig) -> Result<BrowserAssets, OperationError> {
     if asset_digest(&config.assets)? != config.asset_sha256 {

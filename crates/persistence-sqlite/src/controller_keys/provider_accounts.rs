@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 use std::{future::Future, pin::Pin, sync::Arc};
 pub(crate) mod gate;
+#[cfg(feature = "offline-validation")]
+pub mod offline;
 mod reconciliation;
 pub(in crate::controller_keys) mod store;
 use reconciliation::ReconciliationAuthority;
@@ -286,6 +288,10 @@ enum EvidenceSource {
     Provider,
     #[cfg(test)]
     Synthetic,
+    /// RC-04 offline-validation attestation. A production build cannot even
+    /// deserialize an entitlement carrying it.
+    #[cfg(feature = "offline-validation")]
+    Offline,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -492,6 +498,19 @@ impl ProviderRegistry {
         r: &ConnectionRecord,
         g: &ProjectGrant,
     ) -> Result<String, RegistryError> {
+        scope_digest(id, r, g)
+    }
+    fn mac(&self, domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+        mac(&self.key, domain, parts)
+    }
+}
+/// Exact connection/grant scope bound into an entitlement.
+fn scope_digest(
+    id: &ConnectionId,
+    r: &ConnectionRecord,
+    g: &ProjectGrant,
+) -> Result<String, RegistryError> {
+    {
         Ok(hex(&Sha256::digest(encode(&(
             1,
             id,
@@ -506,9 +525,6 @@ impl ProviderRegistry {
             &r.models,
             (&g.project, g.consent_version, &g.credential, &g.models),
         ))?)))
-    }
-    fn mac(&self, domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-        mac(&self.key, domain, parts)
     }
 }
 /// Composes existing independent scheduling/budget policy with opaque DB-backed

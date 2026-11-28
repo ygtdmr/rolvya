@@ -118,6 +118,8 @@ pub mod admission;
 pub mod controller_keys;
 pub use controller_keys::{human_auth, secret_broker};
 pub mod finance;
+#[cfg(feature = "offline-validation")]
+pub mod offline;
 pub mod orchestration;
 pub mod worker_control;
 pub mod worker_simulation;

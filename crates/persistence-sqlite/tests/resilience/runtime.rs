@@ -11,14 +11,14 @@ use tokio::sync::watch;
 /// Test-only synthetic runtime: one project, existing deterministic authority.
 struct Synthetic {
     project: ProjectId,
-    authority: Authority,
+    authority: Arc<Authority>,
     panic_once: AtomicBool,
 }
 impl Synthetic {
     fn new(authority: Authority) -> Self {
         Self {
             project: ProjectId::new("project").unwrap(),
-            authority,
+            authority: Arc::new(authority),
             panic_once: AtomicBool::new(false),
         }
     }
@@ -28,11 +28,11 @@ impl RuntimeAuthority for Synthetic {
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Synthetic
     }
-    fn for_project(&self, project: &ProjectId) -> Option<&Authority> {
+    fn for_project(&self, project: &ProjectId, _: &PrincipalId) -> Option<Arc<Authority>> {
         if self.panic_once.swap(false, Ordering::SeqCst) {
             panic!("injected supervisor tick panic");
         }
-        (*project == self.project).then_some(&self.authority)
+        (*project == self.project).then(|| self.authority.clone())
     }
 }
 fn config() -> RuntimeConfig {

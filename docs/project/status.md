@@ -2,7 +2,32 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## RC-03 panel plan review and activation — PR 2 (2026-11-28; branch, not merged)
+## RC-04 offline-validation profile — PR 1 (2026-11-29; branch, not merged)
+
+Branch `codex/rc-04-offline-profile` is PR 1 of 4 for [#48](https://github.com/ygtdmr/rolvya/issues/48).
+
+Owner-selected design (2026-11-29): a separate `offline-validation` Cargo feature and `rolvya-controller-offline` binary, and four vertical PRs. Credential intake follows the design the Owner delegated: the host supplies the credential on stdin and the Owner consents in the browser. The packaged production controller is built without the feature, so it contains no offline authority. Each entry point refuses the other profile's configuration. The release installed-prefix stage `offline-profile-refused-by-production` proves this against the packaged binary.
+
+The offline binary composes:
+- `OfflinePlanner`;
+- `OfflineRuntime`/`OfflineAuthority` over the **production** provider registry with an offline entitlement verifier (`EvidenceSource::Offline`, feature-only);
+- a Broker intake authority limited to `offline-host-operator` creation and first store of `offline-` scopes;
+- loopback TLS without WebPKI trust.
+
+Both binaries now have Owner provider-consent REST: `connections/provider/prepare`, the shared ceremony at `connections/provider`, and `connections/provider/verify`. Production installs no registry, so verification is unavailable there. RC-02's `RuntimeAuthority::for_project` now receives each project's recorded scheduler principal. No migration.
+
+The criterion moved from #47 is now met: the real `prepare_offline` composition admits the first task through production admission. The evidence is a provider capacity reservation and ledger events, after login, binding, draft, activation, host intake, Owner consent and offline verification. With an activated plan and a budget but no verified provider, nothing is admitted.
+
+Local verification in Docker (`rust:1.99.1-bookworm`, non-root uid 1000, ext4 volume): `python3 .github/scripts/ci.py rust` exit 0, with fmt, clippy `-D warnings` and `--all-features`. **1,060 unique tests passed** (1,056 + 4 new: offline journey, loopback marker, Broker intake refusals, verifier identity); 0 failed, 1 ignored. The controller's CLI unit test now runs once per binary, so 1,061 executions in total. Not run locally: the release installed-prefix stage (it needs the packaged build; CI runs it), frontend jobs (no web change) and CodeQL. Spend: zero.
+
+Findings recorded, not fixed:
+- The production Broker intake authority is still `Unimplemented` (open P0, OQ-005).
+- There is no host command to create a project row.
+- The initial budget ceiling still has no browser path.
+
+See [offline-validation profile](../development/offline-validation-profile.md).
+
+## RC-03 panel plan review and activation — PR 2 (2026-11-28; merged in PR #67 at `edff43c`)
 
 Branch `codex/rc-03-panel-plan-activation` is PR 2 of 2 for [#47](https://github.com/ygtdmr/rolvya/issues/47). When an authorized project has no snapshot, the panel reads the Owner-only `plan/review`. It then shows one of three views: a bounded draft request, the frozen plan under review with an exact activation, or, for non-Owners, "Awaiting Owner plan activation". The review uses the shared `TaskGraph`/`TaskTree`/`DataTable`/`Metric` Elements. The budget fresh-proof ceremony is extracted into one shared Element (`useExactAction`/`ExactActionSteps`) that both budget and plan activation use, with the budget wording unchanged. A committed activation refreshes into the ordinary snapshot. No backend authority changes; the Rust browser driver gains a test-only `ROLVYA_BROWSER_FIXTURE_PLANNING` synthetic planner. Initial budget setup stays out of scope: it is not an existing approved flow and depends on the open currency policy ([approval workflow](../architecture/approval-workflow.md)). See [installed Owner planning — Panel](../development/installed-owner-planning.md#panel).
 
