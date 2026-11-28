@@ -1,11 +1,11 @@
 ---
-status: Implemented backend (PR 1 of 2); planner closed in production, synthetic planner test-only until RC-04; panel review UI is PR 2
+status: Implemented backend (PR 1, #66) and Connected Control review/activation panel (PR 2); planner closed in production, synthetic planner test-only until RC-04
 issue: https://github.com/ygtdmr/rolvya/issues/47
 ---
 
 # Installed Owner planning and first activation (RC-03)
 
-RC-03 connects the installed controller's authenticated human Owner to the frozen-plan lifecycle: an Owner requests a draft from the installed main planner, reviews the exact frozen graph, and activates it with a deliberate exact-action proof. The activated plan is then examined by the RC-02 control loop. In an initialized installation that loop **does not admit a task yet**: admission requires a registered, verified provider connection (G1-11), which only the RC-04 offline provider profile will supply. RC-03 proves the hand-off and that admission fails closed at exactly that gate. This page covers **PR 1 (backend)**. The browser review and activation UI is a separate PR 2 under the same issue.
+RC-03 connects the installed controller's authenticated human Owner to the frozen-plan lifecycle: an Owner requests a draft from the installed main planner, reviews the exact frozen graph, and activates it with a deliberate exact-action proof. The activated plan is then examined by the RC-02 control loop. In an initialized installation that loop **does not admit a task yet**: admission requires a registered, verified provider connection (G1-11), which only the RC-04 offline provider profile will supply. RC-03 proves the hand-off and that admission fails closed at exactly that gate. PR 1 ([#66](https://github.com/ygtdmr/rolvya/pull/66)) is the backend; PR 2 adds the Connected Control review and activation panel described under [Panel](#panel).
 
 Owner-selected scope (2026-11-28): a Rust `PlanningAuthority` boundary with a test-only deterministic synthetic planner, model-backed planning deferred to RC-04; and two PRs (backend, then panel).
 
@@ -47,7 +47,7 @@ No migration is added. Published migrations 0001–0025 are unchanged: the plan 
 | Route | Method | Who | Effect |
 | --- | --- | --- | --- |
 | `/api/control/v1/projects/{p}/plan/draft` | POST `{goal, confirm:true}` | Owner | Planner draft, validated and frozen; `plan_drafted` audit. `409 plan_head_changed` once a plan is active or the head changed. Closed planner: `503`. |
-| `/api/control/v1/projects/{p}/plan/review` | GET | Owner | Current head (draft or active), re-validated: tasks with parent/kind/dependencies/acceptance/model/effort/access mode/expected total (never instructions, context or connection references), optimistic/expected/pessimistic totals split into AI API/compute/storage/transfer, planning mode, approved budget (`null` if none). Non-Owner: `403`. |
+| `/api/control/v1/projects/{p}/plan/review` | GET | Owner | Current head (draft or active), re-validated: tasks with parent/kind/dependencies/acceptance/model/effort/access mode/expected total (never instructions, context or connection references), optimistic/expected/pessimistic totals split into AI API/compute/storage/transfer, planning mode, approved budget (`null` if none). No head: `404 no_plan`; a head the installed assignment policy cannot re-validate: `503`. Non-Owner: `403`. |
 | `/api/control/v1/projects/{p}/plan/activation` | POST stages `prepare`/`password`/`email`/`email_confirm`/`execute` with `{planId, version, fingerprint, confirm:true}` | Owner | Same fresh-proof ceremony as the budget increase; `execute` returns `activationSequence`. |
 | `/api/control/v1/projects/{p}/plan/activation/{action}` | GET | Owner | Recorded state, proof expiry and `activationSequence` for a lost acknowledgement. |
 
@@ -75,4 +75,19 @@ No migration is added. Published migrations 0001–0025 are unchanged: the plan 
 - **Initial budget ceiling has no browser path.** The existing browser budget ceremony refuses `expectedVersion` 0, so it can only increase an existing ceiling. The journey seeds a 1-minor-unit ceiling through pre-human legacy history before enrollment. This gap predates RC-03 and needs an Owner decision before the panel can be used from an empty ledger.
 - **One active plan per project.** Supersession is not implemented; a draft request after activation is refused.
 - Drafts use the fixed plan id `main`; a different pre-existing draft identity is refused rather than replaced.
-- **No panel UI yet.** The review read model and ceremony routes exist; the Connected Control review/activation screen is PR 2.
+
+## Panel
+
+When an authorized project's snapshot is unavailable, the panel asks `GET …/plan/review`, which only an Owner can read. A transient snapshot failure on a project that already has an active plan must not look like an empty project: the first CI run of PR 2 caught exactly that (a WebKit snapshot `503` on `project-a` showed the draft form), so only an explicit `404 no_plan` offers a draft.
+
+| Review result | Panel |
+| --- | --- |
+| `200` draft | Frozen plan under review: plan id/version/fingerprint, task-count/expected-cost/approved-ceiling/planner metrics, the existing read-only `TaskGraph` and accessible `TaskTree` (shared Elements, same tabs as Projects), a cost-scenario `DataTable` by category, and an **exact activation** ceremony |
+| `200` active | "Plan is active" with a snapshot reload; never a draft request |
+| `404 no_plan` | Bounded draft request (goal ≤ 1024 bytes, explicit confirmation); a closed planner reports that drafting is unavailable |
+| `403` | "Awaiting Owner plan activation" with no draft details |
+| other, including `503` | "Plan review unavailable" with retry; nothing is inferred |
+
+The fresh-proof ceremony is now one shared Element (`features/exact-action.tsx`: `useExactAction` + `ExactActionSteps`) used by both the budget increase and the plan activation; the budget UI keeps its exact wording and behavior. A committed activation refreshes into the ordinary project snapshot. Demo builds cannot draft or activate. The review read uses a 1 MiB response bound (other session reads keep 16 KiB).
+
+Evidence: unit tests `src/api/plan.test.ts` (projection parsing, dangling/unbounded rejection, draft receipt) and `src/features/plan-activation.test.tsx` (exact revision shown, demo cannot activate, non-Owner sees no details, draft request, unconfirmed read). Playwright `planning Owner drafts, reviews and activates the exact frozen plan` runs against the real Rust HTTPS driver with the test-only synthetic planner (`ROLVYA_BROWSER_FIXTURE_PLANNING`) on the bound, unplanned `project-b`: draft → review (graph and hierarchy) → no snapshot yet → exact activation with password proof → snapshot of the activated plan → second draft `409`.

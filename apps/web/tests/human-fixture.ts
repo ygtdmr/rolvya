@@ -44,6 +44,7 @@ export const test = base.extend<{ controller: Controller }>({
       const factor = testInfo.title.includes("TOTP");
       const operational = testInfo.title.includes("operational");
       const installation = testInfo.title.includes("installation bootstrap");
+      const planning = testInfo.title.includes("planning");
       const child = spawn(
         "cargo",
         [
@@ -71,6 +72,7 @@ export const test = base.extend<{ controller: Controller }>({
               ? { ROLVYA_BROWSER_FIXTURE_INSTALLATION: "1" }
               : {}),
             ...(factor ? { ROLVYA_BROWSER_FIXTURE_TOTP: "1" } : {}),
+            ...(planning ? { ROLVYA_BROWSER_FIXTURE_PLANNING: "1" } : {}),
           },
         },
       );

@@ -1,6 +1,6 @@
 //! RC-03 browser planning: Owner draft request, review read and the exact-action
 //! first activation, which reuses the shared fresh-proof ceremony.
-use super::super::owner::{OwnerAction, PanelActionKind};
+use super::super::owner::{OwnerAction, PanelActionKind, PlanReviewRead};
 use super::budget::ActionProposal;
 use super::*;
 use rolvya_domain::ids::{PlanId, ProjectId};
@@ -73,12 +73,18 @@ impl HumanBrowserServer {
         c: &BrowserContext,
     ) -> Result<Response<Body>, AuthError> {
         match self.auth.plan_review(h, p, c).await? {
-            Some(review) => {
+            PlanReviewRead::Review(review) => {
                 let mut value = serde_json::to_value(review).map_err(|_| AuthError::Storage)?;
                 value["schema"] = serde_json::json!(1);
                 Ok(json(StatusCode::OK, &value))
             }
-            None => Ok(denied()),
+            // Distinct from an unreadable head (503): only this state may
+            // lead a browser to offer a draft request.
+            PlanReviewRead::NoPlan => Ok(json(
+                StatusCode::NOT_FOUND,
+                &serde_json::json!({"schema":1,"error":"no_plan"}),
+            )),
+            PlanReviewRead::Denied => Ok(denied()),
         }
     }
 }

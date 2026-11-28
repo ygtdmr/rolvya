@@ -247,6 +247,84 @@ test("real Viewer cannot read another project or authorize money", async ({
     page.getByRole("heading", { name: "project-a", exact: true }),
   ).toBeVisible();
 });
+test("planning Owner drafts, reviews and activates the exact frozen plan", async ({
+  page,
+  controller,
+}) => {
+  await controller.signIn(page);
+  // project-b is bound to this Owner but has no plan: no snapshot exists yet.
+  await page.goto(controller.info.url + "/#/projects/project-b");
+  await page.getByLabel("Planning goal").fill("Deliver the reviewed goal");
+  await page
+    .getByRole("checkbox", { name: /Request a new frozen draft/ })
+    .check();
+  await page.getByRole("button", { name: "Request frozen plan" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Frozen plan under review" }),
+  ).toBeVisible();
+  const review = await page.evaluate(async () =>
+    (await fetch("/api/control/v1/projects/project-b/plan/review")).json(),
+  );
+  expect(review.state).toBe("draft");
+  await expect(
+    page.getByText(review.fingerprint, { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("main · version 1")).toBeVisible();
+  // The accessible hierarchy and the dependency graph are both available.
+  await page.getByRole("tab", { name: "Task hierarchy" }).click();
+  await expect(
+    page.getByText("Deliver the reviewed goal").first(),
+  ).toBeVisible();
+  // Drafting granted nothing: still no activation and no snapshot.
+  expect(
+    await page.evaluate(
+      async () =>
+        (await fetch("/api/control/v1/projects/project-b/snapshot")).status,
+    ),
+  ).not.toBe(200);
+  await page
+    .getByRole("checkbox", { name: /I reviewed this exact project/ })
+    .check();
+  await page.getByRole("button", { name: "Prepare exact activation" }).click();
+  await privateInput(
+    page.getByLabel("Current password · fresh Owner verification"),
+    controller.info.password,
+  );
+  await page.getByRole("button", { name: "Verify this action" }).click();
+  await expect(page.getByText(/Fresh action proof/)).toBeVisible();
+  await page
+    .getByRole("button", { name: "Activate exact frozen plan" })
+    .click();
+  // The authoritative snapshot of the activated plan replaces the review.
+  await expect(
+    page.getByRole("heading", { name: "project-b", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Plan v1 · immutable")).toBeVisible();
+  const snapshot = await page.evaluate(async () =>
+    (await fetch("/api/control/v1/projects/project-b/snapshot")).json(),
+  );
+  expect(JSON.stringify(snapshot)).toContain(review.fingerprint);
+  // A second draft after activation is refused.
+  expect(
+    await page.evaluate(
+      async (csrf) => {
+        const r = await fetch("/api/control/v1/projects/project-b/plan/draft", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Rolvya-CSRF": csrf,
+          },
+          body: JSON.stringify({ goal: "replace", confirm: true }),
+        });
+        return r.status;
+      },
+      await page.evaluate(
+        async () =>
+          (await (await fetch("/api/control/v1/auth/session")).json()).csrf,
+      ),
+    ),
+  ).toBe(409);
+});
 test("open SSE revocation clears protected browser state", async ({
   page,
   controller,

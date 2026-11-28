@@ -1,10 +1,22 @@
 import { isId } from "../api/model";
 import {
   BudgetFailure,
-  parseBudgetReceipt,
+  parseActionReceipt,
+  type ActionCommand,
+  type ActionReceipt,
   type BudgetCommand,
   type BudgetReceipt,
 } from "../api/budget";
+import {
+  parsePlanDraft,
+  parsePlanReview,
+  type PlanDraftReceipt,
+  type PlanProposal,
+  type PlanReview,
+} from "../api/plan";
+/** Project-scoped command or read resources; never a generic router. */
+type ProjectResource =
+  "budget" | "plan/activation" | "plan/draft" | "plan/review";
 export type AuthPhase =
   | "checking"
   | "unauthenticated"
@@ -155,9 +167,12 @@ export class BrowserSession {
     this.#listeners.forEach((f) => f());
   }
   async #request(
-    endpoint: Endpoint | { budget: string; status?: string },
+    endpoint:
+      | Endpoint
+      | { project: string; resource: ProjectResource; status?: string },
     body?: Record<string, unknown>,
     csrf?: string,
+    limit = 16384,
   ): Promise<Record<string, unknown>> {
     if (location.protocol !== "https:") throw new AuthFailure(503);
     const timeout = new AbortController();
@@ -168,7 +183,7 @@ export class BrowserSession {
       const path =
         typeof endpoint === "string"
           ? `/api/control/v1/auth/${endpoint}`
-          : `/api/control/v1/projects/${endpoint.budget}/budget${endpoint.status ? `/${endpoint.status}` : ""}`;
+          : `/api/control/v1/projects/${endpoint.project}/${endpoint.resource}${endpoint.status ? `/${endpoint.status}` : ""}`;
       const response = await fetch(path, {
         method: body ? "POST" : "GET",
         credentials: "same-origin",
@@ -196,7 +211,7 @@ export class BrowserSession {
           const next = await reader.read();
           if (next.done) break;
           size += next.value.length;
-          if (size > 16384) throw new AuthFailure(503);
+          if (size > limit) throw new AuthFailure(503);
           chunks.push(next.value);
         }
       } finally {
@@ -230,27 +245,84 @@ export class BrowserSession {
   budget = async (
     project: string,
     input: BudgetCommand | { status: string },
-  ): Promise<BudgetReceipt> => {
+  ): Promise<BudgetReceipt> =>
+    this.#ownerAction(project, "budget", input, (v) =>
+      parseActionReceipt(v, "budget"),
+    );
+  /** RC-03: first activation of the exact reviewed frozen plan. */
+  planActivation = async (
+    project: string,
+    input: ActionCommand<PlanProposal> | { status: string },
+  ): Promise<ActionReceipt> =>
+    this.#ownerAction(project, "plan/activation", input, (v) =>
+      parseActionReceipt(v, "plan"),
+    );
+  /** Owner-only planner draft. Creates no activation or spending authority. */
+  planDraft = async (
+    project: string,
+    goal: string,
+  ): Promise<PlanDraftReceipt> =>
+    this.#ownerAction(
+      project,
+      "plan/draft",
+      { goal, confirm: true },
+      parsePlanDraft,
+    );
+  /** Owner-only review of the current head; `null` only when no head exists. */
+  planReview = async (project: string): Promise<PlanReview | null> => {
+    try {
+      return await this.#ownerAction(
+        project,
+        "plan/review",
+        null,
+        parsePlanReview,
+        1048576,
+      );
+    } catch (error) {
+      // Only an explicit `no_plan` (404) means there is no head; an unreadable
+      // head (503) must never be presented as an empty project.
+      if (error instanceof BudgetFailure && error.status === 404) return null;
+      throw error;
+    }
+  };
+  async #ownerAction<T>(
+    project: string,
+    resource: ProjectResource,
+    input: Record<string, unknown> | { status: string } | null,
+    parse: (value: Record<string, unknown>) => T,
+    limit?: number,
+  ): Promise<T> {
     if (
       !isId(project) ||
       this.#state.phase !== "authenticated" ||
       !this.#csrf ||
-      ("status" in input && !hex(input.status, 32))
+      (input && "status" in input && !hex(input.status, 32))
     )
       throw new BudgetFailure(401);
     const epoch = this.#epoch;
     try {
       const value =
-        "status" in input
-          ? await this.#request({ budget: project, status: input.status })
-          : await this.#request(
-              { budget: project },
-              input as unknown as Record<string, unknown>,
-              this.#csrf,
-            );
+        input === null
+          ? await this.#request(
+              { project, resource },
+              undefined,
+              undefined,
+              limit,
+            )
+          : "status" in input
+            ? await this.#request({
+                project,
+                resource,
+                status: String(input.status),
+              })
+            : await this.#request(
+                { project, resource },
+                input as unknown as Record<string, unknown>,
+                this.#csrf,
+              );
       if (epoch !== this.#epoch || this.#state.phase !== "authenticated")
         throw new BudgetFailure(401);
-      return parseBudgetReceipt(value);
+      return parse(value);
     } catch (error) {
       if (error instanceof AuthFailure) {
         // A denied step-up is not by itself evidence that the login was revoked.
@@ -269,7 +341,7 @@ export class BrowserSession {
       }
       throw error;
     }
-  };
+  }
   async #inspect(epoch: number) {
     const value = await this.#request("session");
     if (
