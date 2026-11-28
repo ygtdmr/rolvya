@@ -28,6 +28,7 @@ import { Execution } from "../features/execution";
 import { Costs } from "../features/costs";
 import { Connections } from "../features/connections";
 import { Results } from "../features/results";
+import { PlanActivation } from "../features/plan-activation";
 import {
   Button,
   Icon,
@@ -129,7 +130,10 @@ function Panel({
     [inspector, setInspector] = useState(false),
     [gallery, setGallery] = useState(false),
     [toast, setToast] = useState(""),
-    [hidden, setHidden] = useState(false);
+    [hidden, setHidden] = useState(false),
+    // An authorized project whose snapshot is unavailable may simply have no
+    // active plan yet (RC-03); only the Owner plan review can tell.
+    [planScope, setPlanScope] = useState<string | null>(null);
   const [paging, setPaging] = useState(false);
   const pageAbort = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -237,7 +241,10 @@ function Panel({
       setSnapshot(null);
     }
     setHidden(false);
+    setPlanScope(null);
     setAvailability(navigator.onLine ? "connecting" : "offline");
+    let scoped: string | undefined;
+    let authorized: ProjectInfo[] = [];
     void source
       .projects(c.signal)
       .then(async (list) => {
@@ -253,6 +260,8 @@ function Panel({
           setAvailability("unavailable");
           return;
         }
+        scoped = project;
+        authorized = list;
         const next = await source.snapshot(project, c.signal);
         if (c.signal.aborted) return;
         setSnapshot(next);
@@ -264,6 +273,18 @@ function Panel({
         if (!__DEMO__ && e instanceof ReadError && e.kind === "unauthorized")
           void humanSession.invalidate();
         setSnapshot(null);
+        if (
+          !__DEMO__ &&
+          scoped &&
+          e instanceof ReadError &&
+          e.kind === "unavailable"
+        ) {
+          setProjects(authorized);
+          setPlanScope(scoped);
+          setAvailability(navigator.onLine ? "live" : "offline");
+          if (!route.project) navigate({ ...route, project: scoped }, true);
+          return;
+        }
         setProjects([]);
         setAvailability(
           e instanceof ReadError
@@ -648,6 +669,12 @@ function Panel({
           )}
           {loading ? (
             <Skeleton />
+          ) : !snapshot && !hidden && planScope ? (
+            <PlanActivation
+              key={planScope}
+              project={planScope}
+              onActivated={() => setRefresh((n) => n + 1)}
+            />
           ) : !snapshot || hidden ? (
             <>
               <PageHeader

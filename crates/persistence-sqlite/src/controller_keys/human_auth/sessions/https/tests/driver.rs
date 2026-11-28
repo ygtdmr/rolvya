@@ -20,7 +20,13 @@ async fn browser_https_driver() {
             crate::controller_keys::github_app::operational_browser_seed(factor).await;
         (seed, Some(fixture))
     } else {
-        (browser_seed(factor).await, None)
+        let mut seed = browser_seed(factor).await;
+        // RC-03: the test-only synthetic planner for the unplanned project-b.
+        if std::env::var_os("ROLVYA_BROWSER_FIXTURE_PLANNING").is_some() {
+            seed.auth.planning =
+                Arc::new(crate::orchestration::planning::synthetic::SyntheticPlanner::default());
+        }
+        (seed, None)
     };
     let r = Running::from_seed(seed, Some(BrowserAssets::load(&assets).await.unwrap())).await;
     let code =
