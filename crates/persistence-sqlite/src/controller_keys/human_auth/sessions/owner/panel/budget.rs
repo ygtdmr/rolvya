@@ -18,12 +18,15 @@ pub(in crate::controller_keys::human_auth) struct PanelBudgetAction {
 pub(in crate::controller_keys::human_auth) enum PanelActionKind {
     Budget,
     PlanActivation,
+    /// RC-04: Owner consent to an exact prepared provider connection change.
+    ProviderConnection,
 }
 impl PanelActionKind {
     pub(in crate::controller_keys::human_auth) fn admits(self, a: &OwnerAction) -> bool {
         match self {
             Self::Budget => matches!(a.payload, Payload::Budget { .. }),
             Self::PlanActivation => matches!(a.payload, Payload::PlanActivation { .. }),
+            Self::ProviderConnection => matches!(a.payload, Payload::ProviderConnection { .. }),
         }
     }
 }

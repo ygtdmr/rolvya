@@ -37,9 +37,15 @@ impl RuntimeMode {
 pub trait RuntimeAuthority: Send + Sync + 'static {
     type Authority: SyntheticExecutionAuthority + 'static;
     fn mode(&self) -> RuntimeMode;
-    /// `None` keeps the project closed for this tick. Implementations must not
-    /// perform I/O or derive authority from client-controlled data.
-    fn for_project(&self, project: &ProjectId) -> Option<&Self::Authority>;
+    /// `None` keeps the project closed for this tick. `scheduler` is the
+    /// project's recorded scheduling principal (`projects.owner_actor`), read
+    /// by the supervisor. Implementations must not perform I/O or derive
+    /// authority from client-controlled data.
+    fn for_project(
+        &self,
+        project: &ProjectId,
+        scheduler: &PrincipalId,
+    ) -> Option<Arc<Self::Authority>>;
 }
 
 /// Uninhabited authority: proves at the type level that [`ClosedRuntime`] can
@@ -94,7 +100,7 @@ impl RuntimeAuthority for ClosedRuntime {
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Closed
     }
-    fn for_project(&self, _: &ProjectId) -> Option<&NoAuthority> {
+    fn for_project(&self, _: &ProjectId, _: &PrincipalId) -> Option<Arc<NoAuthority>> {
         None
     }
 }
@@ -339,8 +345,8 @@ async fn tick<R: RuntimeAuthority, C: RuntimeClock>(
     clock: &C,
     config: &RuntimeConfig,
 ) -> Result<TickReport, OrchestrationError> {
-    let projects: Vec<String> = sqlx::query_scalar(
-        "SELECT project_id FROM plan_versions WHERE state='active' ORDER BY project_id LIMIT ?",
+    let projects: Vec<(String, String)> = sqlx::query_as(
+        "SELECT v.project_id,p.owner_actor FROM plan_versions v JOIN projects p USING(project_id) WHERE v.state='active' ORDER BY v.project_id LIMIT ?",
     )
     .bind(config.projects)
     .fetch_all(&store.pool)
@@ -349,14 +355,16 @@ async fn tick<R: RuntimeAuthority, C: RuntimeClock>(
         active_projects: projects.len() as u16,
         ..TickReport::default()
     };
-    for project in projects {
+    for (project, scheduler) in projects {
         let project = ProjectId::new(project).map_err(|_| StoreError::Integrity)?;
-        let Some(authority) = runtime.for_project(&project) else {
+        let scheduler = PrincipalId::new(scheduler).map_err(|_| StoreError::Integrity)?;
+        let Some(authority) = runtime.for_project(&project, &scheduler) else {
             report.closed += 1;
             continue;
         };
         report.executed += 1;
         let pass = async {
+            let authority = authority.as_ref();
             let coordinator =
                 SyntheticCoordinator::open(store.clone(), &project, authority, Limits::default())
                     .await?;

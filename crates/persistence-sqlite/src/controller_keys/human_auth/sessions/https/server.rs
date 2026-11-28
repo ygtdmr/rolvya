@@ -22,6 +22,9 @@ pub struct HumanBrowserServer {
     pub(super) active_producers: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) open_bodies: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) producers: Mutex<JoinSet<()>>,
+    /// Provider registry for Owner verification requests; `None` keeps the
+    /// verification route unavailable.
+    pub(super) provider: Option<Arc<crate::controller_keys::provider_accounts::ProviderRegistry>>,
 }
 impl HumanBrowserServer {
     /// Trusted local controller-host startup. Requires an existing installation,
@@ -76,6 +79,14 @@ impl HumanBrowserServer {
             .planning = planning;
         Ok(())
     }
+    /// Installs the provider registry used by Owner verification requests.
+    pub(in crate::controller_keys) fn install_provider_registry(
+        server: &mut Arc<Self>,
+        registry: Arc<crate::controller_keys::provider_accounts::ProviderRegistry>,
+    ) -> Result<(), AuthError> {
+        Arc::get_mut(server).ok_or(AuthError::Unavailable)?.provider = Some(registry);
+        Ok(())
+    }
     fn build(
         mut auth: HumanAuth,
         identity: ServerIdentity,
@@ -97,6 +108,7 @@ impl HumanBrowserServer {
             active_producers: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             open_bodies: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             producers: Mutex::new(JoinSet::new()),
+            provider: None,
         }))
     }
     /// Only accepted rustls connections reach the private Axum router. Forwarded

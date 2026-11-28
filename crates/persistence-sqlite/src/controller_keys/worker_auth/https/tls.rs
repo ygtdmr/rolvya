@@ -59,6 +59,19 @@ impl ServerIdentity {
             config: Arc::new(config),
         })
     }
+    /// RC-04 offline-validation identity: a locally generated certificate for
+    /// a loopback-only listener (enforced by configuration validation). No
+    /// WebPKI trust is claimed. Exists only in the offline build.
+    #[cfg(feature = "offline-validation")]
+    pub(in crate::controller_keys) fn offline(
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> Result<Self, ErrorCode> {
+        if chain.is_empty() || chain.len() > 8 || chain.iter().any(|c| c.len() > 16384) {
+            return Err(ErrorCode::InvalidProtocol);
+        }
+        Self::build(chain, key)
+    }
     #[cfg(test)]
     pub(in crate::controller_keys) fn fixture(
         chain: Vec<CertificateDer<'static>>,

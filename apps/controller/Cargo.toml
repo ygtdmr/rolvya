@@ -6,6 +6,20 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Builds only the separate offline-validation binary below. The packaged
+# production rolvya-controller is built without it (scripts/package-controller.sh).
+offline-validation = ["rolvya-persistence-sqlite/offline-validation"]
+
+[[bin]]
+name = "rolvya-controller"
+path = "src/main.rs"
+
+[[bin]]
+name = "rolvya-controller-offline"
+path = "src/bin/offline.rs"
+required-features = ["offline-validation"]
+
 [dependencies]
 rolvya-persistence-sqlite = { path = "../../crates/persistence-sqlite" }
 tokio = { workspace = true, features = ["signal"] }

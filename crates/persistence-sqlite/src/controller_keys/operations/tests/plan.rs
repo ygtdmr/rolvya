@@ -28,15 +28,15 @@ const BASE: &str = "/api/control/v1/projects/project-p";
 /// Test-only synthetic runtime for exactly the journey project.
 struct Journey {
     project: ProjectId,
-    authority: Authority,
+    authority: Arc<Authority>,
 }
 impl RuntimeAuthority for Journey {
     type Authority = Authority;
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Synthetic
     }
-    fn for_project(&self, project: &ProjectId) -> Option<&Authority> {
-        (*project == self.project).then_some(&self.authority)
+    fn for_project(&self, project: &ProjectId, _: &crate::PrincipalId) -> Option<Arc<Authority>> {
+        (*project == self.project).then(|| self.authority.clone())
     }
 }
 
@@ -145,7 +145,7 @@ async fn installed_owner_login_bind_plan_review_activate_and_loop_handoff() {
         store.clone(),
         Journey {
             project: project.clone(),
-            authority: Authority::default(),
+            authority: Arc::new(Authority::default()),
         },
         crate::admission::SystemClock,
         RuntimeConfig {

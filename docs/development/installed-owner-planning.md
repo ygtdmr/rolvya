@@ -68,7 +68,7 @@ No migration is added. Published migrations 0001–0025 are unchanged: the plan 
 
 ## Limitations
 
-- **First task admission is not yet proven in the installed service.** Issue #47's criterion "first task admitted" depends on a verified provider connection inside the installed service, which is RC-04 ([#48](https://github.com/ygtdmr/rolvya/issues/48)) scope. RC-03 proves the hand-off and the exact fail-closed gate; it does not weaken the provider gate.
+- **First task admission** in the installed service was moved to RC-04 ([#48](https://github.com/ygtdmr/rolvya/issues/48)). It is now proven in the offline-validation composition through a verified offline provider connection; see [offline-validation profile](offline-validation-profile.md). The production composition still admits nothing.
 
 - **No production planner.** `ClosedPlanning` is the only non-test authority. A model-backed main planner (provider entitlement, cost bounds, prompt/context contract) is RC-04 or later and requires its own review.
 - **The installed journey is an in-process fixture**, not the packaged binary: the same `ControllerService` with the test-only synthetic planner and runtime injected through `fixture_with`. Packaged-binary acceptance remains RC-05 ([#49](https://github.com/ygtdmr/rolvya/issues/49)).

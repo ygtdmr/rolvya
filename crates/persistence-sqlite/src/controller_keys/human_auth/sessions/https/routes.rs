@@ -286,7 +286,20 @@ impl HumanBrowserServer {
         let mut budget_command = match project_resource {
             Some("budget") if post => Some(OwnerCommand::Budget(decode(&body)?)),
             Some("plan/activation") if post => Some(OwnerCommand::Plan(decode(&body)?)),
+            Some("connections/provider") if post => Some(OwnerCommand::Provider(decode(&body)?)),
             _ => None,
+        };
+        let mut provider_prepare =
+            if project_resource == Some("connections/provider/prepare") && post {
+                Some(decode::<super::provider::PrepareInput>(&body)?)
+            } else {
+                None
+            };
+        let mut provider_verify = if project_resource == Some("connections/provider/verify") && post
+        {
+            Some(decode::<super::provider::VerifyInput>(&body)?)
+        } else {
+            None
         };
         let mut plan_draft = if project_resource == Some("plan/draft") && post {
             Some(decode::<super::plan::DraftInput>(&body)?)
@@ -333,7 +346,13 @@ impl HumanBrowserServer {
             | "/api/control/v1/auth/activity"
             | "/api/control/v1/auth/interaction" => Operation::Write,
             "/api/control/v1/auth/project-binding" => Operation::Write,
-            _ if budget_command.is_some() || plan_draft.is_some() => Operation::Write,
+            _ if budget_command.is_some()
+                || plan_draft.is_some()
+                || provider_prepare.is_some()
+                || provider_verify.is_some() =>
+            {
+                Operation::Write
+            }
             _ => Operation::Read,
         };
         if !login && (op == Operation::Read) != (method == axum::http::Method::GET) {
@@ -689,8 +708,21 @@ impl HumanBrowserServer {
                             .budget_command(handle, &p, command, context, &client)
                             .await;
                     }
+                    Some(OwnerCommand::Provider(command)) if kind == "connections/provider" => {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
                     Some(_) => return Err(AuthError::InvalidInput),
                     None => {}
+                }
+                if kind == "connections/provider/prepare" {
+                    let input = provider_prepare.take().ok_or(AuthError::InvalidInput)?;
+                    return self.provider_prepare(handle, &p, input, context).await;
+                }
+                if kind == "connections/provider/verify" {
+                    let input = provider_verify.take().ok_or(AuthError::InvalidInput)?;
+                    return self.provider_verify(handle, &p, input, context).await;
                 }
                 if kind == "plan/draft" {
                     let input = plan_draft.take().ok_or(AuthError::InvalidInput)?;
@@ -796,12 +828,14 @@ impl HumanBrowserServer {
 enum OwnerCommand {
     Budget(super::budget::Command),
     Plan(super::budget::Command<super::plan::PlanProposal>),
+    Provider(super::budget::Command<super::provider::ProviderProposal>),
 }
 impl OwnerCommand {
     fn transport(&self) -> Option<TransportOperation> {
         match self {
             Self::Budget(c) => c.transport(),
             Self::Plan(c) => c.transport(),
+            Self::Provider(c) => c.transport(),
         }
     }
 }

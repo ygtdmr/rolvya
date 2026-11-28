@@ -12,6 +12,7 @@ mod budget;
 mod context;
 mod events;
 mod plan;
+mod provider;
 mod routes;
 mod server;
 #[cfg(test)]

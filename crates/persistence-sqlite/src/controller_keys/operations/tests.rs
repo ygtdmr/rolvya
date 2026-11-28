@@ -2,6 +2,8 @@ use super::*;
 mod adversarial;
 mod crashes;
 mod driver;
+#[cfg(feature = "offline-validation")]
+mod offline;
 mod plan;
 mod tls;
 pub(in crate::controller_keys) use driver::operational_browser_driver;
