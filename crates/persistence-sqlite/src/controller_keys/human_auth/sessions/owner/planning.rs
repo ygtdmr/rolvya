@@ -96,6 +96,17 @@ pub struct PlanReview {
     pub budget: Option<ReviewBudget>,
 }
 
+/// Outcome of an Owner plan review read. `NoPlan` is the only state in which a
+/// browser may offer a draft request; an unreadable head is an error instead.
+#[derive(Debug)]
+pub enum PlanReviewRead {
+    /// Not a current Owner of this project; nothing is disclosed.
+    Denied,
+    /// The project has no draft or active plan.
+    NoPlan,
+    Review(Box<PlanReview>),
+}
+
 impl HumanAuth {
     /// Owner-only: ask the installed planner for the project's next frozen draft.
     pub async fn request_plan_draft(
@@ -172,14 +183,15 @@ impl HumanAuth {
         })
     }
 
-    /// Owner-only review of the current head (draft or active), re-validated.
-    /// `None` means no project access for this member; no head is `Unavailable`.
+    /// Owner-only review of the current head (draft or active), re-validated
+    /// under the planning authority's assignment policy. A head that cannot be
+    /// read or re-validated is `Unavailable`, never `NoPlan`.
     pub async fn plan_review(
         &self,
         h: &SessionHandle,
         p: &ProjectId,
         c: &BrowserContext,
-    ) -> Result<Option<PlanReview>, AuthError> {
+    ) -> Result<PlanReviewRead, AuthError> {
         let (mut tx, f, now) = self.browser_transaction(c, Operation::Read).await?;
         self.session_row(&mut tx, h, &f, now, false).await?;
         let s = match self
@@ -187,10 +199,20 @@ impl HumanAuth {
             .await
         {
             Ok(s) if s.membership.role == ProjectRole::Owner => s,
-            Ok(_) | Err(AuthError::Denied) => return Ok(None),
+            Ok(_) | Err(AuthError::Denied) => return Ok(PlanReviewRead::Denied),
             Err(e) => return Err(e),
         };
-        let key = head_key(&mut tx, p).await?.ok_or(AuthError::Unavailable)?;
+        let Some(key) = head_key(&mut tx, p).await? else {
+            self.session_checkpoint(
+                c,
+                Operation::Read,
+                s.deadline,
+                Checkpoint::BeforeSessionCommit,
+                (&f, now),
+            )?;
+            tx.commit().await?;
+            return Ok(PlanReviewRead::NoPlan);
+        };
         let assignments = Assignments(self.planning.as_ref());
         let stored = crate::read_plan(&mut tx, &key, &assignments, Limits::default())
             .await
@@ -219,7 +241,7 @@ impl HumanAuth {
             (&f, now),
         )?;
         tx.commit().await?;
-        Ok(Some(review))
+        Ok(PlanReviewRead::Review(Box::new(review)))
     }
 }
 

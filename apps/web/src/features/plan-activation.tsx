@@ -84,6 +84,16 @@ export function PlanActivation({
         </EmptyState>
       ) : load.phase === "none" ? (
         <DraftRequest project={project} onDrafted={() => void reload()} />
+      ) : load.review.state === "active" ? (
+        <EmptyState
+          title="Plan is active"
+          action={
+            <Button onClick={onActivated}>Reload project snapshot</Button>
+          }
+        >
+          This project already has an activated plan, but its snapshot was not
+          confirmed. No draft can be requested for it.
+        </EmptyState>
       ) : (
         <Review
           project={project}

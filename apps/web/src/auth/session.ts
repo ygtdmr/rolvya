@@ -268,7 +268,7 @@ export class BrowserSession {
       { goal, confirm: true },
       parsePlanDraft,
     );
-  /** Owner-only review of the current head; `null` when no head or planner. */
+  /** Owner-only review of the current head; `null` only when no head exists. */
   planReview = async (project: string): Promise<PlanReview | null> => {
     try {
       return await this.#ownerAction(
@@ -279,7 +279,9 @@ export class BrowserSession {
         1048576,
       );
     } catch (error) {
-      if (error instanceof BudgetFailure && error.status === 503) return null;
+      // Only an explicit `no_plan` (404) means there is no head; an unreadable
+      // head (503) must never be presented as an empty project.
+      if (error instanceof BudgetFailure && error.status === 404) return null;
       throw error;
     }
   };

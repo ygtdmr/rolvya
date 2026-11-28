@@ -26,11 +26,17 @@ impl Fixture {
             .await
     }
     async fn review(&self, s: &SessionTicket) -> Result<Option<PlanReview>, AuthError> {
-        self.s
+        match self
+            .s
             .a
             .auth
             .plan_review(&s.handle, &self.project, &self.ctx(s, Operation::Read, 8))
-            .await
+            .await?
+        {
+            PlanReviewRead::Review(r) => Ok(Some(*r)),
+            PlanReviewRead::Denied => Ok(None),
+            PlanReviewRead::NoPlan => panic!("an existing head must be reviewable"),
+        }
     }
 }
 fn activation(r: &PlanDraftReceipt) -> OwnerAction {
@@ -52,6 +58,17 @@ async fn scalar(f: &Fixture, sql: &str) -> i64 {
 async fn owner_drafts_reviews_and_activates_the_exact_frozen_plan_once() {
     let mut f = Fixture::new().await;
     let p = planner(&mut f);
+    // Only an explicit absence of any head may lead to a draft request.
+    let none =
+        f.s.a
+            .auth
+            .plan_review(
+                &f.owner.handle,
+                &f.project,
+                &f.ctx(&f.owner, Operation::Read, 8),
+            )
+            .await;
+    assert!(matches!(none, Ok(PlanReviewRead::NoPlan)), "{none:?}");
     let draft = f.draft(&f.owner).await.unwrap();
     assert_eq!(
         (draft.plan_id.as_str(), draft.version, draft.tasks),
@@ -209,6 +226,17 @@ async fn editor_viewer_and_closed_planner_cannot_draft_review_or_activate() {
             )
             .await;
     assert!(matches!(closed, Err(AuthError::Unavailable)));
+    // A head the installed policy cannot re-validate is unreadable, never "no plan".
+    let read =
+        f.s.a
+            .auth
+            .plan_review(
+                &f.owner.handle,
+                &f.project,
+                &f.ctx(&f.owner, Operation::Read, 8),
+            )
+            .await;
+    assert!(matches!(read, Err(AuthError::Unavailable)), "{read:?}");
 }
 
 #[tokio::test]

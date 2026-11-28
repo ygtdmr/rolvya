@@ -47,7 +47,7 @@ No migration is added. Published migrations 0001–0025 are unchanged: the plan 
 | Route | Method | Who | Effect |
 | --- | --- | --- | --- |
 | `/api/control/v1/projects/{p}/plan/draft` | POST `{goal, confirm:true}` | Owner | Planner draft, validated and frozen; `plan_drafted` audit. `409 plan_head_changed` once a plan is active or the head changed. Closed planner: `503`. |
-| `/api/control/v1/projects/{p}/plan/review` | GET | Owner | Current head (draft or active), re-validated: tasks with parent/kind/dependencies/acceptance/model/effort/access mode/expected total (never instructions, context or connection references), optimistic/expected/pessimistic totals split into AI API/compute/storage/transfer, planning mode, approved budget (`null` if none). Non-Owner: `403`. |
+| `/api/control/v1/projects/{p}/plan/review` | GET | Owner | Current head (draft or active), re-validated: tasks with parent/kind/dependencies/acceptance/model/effort/access mode/expected total (never instructions, context or connection references), optimistic/expected/pessimistic totals split into AI API/compute/storage/transfer, planning mode, approved budget (`null` if none). No head: `404 no_plan`; a head the installed assignment policy cannot re-validate: `503`. Non-Owner: `403`. |
 | `/api/control/v1/projects/{p}/plan/activation` | POST stages `prepare`/`password`/`email`/`email_confirm`/`execute` with `{planId, version, fingerprint, confirm:true}` | Owner | Same fresh-proof ceremony as the budget increase; `execute` returns `activationSequence`. |
 | `/api/control/v1/projects/{p}/plan/activation/{action}` | GET | Owner | Recorded state, proof expiry and `activationSequence` for a lost acknowledgement. |
 
@@ -78,14 +78,15 @@ No migration is added. Published migrations 0001–0025 are unchanged: the plan 
 
 ## Panel
 
-When an authorized project's snapshot is unavailable, the panel no longer assumes an outage: it asks `GET …/plan/review`, which only an Owner can read.
+When an authorized project's snapshot is unavailable, the panel asks `GET …/plan/review`, which only an Owner can read. A transient snapshot failure on a project that already has an active plan must not look like an empty project: the first CI run of PR 2 caught exactly that (a WebKit snapshot `503` on `project-a` showed the draft form), so only an explicit `404 no_plan` offers a draft.
 
 | Review result | Panel |
 | --- | --- |
 | `200` draft | Frozen plan under review: plan id/version/fingerprint, task-count/expected-cost/approved-ceiling/planner metrics, the existing read-only `TaskGraph` and accessible `TaskTree` (shared Elements, same tabs as Projects), a cost-scenario `DataTable` by category, and an **exact activation** ceremony |
-| `503` | No head (or no planner): bounded draft request (goal ≤ 1024 bytes, explicit confirmation); a closed planner reports that drafting is unavailable |
+| `200` active | "Plan is active" with a snapshot reload; never a draft request |
+| `404 no_plan` | Bounded draft request (goal ≤ 1024 bytes, explicit confirmation); a closed planner reports that drafting is unavailable |
 | `403` | "Awaiting Owner plan activation" with no draft details |
-| other | "Plan review unavailable" with retry; nothing is inferred |
+| other, including `503` | "Plan review unavailable" with retry; nothing is inferred |
 
 The fresh-proof ceremony is now one shared Element (`features/exact-action.tsx`: `useExactAction` + `ExactActionSteps`) used by both the budget increase and the plan activation; the budget UI keeps its exact wording and behavior. A committed activation refreshes into the ordinary project snapshot. Demo builds cannot draft or activate. The review read uses a 1 MiB response bound (other session reads keep 16 KiB).
 

@@ -19,7 +19,7 @@ pub use governance::{
 pub use invitations::{InvitationId, InvitationSecret, InvitationTicket, InvitationView};
 pub(in crate::controller_keys::human_auth) use panel::PanelActionKind;
 pub use panel::{PanelProject, PanelSnapshot, browser_panel_routes};
-pub use planning::{PlanDraftReceipt, PlanReview};
+pub use planning::{PlanDraftReceipt, PlanReview, PlanReviewRead};
 pub use step_up::OwnerProofRequest;
 mod email;
 mod step_up;

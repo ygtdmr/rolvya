@@ -76,13 +76,29 @@ it("no head offers a bounded draft request that demo builds cannot send", async 
   expect(draft).not.toHaveBeenCalled();
 });
 
-it("an unconfirmed review read is reported without inferring plan state", async () => {
+it("an unreadable head (503) is reported, never shown as an empty project", async () => {
   vi.spyOn(humanSession, "planReview").mockRejectedValue(
-    new BudgetFailure(500),
+    new BudgetFailure(503),
   );
   render(<PlanActivation project="project-a" onActivated={vi.fn()} />);
   expect(
     await screen.findByRole("heading", { name: "Plan review unavailable" }),
   ).toBeVisible();
   expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+});
+
+it("an active head never offers a draft request", async () => {
+  vi.spyOn(humanSession, "planReview").mockResolvedValue(
+    parsePlanReview({ ...review(), state: "active" }),
+  );
+  const reload = vi.fn();
+  render(<PlanActivation project="project-a" onActivated={reload} />);
+  expect(
+    await screen.findByRole("heading", { name: "Plan is active" }),
+  ).toBeVisible();
+  expect(screen.queryByLabelText("Planning goal")).toBeNull();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Reload project snapshot" }),
+  );
+  expect(reload).toHaveBeenCalledOnce();
 });
