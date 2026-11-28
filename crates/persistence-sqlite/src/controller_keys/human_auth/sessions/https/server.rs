@@ -64,6 +64,18 @@ impl HumanBrowserServer {
             .support_url = support;
         Ok(server)
     }
+    /// Installs the planning authority before the server is shared. Production
+    /// never calls this and keeps [`ClosedPlanning`](crate::orchestration::planning::ClosedPlanning).
+    pub(in crate::controller_keys) fn install_planning(
+        server: &mut Arc<Self>,
+        planning: Arc<dyn crate::orchestration::planning::PlanningAuthority>,
+    ) -> Result<(), AuthError> {
+        let server = Arc::get_mut(server).ok_or(AuthError::Unavailable)?;
+        Arc::get_mut(&mut server.auth)
+            .ok_or(AuthError::Unavailable)?
+            .planning = planning;
+        Ok(())
+    }
     fn build(
         mut auth: HumanAuth,
         identity: ServerIdentity,

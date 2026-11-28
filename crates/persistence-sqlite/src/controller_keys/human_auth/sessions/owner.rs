@@ -9,6 +9,7 @@ mod governance;
 mod infrastructure;
 mod invitations;
 mod panel;
+mod planning;
 mod providers;
 pub use email::{OwnerChallengeId, PreparedOwnerEmail};
 pub(crate) use governance::VerifiedBudgetApproval;
@@ -16,7 +17,9 @@ pub use governance::{
     GovernanceEvent, MembershipRevision, OwnerActionState, OwnerActionStatus, OwnerNotification,
 };
 pub use invitations::{InvitationId, InvitationSecret, InvitationTicket, InvitationView};
+pub(in crate::controller_keys::human_auth) use panel::PanelActionKind;
 pub use panel::{PanelProject, PanelSnapshot, browser_panel_routes};
+pub use planning::{PlanDraftReceipt, PlanReview};
 pub use step_up::OwnerProofRequest;
 mod email;
 mod step_up;
@@ -101,8 +104,35 @@ enum Payload {
         expected_version: i64,
         transfer: bool,
     },
+    /// First activation of the exact current frozen draft (RC-03).
+    PlanActivation {
+        plan_id: String,
+        version: i64,
+        fingerprint: String,
+    },
+}
+fn lower_hex_64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 impl OwnerAction {
+    /// Exact plan identity and canonical fingerprint the Owner reviewed.
+    pub fn plan_activation(
+        plan_id: &rolvya_domain::ids::PlanId,
+        version: u64,
+        fingerprint: &str,
+    ) -> Result<Self, AuthError> {
+        let action = Self {
+            payload: Payload::PlanActivation {
+                plan_id: plan_id.as_str().to_owned(),
+                version: i64::try_from(version).map_err(|_| AuthError::InvalidInput)?,
+                fingerprint: fingerprint.to_owned(),
+            },
+        };
+        action.validate()?;
+        Ok(action)
+    }
     pub fn budget(
         expected_version: u64,
         previous: Money,
@@ -161,11 +191,18 @@ impl OwnerAction {
             | Payload::ProviderConnection { proposal, digest }
             | Payload::AwsInfrastructure { proposal, digest } => {
                 SessionId::parse(proposal.clone())?;
-                if digest.len() != 64
-                    || !digest
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                {
+                if !lower_hex_64(digest) {
+                    return Err(AuthError::InvalidInput);
+                }
+            }
+            Payload::PlanActivation {
+                plan_id,
+                version,
+                fingerprint,
+            } => {
+                rolvya_domain::ids::PlanId::new(plan_id.clone())
+                    .map_err(|_| AuthError::InvalidInput)?;
+                if *version < 1 || !lower_hex_64(fingerprint) {
                     return Err(AuthError::InvalidInput);
                 }
             }
@@ -257,6 +294,16 @@ impl OwnerAction {
                 expected_version.to_be_bytes().to_vec(),
                 vec![u8::from(*transfer)],
             ],
+            Payload::PlanActivation {
+                plan_id,
+                version,
+                fingerprint,
+            } => vec![
+                b"plan_activation".to_vec(),
+                plan_id.as_bytes().to_vec(),
+                version.to_be_bytes().to_vec(),
+                fingerprint.as_bytes().to_vec(),
+            ],
         };
         for p in parts {
             out.extend_from_slice(&(p.len() as u32).to_be_bytes());
@@ -292,6 +339,8 @@ impl OwnerActionId {
 pub struct GovernanceReceipt {
     pub action: OwnerActionId,
     pub financial_sequence: Option<i64>,
+    /// Append-only `activation_events` sequence for a committed plan activation.
+    pub activation_sequence: Option<i64>,
 }
 
 pub(in crate::controller_keys::human_auth) struct BindingContext<'a> {
@@ -677,14 +726,16 @@ impl HumanAuth {
     ) -> Result<OwnerActionId, AuthError> {
         self.prepare_owner_action_mode(h, p, action, c, false).await
     }
-    pub(in crate::controller_keys::human_auth) async fn prepare_panel_budget(
+    /// Browser panel preparation for one of the narrow panel action kinds only.
+    pub(in crate::controller_keys::human_auth) async fn prepare_panel_action(
         &self,
         h: &SessionHandle,
         p: &ProjectId,
         action: &OwnerAction,
         c: &BrowserContext,
+        kind: panel::PanelActionKind,
     ) -> Result<OwnerActionId, AuthError> {
-        if !matches!(action.payload, Payload::Budget { .. }) {
+        if !kind.admits(action) {
             return Err(AuthError::Denied);
         }
         self.prepare_owner_action_mode(h, p, action, c, true).await

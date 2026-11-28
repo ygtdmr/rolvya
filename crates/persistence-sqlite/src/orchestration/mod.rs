@@ -5,6 +5,7 @@ pub(crate) use panel::panel_artifact_in;
 pub mod coding;
 mod coordinator;
 mod observability;
+pub mod planning;
 pub mod runtime;
 use crate::{
     admission::{self, *},

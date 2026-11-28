@@ -3,6 +3,7 @@ use super::super::{
     worker_auth::https::tls::ServerIdentity,
 };
 use super::*;
+use crate::orchestration::planning::PlanningAuthority;
 use crate::orchestration::runtime::{
     ClosedRuntime, RuntimeAuthority, RuntimeClock, RuntimeConfig, RuntimeExit, RuntimeMode,
     RuntimeSupervisor,
@@ -63,14 +64,15 @@ impl ControllerService {
         drop(key);
         let assets = validated_assets(&operator.config).await?;
         let identity = tls_identity(&operator.config)?;
-        Self::build(operator, identity, assets, None).await
+        Self::build(operator, identity, assets, None, None).await
     }
-    /// Production composes only [`ClosedRuntime`]: the loop runs, admits nothing.
+    /// Production composes only [`ClosedRuntime`] and [`ClosedPlanning`]: the loop runs, admits nothing.
     async fn build(
         operator: HostOperator,
         identity: ServerIdentity,
         assets: BrowserAssets,
         runtime: Option<RuntimeLauncher>,
+        planning: Option<std::sync::Arc<dyn PlanningAuthority>>,
     ) -> Result<Self, OperationError> {
         let report = readiness(&operator).await?;
         if !report.authentication_available {
@@ -90,6 +92,11 @@ impl ControllerService {
         )
         .await
         .map_err(|_| OperationError::Unavailable)?;
+        let mut server = server;
+        if let Some(planning) = planning {
+            HumanBrowserServer::install_planning(&mut server, planning)
+                .map_err(|_| OperationError::Unavailable)?;
+        }
         let runtime = match runtime {
             Some(runtime) => runtime,
             None => launcher(
@@ -203,7 +210,25 @@ impl ControllerService {
         identity: ServerIdentity,
         assets: BrowserAssets,
     ) -> Result<Self, OperationError> {
-        Self::build(operator, identity, assets, None).await
+        Self::build(operator, identity, assets, None, None).await
+    }
+    /// Test-only composition with a synthetic control loop and planner.
+    #[cfg(test)]
+    pub(super) async fn fixture_with<R: RuntimeAuthority, C: RuntimeClock>(
+        operator: HostOperator,
+        identity: ServerIdentity,
+        assets: BrowserAssets,
+        runtime: RuntimeSupervisor<R, C>,
+        planning: std::sync::Arc<dyn PlanningAuthority>,
+    ) -> Result<Self, OperationError> {
+        Self::build(
+            operator,
+            identity,
+            assets,
+            Some(launcher(runtime)),
+            Some(planning),
+        )
+        .await
     }
 }
 impl HostOperator {

@@ -1,5 +1,9 @@
-//! Exactly one browser governance vertical slice. No generic Owner capability.
-use super::super::owner::{OwnerAction, OwnerActionId, OwnerChallengeId, OwnerProofRequest};
+//! The browser exact-action ceremony for the narrow panel action kinds only:
+//! a budget ceiling increase and (RC-03) the first activation of a frozen plan.
+//! No generic Owner capability.
+use super::super::owner::{
+    OwnerAction, OwnerActionId, OwnerChallengeId, OwnerProofRequest, PanelActionKind,
+};
 use super::*;
 use rolvya_domain::{
     ids::ProjectId,
@@ -15,7 +19,13 @@ pub(super) struct Proposal {
     total: String,
     confirm: bool,
 }
-impl Proposal {
+/// An exact proposal the browser may drive through the shared ceremony.
+pub(super) trait ActionProposal {
+    const KIND: PanelActionKind;
+    fn action(&self) -> Result<OwnerAction, AuthError>;
+}
+impl ActionProposal for Proposal {
+    const KIND: PanelActionKind = PanelActionKind::Budget;
     fn action(&self) -> Result<OwnerAction, AuthError> {
         if !self.confirm
             || self.expected_version == 0
@@ -42,24 +52,29 @@ impl Proposal {
     }
 }
 #[derive(Deserialize)]
-#[serde(tag = "stage", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Command {
+#[serde(
+    tag = "stage",
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    bound(deserialize = "P: Deserialize<'de>")
+)]
+pub(super) enum Command<P = Proposal> {
     Prepare {
-        proposal: Proposal,
+        proposal: P,
     },
     Password {
-        proposal: Proposal,
+        proposal: P,
         action: String,
         password: String,
         totp: Option<String>,
     },
     Email {
-        proposal: Proposal,
+        proposal: P,
         action: String,
         kind: String,
     },
     EmailConfirm {
-        proposal: Proposal,
+        proposal: P,
         action: String,
         challenge: String,
         kind: String,
@@ -67,11 +82,11 @@ pub(super) enum Command {
         totp: Option<String>,
     },
     Execute {
-        proposal: Proposal,
+        proposal: P,
         action: String,
     },
 }
-impl Command {
+impl<P: ActionProposal> Command<P> {
     pub(super) fn transport(&self) -> Option<TransportOperation> {
         match self {
             Self::Password { .. } => Some(TransportOperation::Password),
@@ -80,7 +95,7 @@ impl Command {
             _ => None,
         }
     }
-    fn proposal(&self) -> &Proposal {
+    fn proposal(&self) -> &P {
         match self {
             Self::Prepare { proposal }
             | Self::Password { proposal, .. }
@@ -107,11 +122,11 @@ fn kind(k: &str) -> Result<ChallengeKind, AuthError> {
     }
 }
 impl HumanBrowserServer {
-    pub(super) async fn budget_command(
+    pub(super) async fn budget_command<P: ActionProposal>(
         &self,
         h: &SessionHandle,
         p: &ProjectId,
-        input: Command,
+        input: Command<P>,
         c: &BrowserContext,
         client: &ClientContext,
     ) -> Result<Response<Body>, AuthError> {
@@ -119,7 +134,15 @@ impl HumanBrowserServer {
         let id = input.id()?;
         let access = self
             .auth
-            .panel_budget_action(h, p, id.as_ref(), Some(&expected), c, Operation::Write)
+            .panel_owner_action(
+                h,
+                p,
+                id.as_ref(),
+                Some(&expected),
+                c,
+                Operation::Write,
+                P::KIND,
+            )
             .await?;
         let Some(access) = access else {
             return Ok(json(
@@ -128,7 +151,11 @@ impl HumanBrowserServer {
             ));
         };
         let action = match input {
-            Command::Prepare { .. } => self.auth.prepare_panel_budget(h, p, &expected, c).await?,
+            Command::Prepare { .. } => {
+                self.auth
+                    .prepare_panel_action(h, p, &expected, c, P::KIND)
+                    .await?
+            }
             Command::Password { password, totp, .. } => {
                 let action = id.ok_or(AuthError::InvalidInput)?;
                 let proof = OwnerProofRequest {
@@ -217,15 +244,16 @@ impl HumanBrowserServer {
                     .auth
                     .execute_owner_action(h, p, &action, &expected, Confirmation::Affirmative, c)
                     .await?;
-                return Ok(json(
-                    StatusCode::OK,
-                    &serde_json::json!({"schema":1,"state":"committed","action":receipt.action.as_str(),"financialSequence":receipt.financial_sequence}),
-                ));
+                let mut value = serde_json::json!({"schema":1,"state":"committed","action":receipt.action.as_str(),"financialSequence":receipt.financial_sequence});
+                if let Some(sequence) = receipt.activation_sequence {
+                    value["activationSequence"] = serde_json::json!(sequence);
+                }
+                return Ok(json(StatusCode::OK, &value));
             }
         };
         let value = self
             .auth
-            .panel_budget_action(h, p, Some(&action), None, c, Operation::Write)
+            .panel_owner_action(h, p, Some(&action), None, c, Operation::Write, P::KIND)
             .await?
             .ok_or(AuthError::Denied)?;
         let mut value = serde_json::to_value(value).map_err(|_| AuthError::Storage)?;
@@ -239,11 +267,12 @@ impl HumanBrowserServer {
         p: &ProjectId,
         id: &str,
         c: &BrowserContext,
+        kind: PanelActionKind,
     ) -> Result<Response<Body>, AuthError> {
         let id = OwnerActionId::parse(id.to_owned())?;
         let Some(value) = self
             .auth
-            .panel_budget_action(h, p, Some(&id), None, c, Operation::Read)
+            .panel_owner_action(h, p, Some(&id), None, c, Operation::Read, kind)
             .await?
         else {
             return Ok(json(

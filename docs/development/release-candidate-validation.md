@@ -50,12 +50,12 @@ The release job runs after existing repository, secret, Rust and frontend gates,
 | Domain | Current blocker; component evidence is not an installed-system substitute |
 | --- | --- |
 | Rust/controller | Final-head repository/Rust/CI outcomes must accompany the candidate; source inspection alone is insufficient. |
-| Immutable DAG | Frozen validation, atomic admission and R09 fixtures exist; installed main-planner-to-dispatch journey is incomplete. |
+| Immutable DAG | Frozen validation, atomic admission and R09 fixtures exist. RC-03 adds the Owner planner-draft → review → exact-action activation → control-loop hand-off path in an in-process installed-service fixture with a test-only synthetic planner ([installed Owner planning](installed-owner-planning.md)); admission there fails closed at provider verification until RC-04, and packaged-binary acceptance is RC-05. |
 | Worker lifecycle | RC-02: the production service also runs the R06/R08/R09 control loop in **closed** mode (admits nothing) with durable liveness, graceful stop and SIGKILL-tested restart; see [installed runtime](installed-runtime.md). Offline execution authority (RC-04) and installed end-to-end acceptance (RC-05) remain. |
 | Independent verification | Separate verifier/report/R09 fixtures exist; installed remote execution composition and live isolation remain unqualified. |
 | Git publication | Private GitHub protocol fixtures exist; installed workflow and real App/protected-repository evidence remain absent. |
-| Human authentication | Genuine library TLS/browser fixtures exist; installed positive TLS login/binding journey remains unverified. |
-| Owner approvals | Existing action-bound Owner authority remains mandatory; prefix enrollment cannot grant project or budget authority. |
+| Human authentication | Genuine library TLS/browser fixtures exist. In-process installed-service fixtures exercise real password login and project binding over the installed HTTPS listener (fixture PKI); packaged-binary/production PKI login remains unverified. |
+| Owner approvals | Existing action-bound Owner authority remains mandatory; prefix enrollment cannot grant project or budget authority. RC-03 adds first plan activation as an exact Owner action and closes the legacy `owner_actor` plan path for human-bound projects. The browser cannot record an initial budget ceiling (`expectedVersion` 0 is refused). |
 | Financial hard budget | Existing integer ledger and holds remain authoritative; no new billable gate opens. |
 | Multi-account provider authority | Separate API/CLI connections remain; genuine account-specific permissions and hosted CLI eligibility remain absent. |
 | AWS isolation | Static/SDK fixtures do not establish effective IAM/network/runtime containment. |

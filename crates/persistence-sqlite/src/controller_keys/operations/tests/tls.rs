@@ -7,13 +7,13 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
-struct Browser {
-    client: reqwest::Client,
-    base: String,
-    cookies: BTreeMap<String, Zeroizing<String>>,
+pub(super) struct Browser {
+    pub(super) client: reqwest::Client,
+    pub(super) base: String,
+    pub(super) cookies: BTreeMap<String, Zeroizing<String>>,
 }
 impl Browser {
-    async fn request(
+    pub(super) async fn request(
         &mut self,
         method: reqwest::Method,
         path: &str,
@@ -58,7 +58,7 @@ impl Browser {
         }
         response
     }
-    async fn json(
+    pub(super) async fn json(
         &mut self,
         method: reqwest::Method,
         path: &str,
@@ -70,7 +70,7 @@ impl Browser {
         let b = r.bytes().await.unwrap();
         (status, serde_json::from_slice(&b).unwrap())
     }
-    async fn login(&mut self) {
+    pub(super) async fn login(&mut self) {
         let (_, v) = self
             .json(
                 reqwest::Method::GET,

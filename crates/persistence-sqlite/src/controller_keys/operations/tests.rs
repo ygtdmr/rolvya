@@ -2,6 +2,7 @@ use super::*;
 mod adversarial;
 mod crashes;
 mod driver;
+mod plan;
 mod tls;
 pub(in crate::controller_keys) use driver::operational_browser_driver;
 async fn archived_point(f: &Fixture, class: BackupClass, days: i64) -> (String, String) {
