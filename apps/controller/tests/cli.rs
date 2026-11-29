@@ -40,6 +40,7 @@ fn compiled_controller_has_no_public_signup_reset_or_execution_activation_comman
         "reset-password",
         "enable-billing",
         "launch-worker",
+        "offline-verify",
         "--production",
     ] {
         assert!(

@@ -6,7 +6,22 @@ use super::{
     super::offline::{OfflineAws, OfflineDistribution},
     *,
 };
-use crate::controller_keys::qualification::{QualificationScope, SimulationAuthority};
+use crate::{
+    controller_keys::qualification::{QualificationScope, SimulationAuthority},
+    orchestration::SyntheticCoordinator,
+};
+
+/// The exact simulated account, workload and secret of this request's purpose.
+pub(in crate::controller_keys) fn simulated(r: &LaunchRequest) -> Result<(), E> {
+    let (task, verifier) = (&r.binding.task, r.verifier.is_some());
+    if r.account_ref != super::super::offline::purpose_account(&task.task_id, verifier)?
+        || r.workload != super::super::offline::purpose_workload(task, verifier)?
+        || r.bootstrap.secret != super::super::offline::purpose_secret(task, verifier)?
+    {
+        return Err(E::ScopeMismatch);
+    }
+    Ok(())
+}
 
 pub(super) struct OfflineSeam {
     world: Arc<OfflineAws>,
@@ -15,12 +30,9 @@ pub(super) struct OfflineSeam {
 impl OfflineSeam {
     /// Replaces `LiveLaunchDisabled` for the exact simulated workload only.
     pub(super) fn current(&self, r: &LaunchRequest) -> Result<(), E> {
-        self.world.known(&r.binding.task, &r.workload)?;
-        let expected = super::super::offline::bootstrap_secret(&r.binding.task)?;
-        if r.verifier.is_some() || r.bootstrap.secret != expected {
-            return Err(E::ScopeMismatch);
-        }
-        Ok(())
+        self.world
+            .known(&r.binding.task, r.verifier.is_some(), &r.workload)?;
+        simulated(r)
     }
     pub(super) fn transport(&self) -> aws_smithy_runtime_api::client::http::SharedHttpClient {
         self.world.http()
@@ -50,13 +62,38 @@ impl FargateExecution {
             .map_err(|_| E::KeyUnavailable)?;
         let mut execution = Self::from_identity(identity.clone()).await?;
         execution.distribution = Arc::new(OfflineDistribution::new(identity, world.clone()));
-        execution.offline = Some(OfflineSeam {
+        execution.offline = Some(Arc::new(OfflineSeam {
             world,
             qualification,
-        });
+        }));
         Ok(execution)
     }
-    /// The durable MAC-checked request, for the bootstrap that follows a receipt.
+    /// The independent verifier's execution over the same journal, boot record
+    /// and simulator, scoped to one project's active plan.
+    pub(in crate::controller_keys::worker_auth) fn offline_verifier(
+        &self,
+        co: SyntheticCoordinator,
+        configuration: verifier::VerifierConfiguration,
+    ) -> Result<Self, E> {
+        let mut execution = Self {
+            identity: self.identity.clone(),
+            distribution: self.distribution.clone(),
+            boot: self.boot.clone(),
+            purpose: "coding",
+            coordinator: None,
+            verifier_configuration: None,
+            offline: self.offline.clone(),
+            #[cfg(test)]
+            fixture: None,
+            #[cfg(test)]
+            qualification: None,
+            #[cfg(test)]
+            hook: Box::new(|_| Ok(())),
+        };
+        execution.configure_verifier(co, configuration)?;
+        Ok(execution)
+    }
+    /// The durable MAC-checked request of this execution's purpose.
     pub(in crate::controller_keys::worker_auth) async fn offline_request(
         &self,
         l: &LeaseRef,

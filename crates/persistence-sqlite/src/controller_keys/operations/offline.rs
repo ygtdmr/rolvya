@@ -97,7 +97,8 @@ impl HostOperator {
     }
     /// Generate and store the simulator's AWS controller record for `project`
     /// and return the exact account enrollments the Owner may then approve, one
-    /// per offline task. The credential is generated here, so no real AWS key
+    /// per offline task and one per coding task's independent verifier. The
+    /// credential is generated here, so no real AWS key
     /// can be supplied. A repeated intake is refused.
     pub async fn offline_aws_intake(
         &self,
@@ -174,6 +175,15 @@ impl HostOperator {
                 )
                 .map_err(bad)
             })
+            .chain(crate::offline::coding_tasks().map(|task| {
+                aws::verifier_enrollment(
+                    project,
+                    &rolvya_domain::ids::TaskId::new(task).map_err(bad)?,
+                    version,
+                    valid_until,
+                )
+                .map_err(bad)
+            }))
             .collect()
     }
     /// Store the GitHub simulator's App signing key (base64 PKCS#8 RSA, supplied by the

@@ -93,6 +93,13 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
         println!("protection secret published to restricted file");
         return Ok(());
     }
+    // RC-04: the separate verifier process. It takes no configuration path.
+    #[cfg(feature = "offline-validation")]
+    if args.len() == 1 && command == "offline-verify" && profile == Profile::OfflineValidation {
+        return rolvya_persistence_sqlite::offline::verifier_process(&input(65536)?)
+            .await
+            .map_err(|_| OperationError::Unauthorized);
+    }
     if !(2..=4).contains(&args.len()) {
         return Err(OperationError::InvalidConfiguration);
     }

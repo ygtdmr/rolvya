@@ -10,7 +10,7 @@ use super::{
     PrepareBootstrap,
     aws_fargate::{
         DeliveredPossession, ExpectedExecution, FargateIdentity, ProtectedDelivery, TaskArn,
-        execution::FargateExecution,
+        execution::{FargateExecution, verifier::VerifierCredential},
         offline::{self as aws, OfflineAws},
     },
     https::{
@@ -18,6 +18,7 @@ use super::{
         client::{ClientError, ControllerEndpoint, WorkerHttpClient},
         coding_worker::CodingWorker,
         tls::ServerIdentity,
+        verifier::RemoteExecution,
     },
 };
 use crate::{
@@ -25,7 +26,7 @@ use crate::{
     admission::{Clock, LeaseRef, SchedulerPolicy, SystemClock},
     controller_keys::ControllerBootstrap,
     finance::EvidenceRef,
-    offline::{OfflineGit, expected_value},
+    offline::{OfflineGit, expected_value, lease},
     orchestration::coding::FileChange,
     worker_control::{
         LaunchAdapter, LaunchAuthorization, LaunchCommand, LaunchResult, ProviderObservation,
@@ -33,21 +34,29 @@ use crate::{
     worker_simulation::{FakeBehavior, FakeWorker, SimulatedInput, WorkerError},
 };
 use rolvya_domain::{
-    ids::{AttemptId, CapabilityRef, PlanId, PlanVersion, ProjectId, TaskId},
-    plan::{PlanKey, TaskRef},
+    ids::{CapabilityRef, ProjectId},
     worker::{DeclaredCapabilities, Digest, ExecutionOutcome, WorkerBody, WorkerMessage},
 };
 use rustls::pki_types::CertificateDer;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, RwLock},
     time::Duration,
 };
 use tokio::{net::TcpListener, sync::watch, task::JoinSet};
+use zeroize::Zeroizing;
 
 const TICK: Duration = Duration::from_millis(500);
+/// Interval of provider inspections while a verifier runs.
+const REINSPECT: Duration = Duration::from_secs(5);
+/// Inside the verifier's 90 s launch and delivery window.
+const VERIFIER_LIMIT: Duration = Duration::from_secs(60);
+/// Fail closed: a verification or publication that keeps failing is not retried
+/// by this process again.
+const TRIES: u8 = 3;
 
 fn closed<E>(_: E) -> WorkerError {
     WorkerError::Unauthorized
@@ -90,7 +99,7 @@ impl LaunchAdapter for OfflineFargate {
         let lease = cmd.lease();
         let account = aws::account_ref(&lease.task.task_id).map_err(closed)?;
         let now = clock.now().map_err(closed)?;
-        self.world.register(&lease.task).map_err(closed)?;
+        self.world.register(&lease.task, false).map_err(closed)?;
         self.identity
             .offline_check(&lease.task.plan.project_id, &account)
             .await
@@ -99,13 +108,153 @@ impl LaunchAdapter for OfflineFargate {
             .prepare(
                 &lease,
                 &account,
-                &aws::allocation(&lease.task, now).map_err(closed)?,
-                &aws::exposure(cmd.reserved(), now).map_err(closed)?,
+                &aws::allocation(&lease.task, false, now).map_err(closed)?,
+                &aws::exposure(cmd.reserved(), false, now).map_err(closed)?,
             )
             .await
             .map_err(closed)?;
         self.execution.launch(auth, clock).await
     }
+}
+
+fn attempt(tries: &mut BTreeMap<(ProjectId, String), u8>, key: &(ProjectId, String)) -> bool {
+    let n = tries.entry(key.clone()).or_default();
+    *n = n.saturating_add(1);
+    *n <= TRIES
+}
+
+/// What the verifier process receives on standard input, and all it receives:
+/// its role's payload, where to connect, and the launched container command.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifierInput<'a> {
+    url: &'a str,
+    root: &'a str,
+    delivery: ProtectedDelivery,
+    /// Base64, so that parsing never copies the payload into a plain buffer.
+    payload: &'a str,
+}
+/// A separate process of this executable: cleared environment, private empty
+/// working directory, no configuration, database or key path. It runs as the
+/// same operating-system user on the same host, so it is not sandbox evidence.
+struct VerifierProcess {
+    child: tokio::process::Child,
+    directory: std::path::PathBuf,
+}
+impl VerifierProcess {
+    async fn start(
+        url: &str,
+        root: &CertificateDer<'static>,
+        delivery: &ProtectedDelivery,
+        payload: &Zeroizing<String>,
+    ) -> Result<Self, WorkerError> {
+        use base64::Engine as _;
+        use std::os::unix::fs::DirBuilderExt as _;
+        use tokio::io::AsyncWriteExt as _;
+        let base64 = base64::engine::general_purpose::STANDARD;
+        let encoded = Zeroizing::new(base64.encode(payload.as_bytes()));
+        let input = Zeroizing::new(
+            serde_json::to_vec(&VerifierInput {
+                url,
+                root: &base64.encode(root),
+                delivery: delivery.clone(),
+                payload: &encoded,
+            })
+            .map_err(closed)?,
+        );
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(closed)?;
+        let directory =
+            std::env::temp_dir().join(format!("rolvya-offline-verifier-{}", super::hex(&random)));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(closed)?;
+        let mut command = tokio::process::Command::new(std::env::current_exe().map_err(closed)?);
+        command.env_clear();
+        #[cfg(not(test))]
+        command.arg("offline-verify");
+        #[cfg(test)]
+        command
+            .args(["--exact", process_tests::DRIVER, "--nocapture"])
+            .env(process_tests::MARKER, "1");
+        // Owns the directory from here on, whatever fails next.
+        let mut process = Self {
+            child: command
+                .current_dir(&directory)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .map_err(|e| {
+                    let _ = std::fs::remove_dir(&directory);
+                    closed(e)
+                })?,
+            directory,
+        };
+        let mut stdin = process
+            .child
+            .stdin
+            .take()
+            .ok_or(WorkerError::Unauthorized)?;
+        stdin.write_all(&input).await.map_err(closed)?;
+        drop(stdin);
+        Ok(process)
+    }
+    /// Whether the process ended successfully within `wait`; a failed process is
+    /// an error. Exit status grants nothing: acceptance reads the sealed report.
+    async fn finished(&mut self, wait: Duration) -> Result<bool, WorkerError> {
+        match tokio::time::timeout(wait, self.child.wait()).await {
+            Err(_) => Ok(false),
+            Ok(Ok(status)) if status.success() => Ok(true),
+            Ok(_) => Err(WorkerError::Unauthorized),
+        }
+    }
+}
+impl Drop for VerifierProcess {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+/// Entry point of the separate verifier process: fetch and re-derive everything
+/// over TLS, run the pinned commands, and submit one signed report.
+pub async fn run_verifier_process(input: &[u8]) -> Result<(), WorkerError> {
+    use base64::Engine as _;
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let input: VerifierInput<'_> = serde_json::from_slice(input).map_err(closed)?;
+    let now = || SystemClock.now().map_err(closed);
+    let root = base64.decode(input.root).map_err(closed)?;
+    let payload = Zeroizing::new(base64.decode(input.payload).map_err(closed)?);
+    // The launched command pins policy and executables, whatever TLS replies.
+    let [_, policy_flag, policy, image_flag, image] =
+        input.delivery.execution.workload.command.as_slice()
+    else {
+        return Err(WorkerError::Unauthorized);
+    };
+    if policy_flag != "--policy" || image_flag != "--executables" {
+        return Err(WorkerError::Unauthorized);
+    }
+    let client = VerifierCredential::offline_parse(&input.delivery, &payload, now()?)
+        .map_err(closed)?
+        .offline_client(
+            ControllerEndpoint::parse(input.url).map_err(closed)?,
+            CertificateDer::from(root),
+        )
+        .map_err(closed)?;
+    let inputs = client.inputs(now()?).await.map_err(closed)?;
+    let host = RemoteExecution::offline(
+        std::env::current_dir().map_err(closed)?.join("tree"),
+        &inputs,
+        Digest::new(policy.as_str()).map_err(closed)?,
+        Digest::new(image.as_str()).map_err(closed)?,
+        now()?,
+    )
+    .map_err(closed)?;
+    let report = client.execute(&inputs, host).await.map_err(closed)?;
+    client.submit(report).await.map_err(closed)?;
+    Ok(())
 }
 
 /// One simulated task, as ECS would have started it.
@@ -187,28 +336,32 @@ impl OfflineFleet {
         let server = tokio::spawn(self.server.clone().serve(listener, async move {
             let _ = closing.await;
         }));
+        let fleet = Arc::new(self);
         let mut tasks = JoinSet::new();
+        let mut tries: BTreeMap<(ProjectId, String), u8> = BTreeMap::new();
+        let mut running = BTreeSet::new();
         while !*stop.borrow() {
-            self.fargate.refresh().await;
+            fleet.fargate.refresh().await;
             // Unpinned coding leaves are not admitted; retried every tick.
-            if !matches!(self.git.pin_pending().await, Ok(0)) {
+            if !matches!(fleet.git.pin_pending().await, Ok(0)) {
                 eprintln!("offline coding source unavailable");
             }
-            let launched = self.launched().await.unwrap_or_else(|_| {
+            let launched = fleet.launched().await.unwrap_or_else(|_| {
                 eprintln!("offline launched attempts unavailable");
                 Vec::new()
             });
             for (lease, coding) in launched {
-                match self.start(&lease, coding).await {
+                match fleet.start(&lease, coding).await {
                     Ok(task) => {
                         let (url, root, world) =
-                            (url.clone(), self.root.clone(), self.fargate.world.clone());
+                            (url.clone(), fleet.root.clone(), fleet.fargate.world.clone());
                         tasks.spawn(async move {
                             let arn = task.arn.clone();
                             if run_task(&url, root, task).await.is_err() {
                                 eprintln!("offline simulated task stopped without a result");
                             }
                             world.exited(&arn);
+                            None
                         });
                     }
                     // Retried while no enrollment exists; otherwise the lease
@@ -216,7 +369,41 @@ impl OfflineFleet {
                     Err(e) => eprintln!("offline worker bootstrap unavailable: {e:?}"),
                 }
             }
-            while tasks.try_join_next().is_some() {}
+            for l in fleet.received().await.unwrap_or_default() {
+                let project = &l.task.plan.project_id;
+                let key = (project.clone(), l.attempt_id.as_str().to_owned());
+                // Without the Owner's consent to the verifier's account the
+                // result stays untrusted.
+                let ready = aws::verifier_account_ref(&l.task.task_id)
+                    .is_ok_and(|a| fleet.fargate.ready(project, &a).is_some());
+                if !ready || running.contains(&key) || !attempt(&mut tries, &key) {
+                    continue;
+                }
+                running.insert(key.clone());
+                let (fleet, url) = (fleet.clone(), url.clone());
+                tasks.spawn(async move {
+                    if let Err(e) = fleet.verify(&l, &url).await {
+                        eprintln!("offline independent verification unavailable: {e:?}");
+                    }
+                    Some(key)
+                });
+            }
+            for l in fleet.git.unpublished().await.unwrap_or_default() {
+                let key = (
+                    l.task.plan.project_id.clone(),
+                    format!("publish-{}", l.attempt_id.as_str()),
+                );
+                if attempt(&mut tries, &key)
+                    && let Err(e) = fleet.git.publish(&l).await
+                {
+                    eprintln!("offline publication unavailable: {e:?}");
+                }
+            }
+            while let Some(done) = tasks.try_join_next() {
+                if let Ok(Some(key)) = done {
+                    running.remove(&key);
+                }
+            }
             tokio::select! {
                 _ = stop.changed() => {}
                 _ = tokio::time::sleep(TICK) => {}
@@ -235,22 +422,78 @@ impl OfflineFleet {
             .await?;
         Ok(rows
             .iter()
-            .filter_map(|r| {
-                let lease = LeaseRef {
-                    task: TaskRef {
-                        plan: PlanKey {
-                            project_id: ProjectId::new(r.get::<String, _>(0)).ok()?,
-                            plan_id: PlanId::new(r.get::<String, _>(1)).ok()?,
-                            version: PlanVersion::new(r.get::<i64, _>(2) as u64).ok()?,
-                        },
-                        task_id: TaskId::new(r.get::<String, _>(3)).ok()?,
-                    },
-                    attempt_id: AttemptId::new(r.get::<String, _>(4)).ok()?,
-                    epoch: r.get::<i64, _>(5) as u64,
-                };
-                Some((lease, r.get::<bool, _>(6)))
-            })
+            .filter_map(|r| Some((lease(r)?, r.get::<bool, _>(6))))
             .collect())
+    }
+    /// Received coding results with no acceptance. Their bytes are untrusted.
+    async fn received(&self) -> Result<Vec<LeaseRef>, sqlx::Error> {
+        let rows = sqlx::query("SELECT a.project_id,a.plan_id,a.version,a.task_id,a.attempt_id,a.epoch FROM coding_artifacts c JOIN task_attempts a USING(project_id,attempt_id) JOIN attempt_states s USING(project_id,attempt_id) JOIN dispatch_operations d USING(project_id,attempt_id) JOIN worker_sessions w USING(project_id,attempt_id) WHERE s.state='admitted' AND d.state='active' AND json_extract(w.state,'$.phase')='ResultReceived' AND NOT EXISTS(SELECT 1 FROM task_acceptances t WHERE t.project_id=a.project_id AND t.attempt_id=a.attempt_id) ORDER BY a.project_id,a.attempt_id LIMIT 16")
+            .fetch_all(&self.store.pool)
+            .await?;
+        Ok(rows.iter().filter_map(lease).collect())
+    }
+    /// Independent verification of one received result: the verifier's own
+    /// launch, protected delivery and process, then the kernel's acceptance.
+    /// The controller neither runs the commands nor judges the report here.
+    async fn verify(&self, l: &LeaseRef, url: &str) -> Result<(), WorkerError> {
+        let f = &self.fargate;
+        let (project, task) = (&l.task.plan.project_id, &l.task.task_id);
+        let account = aws::verifier_account_ref(task).map_err(closed)?;
+        let coding = f.execution.offline_request(l).await.map_err(closed)?;
+        let co = self.git.coordinator(project).await.map_err(closed)?;
+        let verifier = f
+            .execution
+            .offline_verifier(co, aws::verifier_configuration(task).map_err(closed)?)
+            .map_err(closed)?;
+        f.world.register(&l.task, true).map_err(closed)?;
+        f.identity
+            .offline_check(project, &account)
+            .await
+            .map_err(closed)?;
+        // A durable request is never replaced, and its launch never repeated.
+        if verifier.offline_request(l).await.is_err() {
+            let now = SystemClock.now().map_err(closed)?;
+            verifier
+                .prepare(
+                    l,
+                    &account,
+                    &aws::allocation(&l.task, true, now).map_err(closed)?,
+                    &aws::exposure(coding.maximum, true, now).map_err(closed)?,
+                )
+                .await
+                .map_err(closed)?;
+        }
+        verifier
+            .launch_verifier(l, &SystemClock)
+            .await
+            .map_err(closed)?;
+        let delivery = verifier.verifier_delivery(l).await.map_err(closed)?;
+        let arn = delivery.execution.task.clone();
+        let result = async {
+            verifier.authorize_verifier(l).await.map_err(closed)?;
+            let payload = f
+                .world
+                .read_verifier_as_role(
+                    delivery.task_role(),
+                    &delivery,
+                    SystemClock.now().map_err(closed)?,
+                )
+                .await
+                .map_err(closed)?;
+            let mut process = VerifierProcess::start(url, &self.root, &delivery, &payload).await?;
+            let deadline = tokio::time::Instant::now() + VERIFIER_LIMIT;
+            // Each verifier request needs a provider inspection younger than 15 s.
+            while !process.finished(REINSPECT).await? {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(WorkerError::Unauthorized);
+                }
+                verifier.authorize_verifier(l).await.map_err(closed)?;
+            }
+            self.git.accept(l).await.map_err(closed)
+        }
+        .await;
+        f.world.exited(&arn);
+        result
     }
     /// Controller part: receipt binding and protected bootstrap, then what the
     /// container can read with its own role.
@@ -388,4 +631,70 @@ async fn run_coding(client: WorkerHttpClient, e: &ExpectedExecution) -> Result<(
     let verification = format!("offline-verify-{}", e.binding.attempt_id.as_str());
     worker.submit(changes, verification).await?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(in crate::controller_keys) mod process_tests {
+    pub(super) const MARKER: &str = "ROLVYA_OFFLINE_VERIFIER_PROCESS";
+    pub(super) const DRIVER: &str =
+        "controller_keys::worker_auth::offline::process_tests::offline_verifier_process_child";
+    /// Entry point of the separate process in installed tests; the offline
+    /// binary's `offline-verify` command calls the same function.
+    #[tokio::test]
+    async fn offline_verifier_process_child() {
+        if std::env::var_os(MARKER).is_none() {
+            return;
+        }
+        // Nothing but the marker and an empty private directory is inherited.
+        assert_eq!(std::env::vars_os().count(), 1);
+        assert_eq!(std::fs::read_dir(".").unwrap().count(), 0);
+        let mut input = zeroize::Zeroizing::new(Vec::new());
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut input).unwrap();
+        super::run_verifier_process(&input).await.unwrap();
+    }
+    #[tokio::test]
+    async fn offline_verifier_process_refuses_anything_but_its_exact_delivery() {
+        use crate::controller_keys::worker_auth::aws_fargate::fixture;
+        for raw in [&b""[..], b"{}", b"not json"] {
+            assert!(super::run_verifier_process(raw).await.is_err());
+        }
+        let e = fixture::expected("task-a");
+        let delivery = super::ProtectedDelivery {
+            format: 1,
+            secret: super::aws::allocation(&e.binding.task, true, 0)
+                .unwrap()
+                .secret,
+            version_id: "a".repeat(32),
+            expires_at: e.authorized_at + 90,
+            execution: e,
+        };
+        // Not a verifier command, and a payload that names no grant.
+        for command in [
+            vec!["worker"],
+            vec!["v", "--policy", "x", "--executables", "y"],
+        ] {
+            let mut delivery = delivery.clone();
+            delivery.execution.workload.command = command.into_iter().map(str::to_owned).collect();
+            let input = serde_json::to_vec(&super::VerifierInput {
+                url: "https://localhost:1/",
+                root: "AA==",
+                delivery,
+                payload: "e30=",
+            })
+            .unwrap();
+            assert!(super::run_verifier_process(&input).await.is_err());
+        }
+    }
+    #[test]
+    fn a_failing_effect_is_tried_a_bounded_number_of_times() {
+        let mut tries = Default::default();
+        let key = (
+            rolvya_domain::ids::ProjectId::new("p").unwrap(),
+            "a".to_owned(),
+        );
+        for _ in 0..super::TRIES {
+            assert!(super::attempt(&mut tries, &key));
+        }
+        assert!(!super::attempt(&mut tries, &key));
+    }
 }

@@ -235,6 +235,26 @@ impl RemoteExecution {
     pub fn from_verified_fargate() -> Result<Self, ClientError> {
         Err(ClientError::Rejected(super::wire::ErrorCode::Unavailable))
     }
+    /// RC-04 offline verifier process. `policy` and `image` come from the launched
+    /// container command, not from the controller's reply; [`VerifierHttpClient::execute`]
+    /// measures the executables. Not sandbox evidence.
+    #[cfg(feature = "offline-validation")]
+    pub(in crate::controller_keys::worker_auth) fn offline(
+        directory: std::path::PathBuf,
+        inputs: &VerificationInputs,
+        policy: rolvya_domain::worker::Digest,
+        image: rolvya_domain::worker::Digest,
+        now: i64,
+    ) -> Result<Self, ClientError> {
+        Ok(Self {
+            directory,
+            execution: inputs.grant.execution.clone(),
+            image,
+            policy,
+            started_at: now,
+            grant_sha256: commitment(&inputs.grant).map_err(|_| ClientError::Protocol)?,
+        })
+    }
     #[cfg(test)]
     pub(crate) fn fixture(
         directory: std::path::PathBuf,
@@ -469,7 +489,7 @@ impl VerifierHttpClient {
             .map_err(|_| ClientError::Protocol)
     }
 }
-pub(super) fn hash_file(
+pub(in crate::controller_keys) fn hash_file(
     path: &std::path::Path,
 ) -> Result<rolvya_domain::worker::Digest, ClientError> {
     use sha2::Digest;

@@ -54,6 +54,32 @@ impl HttpsWorkerServer {
         let _ = project;
         Err(wire::ErrorCode::Unavailable)
     }
+    /// Routes a verifier request to its project's coordinator. The lookup is not
+    /// authority: the coordinator re-reads the sealed grant and the signature.
+    async fn coding_for_execution(
+        &self,
+        execution: &str,
+    ) -> Result<Arc<SyntheticCoordinator>, wire::ErrorCode> {
+        if let Some(co) = &self.coding {
+            return Ok(co.clone());
+        }
+        #[cfg(feature = "offline-validation")]
+        if self.plans.is_some() {
+            let project: Option<String> = sqlx::query_scalar(
+                "SELECT project_id FROM coding_verifier_executions WHERE execution_id=?",
+            )
+            .bind(execution)
+            .fetch_optional(&self.security.store.pool)
+            .await
+            .map_err(|_| wire::ErrorCode::TransientStorage)?;
+            let project = project
+                .and_then(|p| rolvya_domain::ids::ProjectId::new(p).ok())
+                .ok_or(wire::ErrorCode::Unavailable)?;
+            return self.coding_for(&project).await;
+        }
+        let _ = execution;
+        Err(wire::ErrorCode::Unavailable)
+    }
     pub(super) async fn coding_fetch(
         &self,
         credential: &WorkerCredential,
@@ -236,7 +262,7 @@ impl HttpsWorkerServer {
             .map_err(|_| wire::ErrorCode::InvalidProtocol)?;
         let request: VerifierRequest =
             serde_json::from_slice(&raw).map_err(|_| wire::ErrorCode::InvalidProtocol)?;
-        let co = self.coding.as_ref().ok_or(wire::ErrorCode::Unavailable)?;
+        let co = self.coding_for_execution(&request.execution).await?;
         let mut read = self
             .security
             .store

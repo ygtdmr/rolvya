@@ -6,7 +6,7 @@ use crate::{
     PlanStore,
     controller_keys::{
         ControllerBootstrap, ControllerKey,
-        github_app::{GitError, GitHubRemote, offline::OfflineGitHub},
+        github_app::{GitError, GitHubRemote, PublicationState, RemoteGit, offline::OfflineGitHub},
         worker_auth::https::CodingPlans,
     },
     orchestration::{
@@ -16,7 +16,7 @@ use crate::{
         planning::PlanningError,
     },
 };
-use rolvya_domain::ids::{PlanId, PlanVersion};
+use rolvya_domain::ids::{AttemptId, PlanId, PlanVersion};
 use rolvya_plan_validator::Limits;
 use sqlx::Row;
 use std::{collections::BTreeMap, future::Future, pin::Pin};
@@ -31,6 +31,7 @@ pub struct OfflineGit {
     store: PlanStore,
     pub(super) key: Arc<ControllerKey>,
     policy: OfflineWorkerPolicy,
+    validator: OfflineCodingValidator,
 }
 impl OfflineGit {
     pub async fn open(
@@ -48,7 +49,8 @@ impl OfflineGit {
                     .await
                     .map_err(|_| GitError::KeyUnavailable)?,
             ),
-            policy: OfflineWorkerPolicy::new(registry),
+            policy: OfflineWorkerPolicy::new(registry.clone()),
+            validator: OfflineCodingValidator { registry },
         })
     }
     /// Contexts for a new plan. No current consent plans no coding work; any
@@ -69,11 +71,10 @@ impl OfflineGit {
         let (source, location) = self.world.source(p)?;
         let mut out = BTreeMap::new();
         for (task, path) in CODING {
-            let test = format!("{task}-test");
-            let name = path.strip_prefix("src/")?.strip_suffix(".txt")?;
-            let expected = format!("{name}={}", expected_value(name));
+            let id = TaskId::new(task).ok()?;
+            let verification = verification(&id)?;
             out.insert(
-                TaskId::new(task).ok()?,
+                id,
                 CodingContext {
                     format: CodingFormat::V1,
                     installation: self.key.coding_installation(),
@@ -83,22 +84,7 @@ impl OfflineGit {
                     base_tree: source.tree.clone(),
                     source_sha256: tree_commitment(&source.files).ok()?,
                     paths: vec![path.into()],
-                    verification: VerificationPolicy {
-                        identity: "offline-verification-v1".into(),
-                        // Data only: never executed by the controller.
-                        commands: vec![vec![
-                            "/usr/bin/dash".into(),
-                            "-c".into(),
-                            format!(
-                                "read v < {path} && [ \"$v\" = {expected} ] && echo ROLVYA_COMPLETED_TEST {test}"
-                            ),
-                        ]],
-                        required_tests: vec![test],
-                        timeout_seconds: 30,
-                        cpu_millis: 1000,
-                        memory_mib: 512,
-                        max_output_bytes: 1024,
-                    },
+                    verification,
                 },
             );
         }
@@ -135,7 +121,51 @@ impl OfflineGit {
         let co = self.coordinator(p).await.map_err(|_| GitError::Denied)?;
         self.remote.pin_coding_source(&co, t, context).await
     }
-    async fn coordinator(&self, p: &ProjectId) -> Result<SyntheticCoordinator, OrchestrationError> {
+    /// The kernel's acceptance of an independently verified result. It re-reads
+    /// the verifier grant, launch journal and sealed report.
+    pub(crate) async fn accept(&self, l: &LeaseRef) -> Result<(), OrchestrationError> {
+        let co = self.coordinator(&l.task.plan.project_id).await?;
+        let mut result = Ok(());
+        // The kernel refuses to accept across a clock second; retry only that.
+        for _ in 0..5 {
+            result = co
+                .accept_coding_result(l, &self.validator, &SystemClock)
+                .await
+                .map(|_| ());
+            if !matches!(result, Err(OrchestrationError::VerificationUnavailable)) {
+                break;
+            }
+        }
+        result
+    }
+    /// Accepted coding attempts whose draft pull request does not exist yet and
+    /// whose remote outcome is not unknown or blocked.
+    pub(crate) async fn unpublished(&self) -> Result<Vec<LeaseRef>, OrchestrationError> {
+        let rows = sqlx::query("SELECT a.project_id,a.plan_id,a.version,a.task_id,a.attempt_id,a.epoch FROM coding_decisions d JOIN task_acceptances t USING(project_id,attempt_id) JOIN task_attempts a USING(project_id,attempt_id) WHERE NOT EXISTS(SELECT 1 FROM git_publications p JOIN git_publication_events e USING(project_id,operation_id) WHERE p.project_id=a.project_id AND p.attempt_id=a.attempt_id AND e.kind IN ('unknown','blocked','pr_submitting')) ORDER BY a.project_id,a.attempt_id LIMIT 16")
+            .fetch_all(&self.store.pool)
+            .await?;
+        Ok(rows.iter().filter_map(lease).collect())
+    }
+    /// Publishes one accepted change as a new `rolvya/` ref and a draft pull
+    /// request, through the real journal. It merges nothing.
+    pub(crate) async fn publish(&self, l: &LeaseRef) -> Result<(), GitError> {
+        let p = &l.task.plan.project_id;
+        self.remote.offline_register(p).await?;
+        let co = self.coordinator(p).await.map_err(|_| GitError::Denied)?;
+        let prepared = self.remote.prepare_coding(&co, l).await?;
+        let receipt = self.remote.publish(&co, p, &prepared.operation).await?;
+        if receipt.state != PublicationState::Published {
+            return Err(GitError::UnknownOutcome);
+        }
+        self.remote
+            .create_pull_request(&co, p, &prepared.operation)
+            .await
+            .map(|_| ())
+    }
+    pub(crate) async fn coordinator(
+        &self,
+        p: &ProjectId,
+    ) -> Result<SyntheticCoordinator, OrchestrationError> {
         let mut co =
             SyntheticCoordinator::open(self.store.clone(), p, &self.policy, Limits::default())
                 .await?;
@@ -153,8 +183,50 @@ impl CodingPlans for OfflineGit {
         Box::pin(async move { Ok(Arc::new(self.coordinator(project).await?)) })
     }
 }
+/// `project_id, plan_id, version, task_id, attempt_id, epoch`, in that order.
+pub(crate) fn lease(r: &sqlx::sqlite::SqliteRow) -> Option<LeaseRef> {
+    Some(LeaseRef {
+        task: TaskRef {
+            plan: PlanKey {
+                project_id: ProjectId::new(r.get::<String, _>(0)).ok()?,
+                plan_id: PlanId::new(r.get::<String, _>(1)).ok()?,
+                version: PlanVersion::new(r.get::<i64, _>(2) as u64).ok()?,
+            },
+            task_id: TaskId::new(r.get::<String, _>(3)).ok()?,
+        },
+        attempt_id: AttemptId::new(r.get::<String, _>(4)).ok()?,
+        epoch: r.get::<i64, _>(5) as u64,
+    })
+}
 fn integrity<E>(_: E) -> OrchestrationError {
     crate::StoreError::Integrity.into()
+}
+/// Coding leaves; each needs a second AWS enrollment for its verifier.
+pub(crate) fn coding_tasks() -> impl Iterator<Item = &'static str> {
+    CODING.iter().map(|(task, _)| *task)
+}
+/// The verification a coding leaf is accepted by. Data only: never executed by
+/// the controller.
+pub(crate) fn verification(task: &TaskId) -> Option<VerificationPolicy> {
+    let (task, path) = CODING.iter().find(|(t, _)| *t == task.as_str())?;
+    let name = path.strip_prefix("src/")?.strip_suffix(".txt")?;
+    let expected = format!("{name}={}", expected_value(name));
+    let test = format!("{task}-test");
+    Some(VerificationPolicy {
+        identity: "offline-verification-v1".into(),
+        commands: vec![vec![
+            "/usr/bin/dash".into(),
+            "-c".into(),
+            format!(
+                "read v < {path} && [ \"$v\" = {expected} ] && echo ROLVYA_COMPLETED_TEST {test}"
+            ),
+        ]],
+        required_tests: vec![test],
+        timeout_seconds: 30,
+        cpu_millis: 1000,
+        memory_mib: 512,
+        max_output_bytes: 1024,
+    })
 }
 /// The value the plan's verification requires and the simulated worker writes.
 pub(crate) fn expected_value(name: &str) -> &'static str {

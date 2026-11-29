@@ -7,11 +7,14 @@
 //! simulated tasks are gone, and the real journal must treat them as unknown.
 use super::{
     AwsIdentityError as E, execution::BootstrapAllocation, execution::ExposureEnvelope,
-    execution::UnitRate, secrets_sdk::SecretSdk, secure::*, store::FargateIdentity, *,
+    execution::UnitRate, execution::verifier::VerifierConfiguration, secrets_sdk::SecretSdk,
+    secure::*, store::FargateIdentity, *,
 };
 use crate::{
     RequestId, admission::SchedulerPolicy, controller_keys::ControllerBootstrap,
-    controller_keys::provider_accounts::CredentialReference, finance::EvidenceRef,
+    controller_keys::provider_accounts::CredentialReference,
+    controller_keys::worker_auth::https::verifier::hash_file, finance::EvidenceRef,
+    orchestration::coding,
 };
 use aws_smithy_runtime_api::client::{
     http::{
@@ -25,6 +28,7 @@ use rolvya_domain::{
     ids::{ProjectId, TaskId},
     money::{CostBreakdown, Money},
     plan::TaskRef,
+    worker::Digest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -44,6 +48,8 @@ const REGION: &str = "offline-region-1";
 const ROLE_ID: &str = "AROAOFFLINECONTROLLER";
 const RUNTIME_SECONDS: u32 = 60;
 const BOOTSTRAP_SECONDS: i64 = 90;
+const VERIFIER_CONTAINER: &str = "verifier";
+const VERIFIER_PREFIX: &str = "offline-verifier-";
 
 /// One account enrollment per task: a task role and a bootstrap secret are
 /// exclusive to one attempt by schema, so an enrollment runs a single attempt.
@@ -61,12 +67,83 @@ fn key(project: &ProjectId, task: &TaskId) -> String {
     ))[..24]
         .to_owned()
 }
-pub(super) fn bootstrap_secret(task: &TaskRef) -> Result<SecretArn, E> {
+fn secret(task: &TaskRef, kind: &str) -> Result<SecretArn, E> {
     let k = key(&task.plan.project_id, &task.task_id);
     SecretArn::parse(&format!(
-        "arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:offline/bootstrap/{k}-{}",
+        "arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:offline/{kind}/{k}-{}",
         &k[..6]
     ))
+}
+/// The independent verifier's own enrollment, role, secret and task definition.
+pub(crate) fn verifier_account_ref(task: &TaskId) -> Result<EvidenceRef, E> {
+    EvidenceRef::new(format!("{VERIFIER_PREFIX}{}", task.as_str())).map_err(|_| E::InvalidInput)
+}
+pub(super) fn purpose_account(task: &TaskId, verifier: bool) -> Result<EvidenceRef, E> {
+    if verifier {
+        verifier_account_ref(task)
+    } else {
+        account_ref(task)
+    }
+}
+pub(super) fn purpose_secret(task: &TaskRef, verifier: bool) -> Result<SecretArn, E> {
+    secret(task, if verifier { "verifier" } else { "bootstrap" })
+}
+pub(super) fn purpose_workload(task: &TaskRef, verifier: bool) -> Result<FargateWorkload, E> {
+    let (project, id) = (&task.plan.project_id, &task.task_id);
+    if verifier {
+        verifier_workload(project, id)
+    } else {
+        workload(project, id)
+    }
+}
+/// The measured executables of this host. Read, never executed, by the controller.
+pub(in crate::controller_keys::worker_auth) fn verifier_configuration(
+    task: &TaskId,
+) -> Result<VerifierConfiguration, E> {
+    let policy = crate::offline::verification(task).ok_or(E::ScopeMismatch)?;
+    let executables = policy
+        .commands
+        .iter()
+        .map(|argv| {
+            let path = argv.first().ok_or(E::IsolationMismatch)?;
+            let sha = hash_file(std::path::Path::new(path)).map_err(|_| E::IsolationMismatch)?;
+            Ok((path.clone(), sha))
+        })
+        .collect::<Result<_, E>>()?;
+    Ok(VerifierConfiguration { executables })
+}
+/// Refused for a task without a verification policy. The command commits to the policy and to the measured executables, so a changed host
+/// executable no longer matches the Owner-approved enrollment.
+pub(in crate::controller_keys) fn verifier_workload(
+    project: &ProjectId,
+    task: &TaskId,
+) -> Result<FargateWorkload, E> {
+    let policy = crate::offline::verification(task).ok_or(E::ScopeMismatch)?;
+    let executables = verifier_configuration(task)?.executables;
+    let commitment =
+        |v: Result<Digest, crate::orchestration::OrchestrationError>| v.map_err(|_| E::Integrity);
+    let k = key(project, task);
+    let mut w = workload(project, task)?;
+    w.task_definition = TaskDefinitionArn::parse(&format!(
+        "arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/offline-verifier-{k}:1"
+    ))?;
+    let role = |name: &str| RoleArn::parse(&format!("arn:aws:iam::{ACCOUNT}:role/offline/{name}"));
+    w.task_role = role(&format!("verifier-{k}"))?;
+    w.execution_role = role("verifier-execution")?;
+    w.image_digest = format!("sha256:{}", "1".repeat(64));
+    w.image = format!("offline.invalid/verifier@{}", w.image_digest);
+    w.container = VERIFIER_CONTAINER.into();
+    w.command = vec![
+        "/opt/rolvya/verifier".into(),
+        "--policy".into(),
+        commitment(coding::commitment(&policy))?.as_str().into(),
+        "--executables".into(),
+        commitment(coding::commitment(&executables))?
+            .as_str()
+            .into(),
+    ];
+    w.validate()?;
+    Ok(w)
 }
 pub(in crate::controller_keys) fn workload(
     project: &ProjectId,
@@ -115,14 +192,43 @@ pub(in crate::controller_keys) fn enrollment(
     credential_version: i64,
     valid_until: i64,
 ) -> Result<AccountEnrollment, E> {
-    let account_ref = account_ref(task)?;
+    simulated_enrollment(
+        project,
+        account_ref(task)?,
+        workload(project, task)?,
+        credential_version,
+        valid_until,
+    )
+}
+/// The verifier's enrollment, for a task that has a verification policy.
+pub(in crate::controller_keys) fn verifier_enrollment(
+    project: &ProjectId,
+    task: &TaskId,
+    credential_version: i64,
+    valid_until: i64,
+) -> Result<AccountEnrollment, E> {
+    simulated_enrollment(
+        project,
+        verifier_account_ref(task)?,
+        verifier_workload(project, task)?,
+        credential_version,
+        valid_until,
+    )
+}
+fn simulated_enrollment(
+    project: &ProjectId,
+    account_ref: EvidenceRef,
+    workload: FargateWorkload,
+    credential_version: i64,
+    valid_until: i64,
+) -> Result<AccountEnrollment, E> {
     Ok(AccountEnrollment {
         project: project.clone(),
         request_id: RequestId::new(format!("enroll-{}", account_ref.as_str()))
             .map_err(|_| E::InvalidInput)?,
         account_ref,
         expected_version: 0,
-        workload: workload(project, task)?,
+        workload,
         credential: CredentialReference {
             connection: CONNECTION.into(),
             account: ACCOUNT.into(),
@@ -139,22 +245,49 @@ pub(in crate::controller_keys) fn enrollment(
 }
 pub(in crate::controller_keys::worker_auth) fn allocation(
     task: &TaskRef,
+    verifier: bool,
     now: i64,
 ) -> Result<BootstrapAllocation, E> {
     Ok(BootstrapAllocation {
-        secret: bootstrap_secret(task)?,
-        task_role: workload(&task.plan.project_id, &task.task_id)?.task_role,
+        secret: purpose_secret(task, verifier)?,
+        task_role: purpose_workload(task, verifier)?.task_role,
         expires_at: now + BOOTSTRAP_SECONDS,
     })
 }
-/// Zero unit rates: nothing is billable. The fixed maxima equal the reservation,
-/// so the hold is the same one admission made.
+/// Zero unit rates: nothing is billable. The verifier's fixed share and the
+/// worker's remainder add up to the one reservation that admission made.
 pub(in crate::controller_keys::worker_auth) fn exposure(
     reserved: CostBreakdown,
+    verifier: bool,
     now: i64,
 ) -> Result<ExposureEnvelope, E> {
+    let money = |n: i64| Money::new(n, reserved.compute.currency()).map_err(|_| E::FinancialRisk);
+    let share = CostBreakdown {
+        ai_api: money(0)?,
+        compute: money(1)?,
+        storage: money(1)?,
+        transfer: money(0)?,
+    };
+    let rest = |total: Money, part: Money| {
+        money(
+            total
+                .minor_units()
+                .checked_sub(part.minor_units())
+                .ok_or(E::FinancialRisk)?,
+        )
+    };
+    let fixed = if verifier {
+        share
+    } else {
+        CostBreakdown {
+            ai_api: rest(reserved.ai_api, share.ai_api)?,
+            compute: rest(reserved.compute, share.compute)?,
+            storage: rest(reserved.storage, share.storage)?,
+            transfer: rest(reserved.transfer, share.transfer)?,
+        }
+    };
     let free = UnitRate {
-        charge: Money::new(0, reserved.compute.currency()).map_err(|_| E::FinancialRisk)?,
+        charge: money(0)?,
         units: 1,
     };
     Ok(ExposureEnvelope {
@@ -169,7 +302,7 @@ pub(in crate::controller_keys::worker_auth) fn exposure(
         cpu_unit_second: free,
         memory_mib_second: free,
         extra_gib_second: free,
-        fixed: reserved,
+        fixed,
     })
 }
 
@@ -195,9 +328,14 @@ impl OfflineAws {
         // A panic under the lock leaves plain maps; the journal stays authority.
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    /// The workload must be the exact simulated one for this project and task.
-    pub(super) fn known(&self, task: &TaskRef, w: &FargateWorkload) -> Result<(), E> {
-        if *w != workload(&task.plan.project_id, &task.task_id)? {
+    /// The workload must be the exact simulated one for this task and purpose.
+    pub(super) fn known(
+        &self,
+        task: &TaskRef,
+        verifier: bool,
+        w: &FargateWorkload,
+    ) -> Result<(), E> {
+        if *w != purpose_workload(task, verifier)? {
             return Err(E::ScopeMismatch);
         }
         Ok(())
@@ -205,8 +343,9 @@ impl OfflineAws {
     pub(in crate::controller_keys::worker_auth) fn register(
         &self,
         task: &TaskRef,
+        verifier: bool,
     ) -> Result<(), E> {
-        let w = workload(&task.plan.project_id, &task.task_id)?;
+        let w = purpose_workload(task, verifier)?;
         self.state()
             .definitions
             .insert(w.task_definition.as_str().into(), w);
@@ -246,6 +385,22 @@ impl OfflineAws {
         plan: &ProtectedDelivery,
         now: i64,
     ) -> Result<DeliveredPossession, E> {
+        self.role_client(role, plan)?.fetch(now).await
+    }
+    /// The verifier payload, under the same role check.
+    pub(in crate::controller_keys::worker_auth) async fn read_verifier_as_role(
+        self: &Arc<Self>,
+        role: &RoleArn,
+        plan: &ProtectedDelivery,
+        now: i64,
+    ) -> Result<zeroize::Zeroizing<String>, E> {
+        self.role_client(role, plan)?.fetch_payload(now).await
+    }
+    fn role_client(
+        self: &Arc<Self>,
+        role: &RoleArn,
+        plan: &ProtectedDelivery,
+    ) -> Result<SecretSdk, E> {
         SecretSdk::with_http(
             plan,
             aws_credential_types::Credentials::new(
@@ -256,9 +411,7 @@ impl OfflineAws {
                 "offline-simulated-task-role",
             ),
             self.secrets(plan, Some(role.clone())),
-        )?
-        .fetch(now)
-        .await
+        )
     }
     fn ecs(&self, target: &str, b: &Value) -> Result<Value, E> {
         let mut s = self.state();
@@ -425,7 +578,17 @@ fn record(t: &Task) -> Value {
     json!({"taskArn":t.arn,"clusterArn":w.cluster,"taskDefinitionArn":w.task_definition,"startedBy":t.started_by,"launchType":"FARGATE","platformFamily":"Linux","platformVersion":w.platform_version,"cpu":w.cpu_units.to_string(),"memory":w.memory_mib.to_string(),"desiredStatus":status,"lastStatus":status,"enableExecuteCommand":false,"containers":[{"name":w.container,"image":w.image,"imageDigest":w.image_digest,"lastStatus":status}],"attachments":[{"type":"ElasticNetworkInterface","status":"ATTACHED","details":[{"name":"subnetId","value":w.subnets[0]},{"name":"networkInterfaceId","value":"eni-00000000000000000"}]}]})
 }
 fn definition(w: &FargateWorkload) -> Value {
-    json!({"taskDefinitionArn":w.task_definition,"status":"ACTIVE","networkMode":"awsvpc","requiresCompatibilities":["FARGATE"],"cpu":w.cpu_units.to_string(),"memory":w.memory_mib.to_string(),"taskRoleArn":w.task_role,"executionRoleArn":w.execution_role,"runtimePlatform":{"operatingSystemFamily":"LINUX","cpuArchitecture":w.architecture},"containerDefinitions":[{"name":w.container,"image":w.image,"user":w.user,"command":w.command,"readonlyRootFilesystem":true,"privileged":false,"essential":true}]})
+    let mut d = json!({"taskDefinitionArn":w.task_definition,"status":"ACTIVE","networkMode":"awsvpc","requiresCompatibilities":["FARGATE"],"cpu":w.cpu_units.to_string(),"memory":w.memory_mib.to_string(),"taskRoleArn":w.task_role,"executionRoleArn":w.execution_role,"runtimePlatform":{"operatingSystemFamily":"LINUX","cpuArchitecture":w.architecture},"containerDefinitions":[{"name":w.container,"image":w.image,"user":w.user,"command":w.command,"readonlyRootFilesystem":true,"privileged":false,"essential":true}]});
+    // The one writable workspace and dropped capabilities that the verifier
+    // correlation requires.
+    if w.container == VERIFIER_CONTAINER {
+        d["volumes"] = json!([{"name":"verifier-work"}]);
+        d["containerDefinitions"][0]["mountPoints"] =
+            json!([{"sourceVolume":"verifier-work","containerPath":"/workspace","readOnly":false}]);
+        d["containerDefinitions"][0]["linuxParameters"] =
+            json!({"initProcessEnabled":true,"capabilities":{"drop":["ALL"]}});
+    }
+    d
 }
 #[derive(Clone)]
 struct Connector {
@@ -513,8 +676,10 @@ impl OfflineDistribution {
 impl RestrictedDistribution for OfflineDistribution {
     fn current(&self, p: &ProtectedDelivery, _: i64) -> Result<(), E> {
         let e = &p.execution;
-        self.world.known(&e.binding.task, &e.workload)?;
-        if p.secret != bootstrap_secret(&e.binding.task)? {
+        let task = &e.binding.task;
+        let verifier = e.account_ref == verifier_account_ref(&task.task_id)?;
+        self.world.known(task, verifier, &e.workload)?;
+        if p.secret != purpose_secret(task, verifier)? {
             return Err(E::SecureDeliveryUnverified);
         }
         Ok(())
@@ -537,6 +702,18 @@ impl RestrictedDistribution for OfflineDistribution {
     ) -> AwsFuture<'a, ()> {
         Box::pin(async move {
             broker_publish(self, &self.identity, p, material, |credentials| {
+                SecretSdk::with_http(p, credentials, self.world.secrets(p, None))
+            })
+            .await
+        })
+    }
+    fn publish_verifier<'a>(
+        &'a self,
+        p: &'a ProtectedDelivery,
+        body: zeroize::Zeroizing<String>,
+    ) -> AwsFuture<'a, ()> {
+        Box::pin(async move {
+            broker_publish_verifier(self, &self.identity, p, body, |credentials| {
                 SecretSdk::with_http(p, credentials, self.world.secrets(p, None))
             })
             .await
@@ -607,9 +784,11 @@ impl FargateIdentity {
                 .map_err(|_| E::Integrity)?;
             let account = EvidenceRef::new(row.try_get::<String, _>("account_ref")?)
                 .map_err(|_| E::Integrity)?;
-            let Some(task) = account
-                .as_str()
-                .strip_prefix("offline-aws-")
+            let id = account.as_str();
+            let verifier = id.starts_with(VERIFIER_PREFIX);
+            let Some(task) = id
+                .strip_prefix(VERIFIER_PREFIX)
+                .or_else(|| id.strip_prefix("offline-aws-"))
                 .and_then(|t| TaskId::new(t).ok())
             else {
                 continue;
@@ -623,7 +802,12 @@ impl FargateIdentity {
             let enrolled = self.account_optional(&mut tx, &project, &account).await?;
             tx.commit().await?;
             let r = approved.enrollment;
-            if r.workload != workload(&project, &task)? {
+            let expected = if verifier {
+                verifier_workload(&project, &task)
+            } else {
+                workload(&project, &task)
+            };
+            if expected.ok().as_ref() != Some(&r.workload) {
                 continue;
             }
             let current = enrolled
@@ -660,7 +844,7 @@ mod tests {
         let execution = expected(task);
         ProtectedDelivery {
             format: 1,
-            secret: bootstrap_secret(&execution.binding.task).unwrap(),
+            secret: purpose_secret(&execution.binding.task, false).unwrap(),
             version_id: "a".repeat(32),
             expires_at: execution.authorized_at + 90,
             execution,
@@ -693,7 +877,7 @@ mod tests {
         let target = "AmazonEC2ContainerServiceV20141113.RunTask";
         // Unregistered definition, real-looking key, and other services.
         assert!(c.answer(&request("offline-k", target, &body)).is_err());
-        world.register(&e.binding.task).unwrap();
+        world.register(&e.binding.task, false).unwrap();
         assert!(
             c.answer(&request("AKIAIOSFODNN7EXAMPLE", target, &body))
                 .is_err()
@@ -743,21 +927,69 @@ mod tests {
     fn only_the_exact_simulated_workload_is_known() {
         let world = OfflineAws::default();
         let e = expected("task-a");
-        assert!(world.known(&e.binding.task, &e.workload).is_ok());
+        assert!(world.known(&e.binding.task, false, &e.workload).is_ok());
         // Another task's role, and the protocol fixture's real-looking account.
         assert!(
             world
-                .known(&e.binding.task, &expected("task-b").workload)
+                .known(&e.binding.task, false, &expected("task-b").workload)
                 .is_err()
         );
         assert!(
             world
-                .known(&e.binding.task, &fixture::expected("task-a").workload)
+                .known(
+                    &e.binding.task,
+                    false,
+                    &fixture::expected("task-a").workload
+                )
                 .is_err()
         );
         let mut other = e.binding.task.clone();
         other.plan.project_id = ProjectId::new("another-project").unwrap();
-        assert!(world.known(&other, &e.workload).is_err());
+        assert!(world.known(&other, false, &e.workload).is_err());
+    }
+    #[test]
+    fn a_verifier_has_its_own_scope_and_shares_one_reservation() {
+        let e = expected("task-a");
+        let task = &e.binding.task;
+        let (worker, verifier) = (&e.workload, purpose_workload(task, true).unwrap());
+        assert_ne!(worker.task_role, verifier.task_role);
+        assert_ne!(worker.execution_role, verifier.execution_role);
+        assert_ne!(worker.task_definition, verifier.task_definition);
+        assert_ne!(worker.image, verifier.image);
+        assert_ne!(
+            purpose_secret(task, false).unwrap(),
+            purpose_secret(task, true).unwrap()
+        );
+        // Neither purpose accepts the other's workload.
+        let world = OfflineAws::default();
+        assert!(world.known(task, true, &verifier).is_ok());
+        assert!(world.known(task, true, worker).is_err());
+        assert!(world.known(task, false, &verifier).is_err());
+        // A task without a verification policy has no verifier.
+        let other = TaskId::new("task-c").unwrap();
+        assert!(verifier_workload(&task.plan.project_id, &other).is_err());
+        // Other executables would not be the enrolled command.
+        assert!(verifier.command[4].len() == 64 && verifier.command[2] != verifier.command[4]);
+        let reserved = crate::offline::attempt_maximum();
+        let bound = |verifier: bool, w: &FargateWorkload| {
+            exposure(reserved, verifier, 10)
+                .unwrap()
+                .upper_bound(w, 10)
+                .unwrap()
+        };
+        let (a, b) = (bound(false, worker), bound(true, &verifier));
+        for (worker, verifier, total) in [
+            (a.ai_api, b.ai_api, reserved.ai_api),
+            (a.compute, b.compute, reserved.compute),
+            (a.storage, b.storage, reserved.storage),
+            (a.transfer, b.transfer, reserved.transfer),
+        ] {
+            assert_eq!(worker.checked_add(verifier).unwrap(), total);
+        }
+        // A reservation that cannot hold both executions is refused.
+        let mut small = reserved;
+        small.compute = Money::new(0, reserved.compute.currency()).unwrap();
+        assert!(exposure(small, false, 10).is_err());
     }
     #[tokio::test]
     async fn secret_is_readable_only_by_its_exact_role_after_the_policy() {

@@ -169,7 +169,7 @@ impl Journey {
             .offline_aws_intake(&project, &crate::RequestId::new("intake-aws").unwrap())
             .await
             .unwrap();
-        assert_eq!(accounts.len(), 3);
+        assert_eq!(accounts.len(), 5, "three tasks and two verifiers");
         let (pkcs8, _) = crate::controller_keys::github_app::signing_key_fixture();
         let intake = |request: &str, key: &[u8]| {
             use base64::Engine as _;
@@ -316,26 +316,37 @@ impl Journey {
         .await;
         assert_eq!(status, 200, "{verified}");
     }
-    async fn consent_accounts(&mut self) {
+    /// Owner consent to the enrollments of one purpose: `offline-aws-` workers or
+    /// `offline-verifier-` independent verifiers.
+    async fn consent_accounts(&mut self, purpose: &str) {
         for account in self.accounts.clone() {
-            let (status, prepared) = self
-                .owner
-                .json(
-                    Method::POST,
-                    &format!("{BASE}/connections/aws/account/prepare"),
-                    Some(serde_json::json!({"enrollment":account,"confirm":true})),
-                    Some(&self.csrf),
-                )
-                .await;
-            assert_eq!(status, 200, "{prepared}");
-            ceremony(
-            &mut self.owner,
-            &format!("{BASE}/connections/aws/account"),
-            serde_json::json!({"proposal":prepared["proposal"],"digest":prepared["digest"],"confirm":true}),
-            &self.csrf,
-        )
-        .await;
+            if !account.account_ref.as_str().starts_with(purpose) {
+                continue;
+            }
+            self.consent_account(account).await;
         }
+    }
+    async fn consent_account(
+        &mut self,
+        account: crate::controller_keys::worker_auth::aws_fargate::AccountEnrollment,
+    ) {
+        let (status, prepared) = self
+            .owner
+            .json(
+                Method::POST,
+                &format!("{BASE}/connections/aws/account/prepare"),
+                Some(serde_json::json!({"enrollment":account,"confirm":true})),
+                Some(&self.csrf),
+            )
+            .await;
+        assert_eq!(status, 200, "{prepared}");
+        ceremony(
+        &mut self.owner,
+        &format!("{BASE}/connections/aws/account"),
+        serde_json::json!({"proposal":prepared["proposal"],"digest":prepared["digest"],"confirm":true}),
+        &self.csrf,
+    )
+    .await;
     }
     async fn consent_git(&mut self) {
         let (status, prepared) = self
@@ -381,7 +392,7 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
         ("SELECT count(*) FROM aws_infrastructure_accounts", 0),
     ])
     .await;
-    j.consent_accounts().await;
+    j.consent_accounts("offline-aws-").await;
     // The installed loop admits, launches through the real Fargate journal, and
     // simulated tasks return results over the worker HTTPS listener.
     let accepted = j.wait("SELECT count(*) FROM task_acceptances", 4).await;
@@ -459,12 +470,13 @@ async fn offline_installed_coding_work_is_pinned_delivered_and_never_self_accept
     tokio::time::sleep(Duration::from_millis(1500)).await;
     j.expect(&[("SELECT count(*) FROM task_attempts", 0)]).await;
     j.provider().await;
-    j.consent_accounts().await;
+    j.consent_accounts("offline-aws-").await;
     assert_eq!(j.wait("SELECT count(*) FROM coding_artifacts", 2).await, 2);
     let received =
         "SELECT count(*) FROM worker_sessions WHERE json_extract(state,'$.phase')='ResultReceived'";
     assert_eq!(j.wait(received, 2).await, 2);
-    // Several passes over received results: still untrusted.
+    // No consent to the verifiers' accounts: several passes over received results
+    // leave them untrusted.
     tokio::time::sleep(Duration::from_millis(3000)).await;
     j.expect(&[
         ("SELECT count(*) FROM task_attempts", 2),
@@ -512,6 +524,192 @@ async fn offline_installed_coding_work_is_pinned_delivered_and_never_self_accept
     );
     let finance = j.store.financial_snapshot(&j.project).await.unwrap();
     assert_eq!(finance.held.total().unwrap().minor_units(), 14);
+    assert_eq!(finance.uncertain_liabilities, 0);
+    // Waiting for consent spent no attempt: a later consent still verifies.
+    j.consent_accounts("offline-verifier-").await;
+    assert_eq!(j.wait("SELECT count(*) FROM task_acceptances", 4).await, 4);
+    j.finish().await;
+}
+
+/// RC-04 PR 3c: the received results are verified by a separate process with its
+/// own launch, role and secret, accepted by the kernel, and published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_installed_coding_work_is_independently_verified_accepted_and_published() {
+    use crate::orchestration::coding::execution::{AuthenticatedReport, VerifierExecution};
+    let mut j = Journey::start().await;
+    j.consent_git().await;
+    j.plan().await;
+    j.provider().await;
+    j.consent_accounts("offline-").await;
+    assert_eq!(
+        j.wait("SELECT count(*) FROM task_acceptances", 4).await,
+        4,
+        "two coding leaves, their group and the dependent leaf"
+    );
+    let created = "SELECT count(*) FROM git_publication_events WHERE kind='pr_created'";
+    assert_eq!(j.wait(created, 2).await, 2);
+    j.expect(&[
+        ("SELECT count(*) FROM task_attempts", 3),
+        ("SELECT count(*) FROM coding_verifier_executions", 2),
+        ("SELECT count(*) FROM coding_verifier_reports", 2),
+        ("SELECT count(*) FROM coding_verifications", 2),
+        ("SELECT count(*) FROM coding_decisions", 2),
+        (
+            "SELECT count(*) FROM aws_launch_requests WHERE purpose='verifier'",
+            2,
+        ),
+        (
+            "SELECT count(*) FROM aws_execution_events WHERE purpose='verifier' AND kind='receipt'",
+            2,
+        ),
+        // Every launch has its own role and secret.
+        (
+            "SELECT count(DISTINCT json_extract(record,'$.workload.task_role')) FROM aws_launch_requests",
+            5,
+        ),
+        (
+            "SELECT count(DISTINCT json_extract(record,'$.bootstrap.secret')) FROM aws_launch_requests",
+            5,
+        ),
+        // A verifier holds no worker credential.
+        ("SELECT count(*) FROM worker_credentials", 3),
+        ("SELECT count(*) FROM git_publications", 2),
+        (
+            "SELECT count(*) FROM git_publications WHERE target_ref LIKE 'refs/heads/rolvya/%'",
+            2,
+        ),
+        (
+            "SELECT count(*) FROM git_publication_events WHERE kind='published'",
+            2,
+        ),
+        (
+            "SELECT count(*) FROM git_publication_events WHERE kind IN ('unknown','blocked','pr_unknown')",
+            0,
+        ),
+    ])
+    .await;
+    let rows: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "SELECT e.body,r.envelope FROM coding_verifier_executions e JOIN coding_verifier_reports r USING(execution_id) ORDER BY execution_id",
+    )
+    .fetch_all(&j.store.pool)
+    .await
+    .unwrap();
+    let mut outputs = Vec::new();
+    for (grant, envelope) in rows {
+        let grant: VerifierExecution = serde_json::from_slice(&grant).unwrap();
+        let envelope: AuthenticatedReport = serde_json::from_slice(&envelope).unwrap();
+        assert_eq!(grant.authority, "offline-fargate-verifier-v1");
+        assert!(
+            grant
+                .subject
+                .starts_with("arn:aws:ecs:offline-region-1:000000000000:task/")
+        );
+        assert_eq!(envelope.report.verifier, grant.subject);
+        outputs.push(envelope.report.outputs[0].content.clone());
+    }
+    outputs.sort();
+    // The journaled authority is re-read: the exact grant is current only inside
+    // its inspection window, under current Owner consent to the verifier account.
+    let op = HostOperator::open(j.config.clone()).await.unwrap();
+    let key = op.bootstrap.load_existing().await.unwrap();
+    let mut grants = Vec::new();
+    let bodies: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT body FROM coding_verifier_executions ORDER BY execution_id")
+            .fetch_all(&j.store.pool)
+            .await
+            .unwrap();
+    for body in bodies {
+        grants.push(serde_json::from_slice::<VerifierExecution>(&body).unwrap());
+    }
+    let grant = grants.remove(0);
+    let observed: i64 = sqlx::query_scalar("SELECT max(recorded_at) FROM aws_execution_events WHERE attempt_id=? AND purpose='verifier'")
+        .bind(grant.binding.attempt_id.as_str())
+        .fetch_one(&j.store.pool)
+        .await
+        .unwrap();
+    let current = |g: VerifierExecution, at: i64, historical: bool| {
+        let (pool, key) = (j.store.pool.clone(), &key);
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            crate::controller_keys::worker_auth::aws_fargate::execution::verifier::grant_in(
+                &mut tx, key, &g, at, historical,
+            )
+            .await
+        }
+    };
+    assert_eq!(current(grant.clone(), observed, false).await, Ok(()));
+    assert!(current(grant.clone(), observed + 15, false).await.is_err());
+    for change in [
+        |g: &mut VerifierExecution| g.authority = "aws-fargate-verifier-v1".into(),
+        |g: &mut VerifierExecution| g.subject.push('0'),
+        |g: &mut VerifierExecution| g.resulting_tree = g.artifact.clone(),
+        |g: &mut VerifierExecution| g.fargate = None,
+    ] {
+        let mut g = grant.clone();
+        change(&mut g);
+        assert!(current(g, observed, true).await.is_err());
+    }
+    // A journaled request outside the exact simulated scope is never offline.
+    let record: String = sqlx::query_scalar(
+        "SELECT record FROM aws_launch_requests WHERE attempt_id=? AND purpose='verifier'",
+    )
+    .bind(grant.binding.attempt_id.as_str())
+    .fetch_one(&j.store.pool)
+    .await
+    .unwrap();
+    let scope = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut v: serde_json::Value = serde_json::from_str(&record).unwrap();
+        change(&mut v);
+        crate::controller_keys::worker_auth::aws_fargate::execution::offline::simulated(
+            &serde_json::from_value(v).unwrap(),
+        )
+    };
+    assert!(scope(&|_| {}).is_ok());
+    assert!(scope(&|v| v["account_ref"] = "offline-aws-task-a".into()).is_err());
+    assert!(scope(&|v| v["workload"]["memory_mib"] = 4096.into()).is_err());
+    assert!(
+        scope(&|v| {
+            v["bootstrap"]["secret"] =
+                "arn:aws:secretsmanager:offline-region-1:000000000000:secret:offline/other-AbCdEf"
+                    .into()
+        })
+        .is_err()
+    );
+    let mut revoked = j
+        .accounts
+        .iter()
+        .find(|a| {
+            a.account_ref.as_str()
+                == format!("offline-verifier-{}", grant.binding.task.task_id.as_str())
+        })
+        .unwrap()
+        .clone();
+    revoked.request_id = crate::RequestId::new("revoke-verifier").unwrap();
+    revoked.expected_version = 1;
+    revoked.revoked = true;
+    j.consent_account(revoked).await;
+    let mut tx = j.store.pool.begin().await.unwrap();
+    for (historical, accepted) in [(false, false), (true, true)] {
+        let result =
+            crate::controller_keys::worker_auth::aws_fargate::execution::verifier::grant_in(
+                &mut tx, &key, &grant, observed, historical,
+            )
+            .await;
+        assert_eq!(result.is_ok(), accepted, "historical={historical}");
+    }
+    drop(tx);
+    op.close().await;
+    // Real output of the pinned command over the materialized result.
+    assert_eq!(
+        outputs,
+        [
+            "ROLVYA_COMPLETED_TEST task-a-test\n",
+            "ROLVYA_COMPLETED_TEST task-b-test\n"
+        ]
+    );
+    // Both executions share the one reservation; nothing was settled or released.
+    let finance = j.store.financial_snapshot(&j.project).await.unwrap();
+    assert_eq!(finance.held.total().unwrap().minor_units(), 21);
     assert_eq!(finance.uncertain_liabilities, 0);
     j.finish().await;
 }

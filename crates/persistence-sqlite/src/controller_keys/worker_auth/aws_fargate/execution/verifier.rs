@@ -123,7 +123,7 @@ impl FargateExecution {
         a.configure_verifier(co, configuration)?;
         Ok(a)
     }
-    fn configure_verifier(
+    pub(super) fn configure_verifier(
         &mut self,
         co: SyntheticCoordinator,
         configuration: VerifierConfiguration,
@@ -398,14 +398,19 @@ pub(crate) async fn grant_in(
     historical: bool,
 ) -> Result<(), E> {
     // Offline SDK/IAM fixture facts cannot activate production, even after restore.
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "offline-validation")))]
     {
         let _ = (c, k, g, now, historical);
         Err(E::LiveLaunchDisabled)
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "offline-validation"))]
     {
-        if g.authority != "private-fargate-verifier-v1" {
+        #[cfg(feature = "offline-validation")]
+        let offline = g.authority == coding::execution::OFFLINE_VERIFIER;
+        #[cfg(not(feature = "offline-validation"))]
+        let offline = false;
+        let fixture = cfg!(test) && g.authority == "private-fargate-verifier-v1";
+        if !offline && !fixture {
             return Err(E::LiveLaunchDisabled);
         }
         let row=sqlx::query("SELECT record,record_mac FROM aws_launch_requests WHERE project_id=? AND attempt_id=? AND purpose='verifier'").bind(g.binding.task.plan.project_id.as_str()).bind(g.binding.attempt_id.as_str()).fetch_optional(&mut *c).await?.ok_or(E::UnknownExecution)?;
@@ -415,6 +420,10 @@ pub(crate) async fn grant_in(
             return Err(E::Integrity);
         }
         let r: LaunchRequest = serde_json::from_str(&text).map_err(|_| E::Integrity)?;
+        #[cfg(feature = "offline-validation")]
+        if offline {
+            super::offline::simulated(&r)?;
+        }
         let v = r.verifier.as_ref().ok_or(E::ScopeMismatch)?;
         let proof = g.fargate.as_ref().ok_or(E::Integrity)?;
         let mut expected = v.grant.clone();
@@ -482,7 +491,7 @@ pub(crate) async fn grant_in(
             .await
             .map_err(|_| E::Revoked)?;
             // Real registrations additionally retain the exact current Owner consent.
-            if a.origin_is_reviewed() {
+            if offline || a.origin_is_reviewed() {
                 let consent =
                     super::super::consent::current(c, k, &a.project, &a.account_ref, now).await?;
                 if consent.enrollment.workload != r.workload
@@ -656,6 +665,10 @@ impl FargateExecution {
         if self.fixture.is_some() {
             g.authority = "private-fargate-verifier-v1".into();
         }
+        #[cfg(feature = "offline-validation")]
+        if self.offline.is_some() {
+            g.authority = coding::execution::OFFLINE_VERIFIER.into();
+        }
         // Activation stays sealed. Even a restored fixture record is rejected by
         // the production grant validator. No raw signing key is persisted here.
         let payload = VerifierCredential::payload(&g, &r.digest()?, &pkcs)?;
@@ -777,6 +790,34 @@ impl VerifierCredential {
             endpoint,
             self.grant.execution,
             self.pkcs,
+        )
+    }
+}
+
+#[cfg(feature = "offline-validation")]
+impl VerifierCredential {
+    /// RC-04 offline verifier process: the protected payload its role received.
+    pub(in crate::controller_keys::worker_auth) fn offline_parse(
+        p: &ProtectedDelivery,
+        body: &[u8],
+        now: i64,
+    ) -> Result<Self, E> {
+        Self::parse(p, body, now)
+    }
+    pub(in crate::controller_keys::worker_auth) fn offline_client(
+        self,
+        endpoint: crate::controller_keys::worker_auth::https::client::ControllerEndpoint,
+        root: rustls::pki_types::CertificateDer<'static>,
+    ) -> Result<
+        crate::controller_keys::worker_auth::https::verifier::VerifierHttpClient,
+        crate::controller_keys::worker_auth::https::client::ClientError,
+    > {
+        use crate::controller_keys::worker_auth::https::{client::ClientError, tls, verifier};
+        verifier::VerifierHttpClient::with_tls(
+            endpoint,
+            self.grant.execution,
+            self.pkcs,
+            tls::offline_client(root).map_err(|_| ClientError::TlsOrNetwork)?,
         )
     }
 }
