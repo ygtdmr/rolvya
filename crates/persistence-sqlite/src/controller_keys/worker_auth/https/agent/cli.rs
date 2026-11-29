@@ -307,29 +307,41 @@ mod process_regressions {
             path,
             version: "rolvya-cli-protocol-fixture 1".into(),
         };
-        let answer = tokio::time::timeout(
-            Duration::from_millis(500),
-            exe.process(&["--fixture-timeout".into()], "", &root, &home, 8192),
-        )
-        .await;
-        assert!(answer.is_err());
-        let pid: u32 = std::fs::read_to_string(root.join("child.pid"))
-            .unwrap()
-            .parse()
-            .unwrap();
+        let file = root.join("child.pid");
+        // Wait for the descendant itself, not a fixed delay a loaded host can miss.
+        let started = async {
+            loop {
+                let pid = std::fs::read_to_string(&file)
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok());
+                if let Some(pid) = pid {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let arguments = ["--fixture-timeout".into()];
+        let pid = tokio::select! {
+            _ = exe.process(&arguments, "", &root, &home, 8192) => panic!("fixture process ended"),
+            pid = tokio::time::timeout(Duration::from_secs(10), started) => pid.unwrap(),
+        };
+        // The select dropped the process future, as an expired deadline would.
         // A zombie is dead, even if this test host's PID 1 has not reaped it yet.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
-        assert!(
-            stat.is_err()
-                || stat
-                    .unwrap()
-                    .split(')')
-                    .nth(1)
-                    .unwrap()
-                    .trim_start()
-                    .starts_with('Z')
-        );
+        let dead = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+                stat.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| rest.trim_start().starts_with('Z'))
+            })
+        };
+        // Far below the fixture child's own 30 s lifetime.
+        for _ in 0..500 {
+            if dead() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("descendant survived cancellation");
     }
 }
 
