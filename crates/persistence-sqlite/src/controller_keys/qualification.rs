@@ -13,7 +13,7 @@ mod exposure;
 mod store;
 pub use configuration::*;
 pub use exposure::*;
-#[cfg(test)]
+#[cfg(any(test, feature = "offline-validation"))]
 pub(in crate::controller_keys) use store::SimulationAuthority;
 pub(crate) use store::panel_summary;
 pub use store::{QualificationReport, QualificationStore, QualificationSummary};

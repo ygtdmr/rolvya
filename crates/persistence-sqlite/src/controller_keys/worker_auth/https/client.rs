@@ -91,6 +91,17 @@ impl WorkerHttpClient {
             tls::client().map_err(|_| ClientError::TlsOrNetwork)?,
         )
     }
+    /// RC-04 offline build only: the simulated Fargate task's client.
+    #[cfg(feature = "offline-validation")]
+    pub(in crate::controller_keys::worker_auth) fn offline(
+        endpoint: ControllerEndpoint,
+        root: rustls::pki_types::CertificateDer<'static>,
+    ) -> Result<Self, ClientError> {
+        Self::with_tls(
+            endpoint,
+            tls::offline_client(root).map_err(|_| ClientError::TlsOrNetwork)?,
+        )
+    }
     pub(super) fn with_tls(
         endpoint: ControllerEndpoint,
         config: Arc<rustls::ClientConfig>,

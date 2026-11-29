@@ -26,6 +26,10 @@ impl FargateExecution {
                 .await
                 .map_err(|_| E::QualificationRequired);
         }
+        #[cfg(feature = "offline-validation")]
+        if let Some(o) = &self.offline {
+            return o.qualify(c, &scope, now).await;
+        }
         QualificationStore::borrowed(self.identity.guard.store.clone(), &self.identity.guard.key)
             .require_operation_in(c, &scope, now)
             .await

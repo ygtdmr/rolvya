@@ -43,6 +43,9 @@ pub(super) enum Origin {
     ReviewedControllerRegistration,
     #[cfg(test)]
     SyntheticAwsProtocolFixture,
+    /// Recorded by the RC-04 offline binary; no other build can parse it.
+    #[cfg(all(feature = "offline-validation", not(test)))]
+    OfflineSimulation,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -113,7 +116,7 @@ pub(super) struct ResolvedCredentials {
     pub(super) reference: CredentialReference,
     pub(super) expires_at: i64,
     pub(super) credentials: aws_credential_types::Credentials,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "offline-validation"))]
     pub(super) http: Option<aws_smithy_runtime_api::client::http::SharedHttpClient>,
 }
 pub(super) type CredentialLoad<'a> =
@@ -127,7 +130,7 @@ pub(super) trait InfrastructureAuthority: Send + Sync {
         op: AdministrativeOperation<'a>,
         now: i64,
     ) -> Authorization<'a>;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "offline-validation"))]
     fn controller_http(&self) -> Option<aws_smithy_runtime_api::client::http::SharedHttpClient> {
         None
     }
@@ -466,13 +469,13 @@ impl FargateIdentity {
         {
             return Err(E::UnverifiedControllerAuthority);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "offline-validation"))]
         let clients = if let Some(http) = loaded.http {
-            sdk::SdkClients::fixture(&expected.workload, loaded.credentials, http)
+            sdk::SdkClients::with_http(&expected.workload, loaded.credentials, http)?
         } else {
             sdk::SdkClients::new(&expected.workload, loaded.credentials)?
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "offline-validation")))]
         let clients = sdk::SdkClients::new(&expected.workload, loaded.credentials)?;
         let assessment = clients.inspect(expected, self.now()?).await;
         let mut tx = self.guard.store.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -777,7 +780,11 @@ pub(super) fn origin() -> Origin {
     {
         Origin::SyntheticAwsProtocolFixture
     }
-    #[cfg(not(test))]
+    #[cfg(all(feature = "offline-validation", not(test)))]
+    {
+        Origin::OfflineSimulation
+    }
+    #[cfg(not(any(test, feature = "offline-validation")))]
     {
         Origin::ReviewedControllerRegistration
     }

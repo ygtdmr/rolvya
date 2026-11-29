@@ -21,6 +21,8 @@ mod bootstrap;
 mod control;
 mod credentials;
 pub mod https;
+#[cfg(feature = "offline-validation")]
+pub(crate) mod offline;
 mod revocation;
 pub use revocation::{WorkerRevocation, WorkerRevocationReceipt};
 #[cfg(test)]

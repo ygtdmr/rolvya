@@ -4,6 +4,7 @@
 //! Owner consent, grant, credential custody, registry MACs, capacity and
 //! admission all run through the production code.
 use super::*;
+use crate::controller_keys::worker_auth::aws_fargate::AWS_PROVIDER;
 
 /// Every offline identity carries this prefix; nothing else is accepted.
 pub const OFFLINE_PREFIX: &str = "offline-";
@@ -11,9 +12,7 @@ pub const OFFLINE_PREFIX: &str = "offline-";
 const VERIFIER: &str = "offline-validation-verifier";
 /// Offline entitlement lifetime (seconds).
 const LIFETIME: i64 = 86_400;
-/// Offline infrastructure facts matched against the execution permit.
-pub const INFRASTRUCTURE_PROVIDER: &str = "offline-synthetic";
-pub const INFRASTRUCTURE_ACCOUNT: &str = "offline-infrastructure-account";
+/// Offline infrastructure pool matched against the execution permit.
 pub const POOL: &str = "offline-pool";
 
 fn offline(s: &str) -> bool {
@@ -68,15 +67,16 @@ impl EntitlementVerifier for OfflineVerifier {
                     .grant
                     .models
                     .iter()
-                    .map(|model| ModelCapability {
+                    .flat_map(|model| crate::offline::TASKS.map(|task| (model, task)))
+                    .map(|(model, task)| ModelCapability {
                         model: model.clone(),
                         revision: "offline-v1".into(),
                         efforts: vec![Effort::Medium],
                         cpu_millis: 1000,
                         memory_mib: 512,
                         timeout_seconds: 3600,
-                        infrastructure_provider: INFRASTRUCTURE_PROVIDER.into(),
-                        infrastructure_account: INFRASTRUCTURE_ACCOUNT.into(),
+                        infrastructure_provider: AWS_PROVIDER.into(),
+                        infrastructure_account: format!("offline-aws-{task}"),
                         pool: POOL.into(),
                         region: "offline-region".into(),
                         resource_class: "offline-class".into(),

@@ -2,7 +2,11 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## RC-04 launch adapter selection and AWS account consent — PR 2a (2026-11-29; branch, not merged)
+## RC-04 offline Fargate journey — PR 2b (2026-11-29; branch, not merged)
+
+Branch `codex/rc-04-offline-fargate-journey`, for [#48](https://github.com/ygtdmr/rolvya/issues/48). In the offline build only, the installed service runs an activated plan to acceptance through the real Fargate journal, protected bootstrap and worker HTTPS listener over a network-free AWS simulator. Every seam is feature-gated; production launch, transport, distribution, qualification and proof gates stay closed, and there is no migration. The longer journey exposed two PR 1 defects, both fixed: the offline policy named the wrong validator (nothing could be accepted), and a permit expiry race could leave an attempt in `Conflict`. Local Docker gate: `ci.py rust` exit 0, 1,064 unique tests passed (1,065 executions; 3 new, 1 extended), 1 ignored, excluding 1 nested subprocess run and the 26-test migration re-run. Not run locally: frontend, CodeQL, packaged release stages. Spend: zero. See [offline-validation profile](../development/offline-validation-profile.md).
+
+## RC-04 launch adapter selection and AWS account consent — PR 2a (2026-11-29; merged in PR #70 at `e0bfbc9`)
 
 Branch `codex/rc-04-offline-fargate`, for [#48](https://github.com/ygtdmr/rolvya/issues/48). Owner-selected: the offline Fargate simulator will exercise the real Fargate code through narrow feature-only seams, split into 2a and 2b. 2a lets the control loop use a per-project `LaunchAdapter`, adds Owner consent REST for AWS account enrollment, and adds recorded-outcome reads for the AWS and provider ceremonies. No launch gate is opened and there is no migration. Local Docker gate: `ci.py rust` exit 0, 1,061 unique tests passed (1,062 executions; 1 new), excluding 1 nested subprocess run and the 26-test migration re-run. Not run locally: frontend, CodeQL, packaged release stages. Spend: zero. See [offline-validation profile](../development/offline-validation-profile.md).
 

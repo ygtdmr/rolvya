@@ -34,7 +34,7 @@ struct Record {
 enum Origin {
     Configuration,
     Independent,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "offline-validation"))]
     Simulation,
 }
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -105,7 +105,7 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
                 r.signature.as_deref().ok_or(E::Integrity)?,
                 false,
             ),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "offline-validation"))]
             Origin::Simulation => self.verify_signature(
                 &r.statement,
                 &r.issuer,
@@ -211,11 +211,11 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
     pub async fn submit_evidence(&self, s: &SignedEvidence) -> Result<(), E> {
         let now = self.now()?;
         let origin = if self.issuers.get(&s.issuer).is_some_and(|i| i.simulated) {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "offline-validation"))]
             {
                 Origin::Simulation
             }
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "offline-validation")))]
             {
                 return Err(E::UntrustedIssuer);
             }
@@ -549,8 +549,9 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
             matched = Some(candidate);
         }
         let scope = matched.ok_or(E::UntrustedIssuer)?;
-        let simulation =
-            cfg!(test) && !self.issuers.is_empty() && self.issuers.values().all(|i| i.simulated);
+        let simulation = cfg!(any(test, feature = "offline-validation"))
+            && !self.issuers.is_empty()
+            && self.issuers.values().all(|i| i.simulated);
         let report = self.report_in(c, &scope, now, simulation).await?;
         if !report.missing.is_empty()
             || report.restore_hold
@@ -700,14 +701,15 @@ impl QualificationStore {
     }
 }
 
-/// Private fixture evidence issuer, kept in the trusted fixture process. Its
-/// signing capability is not part of worker transport or production builds.
-#[cfg(test)]
+/// Private simulated-evidence issuer with a per-process key, kept in the trusted
+/// process. It exists for tests and the RC-04 offline build only, signs only
+/// `Simulated` evidence, and is not part of worker transport or production builds.
+#[cfg(any(test, feature = "offline-validation"))]
 pub(in crate::controller_keys) struct SimulationAuthority {
     q: QualificationStore,
     signer: ring::signature::Ed25519KeyPair,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "offline-validation"))]
 impl SimulationAuthority {
     pub(in crate::controller_keys) async fn open(
         b: &ControllerBootstrap,

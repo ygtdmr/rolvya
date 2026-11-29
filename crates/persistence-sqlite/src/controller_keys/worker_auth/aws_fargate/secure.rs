@@ -11,13 +11,17 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use sqlx::{Row, SqliteConnection};
 use std::{future::Future, pin::Pin, sync::Arc};
-type AwsFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AwsIdentityError>> + Send + 'a>>;
+pub(super) type AwsFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, AwsIdentityError>> + Send + 'a>>;
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ProofOrigin {
     IndependentlyVerifiedAws,
     #[cfg(test)]
     SyntheticAwsProtocolFixture,
+    /// Recorded by the RC-04 offline build; production cannot parse it.
+    #[cfg(feature = "offline-validation")]
+    OfflineSimulation,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,42 +114,56 @@ impl RestrictedDistribution for UnavailableDistribution {
         material: &'a DeliveredPossession,
     ) -> AwsFuture<'a, ()> {
         Box::pin(async move {
-            self.current(p, self.identity.now()?)?;
-            let now = self.identity.now()?;
-            let mut tx = self
-                .identity
-                .guard
-                .store
-                .pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await?;
-            let request = RequestId::new(format!("secret-{}", material.challenge.id.as_str()))
-                .map_err(|_| AwsIdentityError::Integrity)?;
-            let scope = credential_use::VerifiedInfrastructureUse::authorize(
-                &mut tx,
-                &self.identity.guard.key,
-                &p.execution.binding.task.plan.project_id,
-                &p.execution.account_ref,
-                &request,
-                credential_use::InfrastructureOperation::ProtectedDelivery,
-                now,
-            )
-            .await?;
-            let loaded = crate::controller_keys::secret_broker::aws_consumer::consume(
-                &mut tx,
-                &self.identity.guard.key,
-                &scope,
-                now,
-            )
-            .await?;
-            let versions:Vec<String>=sqlx::query_scalar("SELECT secret_version FROM aws_protected_challenges WHERE project_id=? AND attempt_id=? ORDER BY generation LIMIT 64").bind(p.execution.binding.task.plan.project_id.as_str()).bind(p.execution.binding.attempt_id.as_str()).fetch_all(&mut *tx).await?;
-            tx.commit().await?;
-            self.current(p, self.identity.now()?)?;
-            super::secrets_sdk::SecretSdk::new(p, loaded.credentials)?
-                .publish(material, &versions)
-                .await
+            broker_publish(self, &self.identity, p, material, |credentials| {
+                super::secrets_sdk::SecretSdk::new(p, credentials)
+            })
+            .await
         })
     }
+}
+/// The gate's current state is checked before and after the exact scoped Broker
+/// use; the caller supplies only the Secrets Manager transport.
+pub(super) async fn broker_publish<D: RestrictedDistribution>(
+    gate: &D,
+    identity: &FargateIdentity,
+    p: &ProtectedDelivery,
+    material: &DeliveredPossession,
+    sdk: impl FnOnce(
+        aws_credential_types::Credentials,
+    ) -> Result<super::secrets_sdk::SecretSdk, AwsIdentityError>
+    + Send,
+) -> Result<(), AwsIdentityError> {
+    gate.current(p, identity.now()?)?;
+    let now = identity.now()?;
+    let mut tx = identity
+        .guard
+        .store
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await?;
+    let request = RequestId::new(format!("secret-{}", material.challenge.id.as_str()))
+        .map_err(|_| AwsIdentityError::Integrity)?;
+    let scope = credential_use::VerifiedInfrastructureUse::authorize(
+        &mut tx,
+        &identity.guard.key,
+        &p.execution.binding.task.plan.project_id,
+        &p.execution.account_ref,
+        &request,
+        credential_use::InfrastructureOperation::ProtectedDelivery,
+        now,
+    )
+    .await?;
+    let loaded = crate::controller_keys::secret_broker::aws_consumer::consume(
+        &mut tx,
+        &identity.guard.key,
+        &scope,
+        now,
+    )
+    .await?;
+    let versions:Vec<String>=sqlx::query_scalar("SELECT secret_version FROM aws_protected_challenges WHERE project_id=? AND attempt_id=? ORDER BY generation LIMIT 64").bind(p.execution.binding.task.plan.project_id.as_str()).bind(p.execution.binding.attempt_id.as_str()).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    gate.current(p, identity.now()?)?;
+    sdk(loaded.credentials)?.publish(material, &versions).await
 }
 /// Opaque one-use material produced only by the protected resource consumer.
 /// No Clone, Serialize or secret export; Debug is redacted. Not AWS-signed attestation.
@@ -264,6 +282,17 @@ impl SecureFargateBootstrap {
             }),
             identity,
         }))
+    }
+    /// RC-04 offline build only: the network-free distribution simulator.
+    #[cfg(feature = "offline-validation")]
+    pub(super) fn open_offline(
+        identity: Arc<FargateIdentity>,
+        distribution: Arc<dyn RestrictedDistribution>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            identity,
+            distribution,
+        })
     }
     fn now(&self) -> Result<i64, AwsIdentityError> {
         self.identity.now()
@@ -1308,6 +1337,19 @@ impl IdentityAuthority for PossessionIdentity {
 pub(in crate::controller_keys::worker_auth) mod fixture;
 
 impl DeliveryVerification {
+    /// Simulated role exclusivity; never accepted by [`Self::check`].
+    #[cfg(feature = "offline-validation")]
+    pub(super) fn offline(p: &ProtectedDelivery, now: i64) -> Result<Self, AwsIdentityError> {
+        Ok(Self {
+            format: 1,
+            origin: ProofOrigin::OfflineSimulation,
+            revision: EvidenceRef::new("offline-aws-simulator-v1")
+                .map_err(|_| AwsIdentityError::Integrity)?,
+            plan_digest: plan_digest(p)?,
+            collected_at: now,
+            expires_at: now.saturating_add(15),
+        })
+    }
     pub(super) fn check(&self, p: &ProtectedDelivery, now: i64) -> Result<(), AwsIdentityError> {
         if self.format != 1
             || self.plan_digest != plan_digest(p)?

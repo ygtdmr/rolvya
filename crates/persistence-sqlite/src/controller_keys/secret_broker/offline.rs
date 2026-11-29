@@ -3,10 +3,12 @@
 //! Broker intake authority is open P0 Broker work (OQ-005), not RC-04.
 //!
 //! The offline authority admits only host-operator connection creation and
-//! first storage for `offline-` scopes in API-key mode. Everything else (reads,
+//! first storage for `offline-` scopes in API-key mode, plus the simulator's one
+//! AWS controller record (account `000000000000`, which AWS cannot assign). Everything else (reads,
 //! replacement, revocation, recovery export) stays unavailable. The secret value
 //! is still encrypted and audited by the production Broker code.
 use super::*;
+use crate::controller_keys::worker_auth::aws_fargate::offline as aws;
 
 /// The only principal the offline intake accepts; never a human identity.
 pub const OFFLINE_OPERATOR: &str = "offline-host-operator";
@@ -22,17 +24,26 @@ impl HumanAuthority for OfflineIntake {
         ]
         .into_iter()
         .all(|s| s.starts_with("offline-"));
+        // Production code fixes the `aws` provider name, a 12-digit account and
+        // the purpose, so this scope cannot carry the prefix.
+        let simulated_aws = scope.provider.as_str() == "aws"
+            && scope.account.as_str() == aws::ACCOUNT
+            && scope.connection.as_str() == aws::CONNECTION;
         let record = match (c.action, c.record) {
             (BrokerAction::CreateConnection, None) => true,
             (BrokerAction::Store, Some(r)) => {
                 r.connection == *scope
-                    && r.record.as_str().starts_with("offline-")
-                    && r.purpose.as_str() == "offline-model"
+                    && if simulated_aws {
+                        r.record.as_str() == aws::RECORD && r.purpose.as_str() == aws::PURPOSE
+                    } else {
+                        r.record.as_str().starts_with("offline-")
+                            && r.purpose.as_str() == "offline-model"
+                    }
             }
             _ => false,
         };
         if c.request.actor.as_str() != OFFLINE_OPERATOR
-            || !offline
+            || !(offline || simulated_aws)
             || scope.mode != ProviderMode::ApiKey
             || !record
         {
@@ -110,6 +121,43 @@ mod tests {
         let mut purpose = record.clone();
         purpose.purpose = SecretPurpose::new("model-api").unwrap();
         assert!(check(OFFLINE_OPERATOR, &s, BrokerAction::Store, Some(&purpose)).is_err());
+        // The simulator's AWS record, and nothing that merely resembles it.
+        let aws_scope = |provider: &str, account: &str, connection: &str| ConnectionScope {
+            project: ProjectId::new("project-o").unwrap(),
+            connection: ConnectionId::new(connection).unwrap(),
+            account: AccountId::new(account).unwrap(),
+            provider: ProviderId::new(provider).unwrap(),
+            mode: ProviderMode::ApiKey,
+        };
+        let store = |s: &ConnectionScope, record: &str, purpose: &str| {
+            let record = RecordScope {
+                connection: s.clone(),
+                record: RecordId::new(record).unwrap(),
+                purpose: SecretPurpose::new(purpose).unwrap(),
+            };
+            check(OFFLINE_OPERATOR, s, BrokerAction::Store, Some(&record))
+        };
+        let simulated = aws_scope("aws", aws::ACCOUNT, aws::CONNECTION);
+        assert!(store(&simulated, aws::RECORD, aws::PURPOSE).is_ok());
+        assert!(store(&simulated, aws::RECORD, "offline-model").is_err());
+        assert!(store(&simulated, "offline-other", aws::PURPOSE).is_err());
+        assert!(store(&s, aws::RECORD, aws::PURPOSE).is_err());
+        for other in [
+            aws_scope("aws", "123456789012", aws::CONNECTION),
+            aws_scope("aws", aws::ACCOUNT, "aws-controller"),
+            aws_scope("offline-aws", aws::ACCOUNT, aws::CONNECTION),
+        ] {
+            assert!(
+                check(
+                    OFFLINE_OPERATOR,
+                    &other,
+                    BrokerAction::CreateConnection,
+                    None
+                )
+                .is_err()
+            );
+            assert!(store(&other, aws::RECORD, aws::PURPOSE).is_err());
+        }
         for action in [
             BrokerAction::ReadMetadata,
             BrokerAction::Replace,
