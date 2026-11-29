@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c merged (#75); PR 4 implemented (no-egress container run, model-backed planner)
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c merged (#75); PR 4 merged (#76); PR 5 implemented (simulated financial reconciliation)
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -91,7 +91,7 @@ Two defects of PR 1 were found by the longer journey and fixed here:
 
 Limitations:
 - Simulator state is in memory. After a controller restart its tasks are missing, the attempt is fenced by its lease and, because a retry has no infrastructure, the task does not finish. Restart recovery of the AWS journal stays covered by the existing crash tests, not by this journey.
-- The driver does not stop tasks or request cleanup, and no cost evidence exists, so all holds remain.
+- The driver does not stop tasks or request cleanup, and no cost evidence existed until PR 5, so all holds remained.
 - The worker listener is offline-only, on an ephemeral loopback port. A production worker listener address, certificate and lifecycle driver are not designed here.
 - The journey ran in process at PR 2b; PR 4 runs the installed offline binary, also without network.
 
@@ -170,7 +170,7 @@ Limitations:
 - If the service stops while a command runs, the verifier process is killed, but the command's own process group is not.
 - The intake now returns five enrollments and needs `/usr/bin/dash`; without it the AWS intake is refused.
 - Failure reasons are not reported per step; the service prints one generic line.
-- The worker, model and repository are still simulated. No stop, cleanup or cost evidence exists, and all holds remain.
+- The worker, model and repository are still simulated. No stop, cleanup or cost evidence existed until PR 5, and all holds remained.
 - The installed tests run the process entry point from the test executable. The `offline-verify` command of the packaged offline binary is compiled and first ran end to end in PR 4.
 
 Evidence: `offline_installed_coding_work_is_independently_verified_accepted_and_published` (installed service: five launches with five roles and five secrets, two signed reports with the real command output, four acceptances including the group and its dependent leaf, two refs and two draft pull requests, no unknown or blocked outcome, holds retained; a stale, altered or differently classified grant and a revoked verifier consent are refused). `offline_installed_coding_work_is_pinned_delivered_and_never_self_accepted` now shows that results stay untrusted without verifier consent. Unit tests cover verifier scope separation, the shared reservation, process input refusal and the bounded tries.
@@ -204,6 +204,31 @@ Limitations:
 Evidence: `installed_offline_binary_runs_from_empty_disk_to_simulated_pull_requests` (build host, and without network; with a network the same container run fails its route check), `offline::planner::tests`, and the installed in-process journeys, which add: no draft without a verified provider, one audited key use per draft, an answer discarded when a restore hold appears during the call, no key use under that hold, none after the Owner revokes the provider, and the intake refusals.
 
 Mutation checks: 14 of 14 are caught — ignoring the restore hold, the entitlement or the second check, any simulator key, a reflected credential, duplicate tasks, another kind, unchecked text, dependent coding work, a truncated answer, an unchecked model choice, an unaudited use, an unbounded ceiling, and a production configuration. The hold, entitlement and second-check mutants initially survived, and their tests were added.
+
+## PR 5: simulated financial reconciliation
+
+Owner decisions (2026-11-29): offline-only reconciliation may close simulated holds, and a simulated invoice is **smaller than its hold**, so that both the settled and the released path run. Every amount is invented; no real charge or credential exists.
+
+| Step | Code |
+| --- | --- |
+| Ended attempt | Only `succeeded` or `fenced`. An unaccepted attempt keeps its hold, even when its worker has stopped |
+| Stop evidence | `FargateExecution::reconcile` journals a provider inspection for the worker and, if launched, the verifier. The driver asks only about tasks that the simulator still knows and reports stopped |
+| Launch end | `OutboxDispatcher::reconcile` moves the dispatch to `finished` |
+| Invoice | `offline/billing.rs`: one unit for the model account and one per stopped task, over exactly the journaled tasks; its digest is the billing evidence |
+| Ledger | `billing::settle` → `FinancialCommand::Reconcile` (`Final`) in one transaction that also requires no restore hold, an ended and finished attempt, and a certain liability. Its authorization permits that one exact request |
+| Capacity | `ProviderRegistry::reconcile_capacity` with `OfflineReconciliation`; the kernel again requires an ended attempt, a finished launch and a final, certain, empty liability |
+
+An invoice is 3 for a verified coding attempt and 2 for a read-only one, against a hold of 7.
+
+Fail-closed behavior: a running, unknown or uncertain execution, a restore hold, a missing task or a foreign statement leaves the hold and the capacity in place. A final liability is never settled again. After a controller restart the simulator knows no task, so unsettled attempts keep their holds.
+
+The production registry keeps `Unavailable`, the production controller has no billing evidence source, and there is no migration.
+
+Limitations: invoices arrive at once and match the estimate; late, disputed, partial or larger invoices are covered by the existing ledger tests, not by this journey. The invoice is not signed by a separate party. There is no cleanup of simulated secrets and no refund.
+
+Evidence: the installed journeys (in process, as the installed binary, and without network) end with every hold settled and released; `offline_settlement_needs_ended_finished_certain_attempt_and_no_hold` refuses an admitted, active, uncertain or held state, a second invoice and a foreign statement; `offline_settlement_without_provider_evidence_keeps_every_hold` restarts the service and fences two attempts, whose holds stay without invented uncertainty.
+
+Mutation checks: 10 of 11 are caught — ignoring the restore hold, an admitted attempt, an active launch, uncertainty or finality, accepting any statement or an invoice without tasks, billing a task that the simulator does not report stopped, leaving out the verifier, and listing admitted attempts. Three of them initially survived and their tests were added. The survivor drops the driver's check of the journaled stop; the simulator state and, for the worker, the dispatch state refuse the same case.
 
 ## PR 1 implementation
 

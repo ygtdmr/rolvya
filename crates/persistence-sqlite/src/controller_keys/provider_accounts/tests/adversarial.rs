@@ -934,3 +934,174 @@ async fn numeric_policy_revision_invalidates_old_entitlement_even_when_text_is_u
         .unwrap();
     denied(&f, &registry).await;
 }
+
+/// RC-04: the offline settlement refuses every incomplete or unsafe state, and
+/// its statement releases only its own attempt's capacity.
+#[cfg(feature = "offline-validation")]
+#[tokio::test]
+async fn offline_settlement_needs_ended_finished_certain_attempt_and_no_hold() {
+    use crate::offline::billing::{Invoice, OfflineBilling, settle};
+    use crate::worker_control::*;
+    for case in [
+        "settles",
+        "uncertain",
+        "reported-uncertain",
+        "restore-hold",
+        "finished-but-admitted",
+    ] {
+        let f = Fixture::new().await;
+        let mut registry = f.seeded().await;
+        let billing = Arc::new(OfflineBilling::default());
+        registry = Arc::new(
+            Arc::try_unwrap(registry)
+                .unwrap_or_else(|_| panic!("shared registry"))
+                .with_billing(billing.clone()),
+        );
+        let policy = registry.policy(synthetic::Authority::default());
+        let clock = f.clock();
+        let a = f
+            .store
+            .admit(&f.request, &policy, &clock, Limits::default())
+            .await
+            .unwrap();
+        let project = &a.lease.task.plan.project_id;
+        let invoice = Invoice::new(&a.lease, vec!["task".into()]).unwrap();
+        assert!(Invoice::new(&a.lease, vec![]).is_none());
+        let d = OutboxDispatcher::new(f.store.clone());
+        let ticket = d
+            .claim(
+                &a.lease,
+                &common::owner(),
+                &policy,
+                &clock,
+                Limits::default(),
+            )
+            .await
+            .unwrap();
+        let provider = SyntheticProvider::new(f.store.clone());
+        d.dispatch(&ticket, &provider, &policy, &clock, Limits::default())
+            .await
+            .unwrap();
+        assert_eq!(settle(&f.store, &invoice).await, Ok(false), "admitted");
+        if case != "finished-but-admitted" {
+            f.store
+                .fence_attempt(
+                    &FenceRequest {
+                        lease: a.lease.clone(),
+                        request_id: RequestId::new("retire-execution").unwrap(),
+                        actor: common::owner(),
+                        evidence: synthetic::e("synthetic-cancellation"),
+                    },
+                    &policy,
+                    &clock,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(settle(&f.store, &invoice).await, Ok(false), "still active");
+        provider
+            .observe(
+                &OperationKey {
+                    project: project.clone(),
+                    attempt: a.lease.attempt_id.clone(),
+                },
+                1,
+                ProviderState::Finished,
+                case == "uncertain",
+                &synthetic::e("synthetic-worker-final"),
+            )
+            .await
+            .unwrap();
+        d.reconcile(&a.lease, &provider, &policy, &clock, Limits::default())
+            .await
+            .unwrap();
+        if case == "restore-hold" {
+            sqlx::query("INSERT INTO controller_restore_holds VALUES(?,?,?,?)")
+                .bind("a".repeat(64))
+                .bind("b".repeat(64))
+                .bind("c".repeat(64))
+                .bind(1i64)
+                .execute(&f.store.pool)
+                .await
+                .unwrap();
+        }
+        if case == "reported-uncertain" {
+            let liability = LiabilityId::new(a.lease.attempt_id.as_str()).unwrap();
+            let balance = f
+                .store
+                .financial_liability(project, &liability)
+                .await
+                .unwrap();
+            f.store
+                .apply_financial(
+                    &FinancialRequest {
+                        project: project.clone(),
+                        request_id: RequestId::new("late-uncertainty").unwrap(),
+                        actor: common::owner(),
+                        reason: "Synthetic late uncertainty; no real charge".into(),
+                        command: FinancialCommand::Report {
+                            liability,
+                            expected_revision: balance.revision,
+                            unreserved: synthetic::zero(),
+                            uncertain: true,
+                            evidence: synthetic::e("synthetic-late-uncertainty"),
+                        },
+                    },
+                    &synthetic::Finance,
+                )
+                .await
+                .unwrap();
+        }
+        let before = f.store.financial_snapshot(project).await.unwrap();
+        let release = |evidence: &EvidenceRef| CapacityRelease {
+            lease: a.lease.clone(),
+            request_id: RequestId::new("capacity-final").unwrap(),
+            evidence: evidence.clone(),
+        };
+        let evidence = invoice.evidence().unwrap();
+        if case != "settles" {
+            assert_eq!(settle(&f.store, &invoice).await, Ok(false), "{case}");
+            billing.close(&invoice).unwrap();
+            assert!(
+                registry
+                    .reconcile_capacity(&release(&evidence), &clock)
+                    .await
+                    .is_err(),
+                "{case}"
+            );
+            let after = f.store.financial_snapshot(project).await.unwrap();
+            assert_eq!(before.held, after.held, "{case}");
+            continue;
+        }
+        assert_eq!(settle(&f.store, &invoice).await, Ok(true));
+        let after = f.store.financial_snapshot(project).await.unwrap();
+        assert_eq!(after.held.total().unwrap().minor_units(), 0);
+        assert_eq!(after.settled, invoice.amount);
+        // Final is final: another invoice changes nothing.
+        let other = Invoice::new(&a.lease, vec!["task".into(), "extra".into()]).unwrap();
+        assert_eq!(settle(&f.store, &other).await, Ok(true));
+        assert_eq!(
+            f.store.financial_snapshot(project).await.unwrap().settled,
+            invoice.amount
+        );
+        // No statement, then another invoice's statement: capacity stays held.
+        assert!(
+            registry
+                .reconcile_capacity(&release(&evidence), &clock)
+                .await
+                .is_err()
+        );
+        billing.close(&other).unwrap();
+        assert!(
+            registry
+                .reconcile_capacity(&release(&evidence), &clock)
+                .await
+                .is_err()
+        );
+        billing.close(&invoice).unwrap();
+        registry
+            .reconcile_capacity(&release(&evidence), &clock)
+            .await
+            .unwrap();
+    }
+}

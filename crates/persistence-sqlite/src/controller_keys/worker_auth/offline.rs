@@ -9,7 +9,8 @@
 use super::{
     PrepareBootstrap,
     aws_fargate::{
-        DeliveredPossession, ExpectedExecution, FargateIdentity, ProtectedDelivery, TaskArn,
+        DeliveredPossession, EcsLifecycle, ExpectedExecution, FargateIdentity, ProtectedDelivery,
+        TaskArn,
         execution::{FargateExecution, verifier::VerifierCredential},
         offline::{self as aws, OfflineAws},
     },
@@ -24,12 +25,20 @@ use super::{
 use crate::{
     PlanStore, RequestId,
     admission::{Clock, LeaseRef, SchedulerPolicy, SystemClock},
-    controller_keys::ControllerBootstrap,
+    controller_keys::{
+        ControllerBootstrap,
+        provider_accounts::{CapacityRelease, ProviderRegistry},
+    },
     finance::EvidenceRef,
-    offline::{OfflineGit, expected_value, lease},
+    offline::{
+        OfflineGit, OfflineWorkerPolicy,
+        billing::{self, Invoice, OfflineBilling},
+        expected_value, lease,
+    },
     orchestration::coding::FileChange,
     worker_control::{
-        LaunchAdapter, LaunchAuthorization, LaunchCommand, LaunchResult, ProviderObservation,
+        DispatchState, LaunchAdapter, LaunchAuthorization, LaunchCommand, LaunchResult,
+        OutboxDispatcher, ProviderObservation,
     },
     worker_simulation::{FakeBehavior, FakeWorker, SimulatedInput, WorkerError},
 };
@@ -37,6 +46,7 @@ use rolvya_domain::{
     ids::{CapabilityRef, ProjectId},
     worker::{DeclaredCapabilities, Digest, ExecutionOutcome, WorkerBody, WorkerMessage},
 };
+use rolvya_plan_validator::Limits;
 use rustls::pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -270,21 +280,24 @@ pub struct OfflineFleet {
     server: Arc<HttpsWorkerServer>,
     store: PlanStore,
     git: Arc<OfflineGit>,
+    registry: Arc<ProviderRegistry>,
+    billing: Arc<OfflineBilling>,
     root: CertificateDer<'static>,
     host: String,
 }
 impl OfflineFleet {
-    /// `policy` is the multi-project scheduling policy of the worker boundary;
-    /// `root` is the host's offline certificate, the simulated task's only trust.
+    /// `registry` backs the multi-project policy of the worker boundary; `root` is the host's offline certificate, the simulated task's only trust.
     pub(in crate::controller_keys) async fn open(
         bootstrap: &ControllerBootstrap,
-        policy: Arc<dyn SchedulerPolicy>,
+        registry: Arc<ProviderRegistry>,
+        billing: Arc<OfflineBilling>,
         git: Arc<OfflineGit>,
         tls: ServerIdentity,
         root: CertificateDer<'static>,
         host: String,
     ) -> Result<Self, WorkerError> {
         let world = Arc::new(OfflineAws::default());
+        let policy: Arc<dyn SchedulerPolicy> = Arc::new(OfflineWorkerPolicy::new(registry.clone()));
         let identity = FargateIdentity::open_offline(bootstrap, policy.clone(), &world)
             .await
             .map_err(closed)?;
@@ -310,6 +323,8 @@ impl OfflineFleet {
             server,
             store: bootstrap.store.clone(),
             git,
+            registry,
+            billing,
             root,
             host,
         })
@@ -399,6 +414,19 @@ impl OfflineFleet {
                     eprintln!("offline publication unavailable: {e:?}");
                 }
             }
+            for l in fleet.unsettled().await.unwrap_or_default() {
+                let key = (
+                    l.task.plan.project_id.clone(),
+                    format!("settle-{}", l.attempt_id.as_str()),
+                );
+                // Only failures are counted; waiting for evidence is not one.
+                if tries.get(&key).is_none_or(|n| *n < TRIES)
+                    && let Err(e) = fleet.close(&l).await
+                {
+                    attempt(&mut tries, &key);
+                    eprintln!("offline settlement unavailable: {e:?}");
+                }
+            }
             while let Some(done) = tasks.try_join_next() {
                 if let Ok(Some(key)) = done {
                     running.remove(&key);
@@ -431,6 +459,93 @@ impl OfflineFleet {
             .fetch_all(&self.store.pool)
             .await?;
         Ok(rows.iter().filter_map(lease).collect())
+    }
+    /// Ended attempts whose capacity is still reserved.
+    async fn unsettled(&self) -> Result<Vec<LeaseRef>, sqlx::Error> {
+        let rows = sqlx::query("SELECT a.project_id,a.plan_id,a.version,a.task_id,a.attempt_id,a.epoch FROM provider_capacity_reservations r JOIN task_attempts a USING(project_id,attempt_id) JOIN attempt_states s USING(project_id,attempt_id) WHERE r.state='held' AND s.state IN ('succeeded','fenced') ORDER BY a.project_id,a.attempt_id LIMIT 64")
+            .fetch_all(&self.store.pool)
+            .await?;
+        Ok(rows.iter().filter_map(lease).collect())
+    }
+    /// Closes one ended attempt: the stop of every launched task is journaled from
+    /// a provider inspection, then the simulated final invoice goes through the
+    /// ledger and the capacity kernel. `false` means the evidence is not there.
+    async fn close(&self, l: &LeaseRef) -> Result<bool, WorkerError> {
+        let f = &self.fargate;
+        let verified: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM aws_launch_requests WHERE project_id=? AND attempt_id=? AND purpose='verifier')")
+            .bind(l.task.plan.project_id.as_str())
+            .bind(l.attempt_id.as_str())
+            .fetch_one(&self.store.pool)
+            .await
+            .map_err(closed)?;
+        let verifier = if verified {
+            Some(
+                f.execution
+                    .offline_verifier(
+                        self.git
+                            .coordinator(&l.task.plan.project_id)
+                            .await
+                            .map_err(closed)?,
+                        aws::verifier_configuration(&l.task.task_id).map_err(closed)?,
+                    )
+                    .map_err(closed)?,
+            )
+        } else {
+            None
+        };
+        let mut tasks = Vec::new();
+        for execution in std::iter::once(&f.execution).chain(verifier.as_ref()) {
+            let Ok(status) = execution.status(l).await else {
+                return Ok(false);
+            };
+            // Asked only about a task the simulator knows to be stopped, so that
+            // missing state never turns into an unknown exposure here.
+            let Some(arn) = status.task.filter(|t| f.world.stopped(t)) else {
+                return Ok(false);
+            };
+            let status = if status.lifecycle == EcsLifecycle::Stopped {
+                execution.status(l).await
+            } else {
+                execution.reconcile(l).await
+            }
+            .map_err(closed)?;
+            if status.lifecycle != EcsLifecycle::Stopped || status.unknown_exposure {
+                return Ok(false);
+            }
+            tasks.push(arn.as_str().to_owned());
+        }
+        let dispatcher = OutboxDispatcher::new(self.store.clone());
+        let policy = OfflineWorkerPolicy::new(self.registry.clone());
+        if dispatcher
+            .reconcile(l, f.as_ref(), &policy, &SystemClock, Limits::default())
+            .await?
+            != DispatchState::Finished
+        {
+            return Ok(false);
+        }
+        let invoice = Invoice::new(l, tasks).ok_or(WorkerError::Unauthorized)?;
+        if !billing::settle(&self.store, &invoice)
+            .await
+            .map_err(closed)?
+        {
+            return Ok(false);
+        }
+        let evidence = self
+            .billing
+            .close(&invoice)
+            .ok_or(WorkerError::Unauthorized)?;
+        self.registry
+            .reconcile_capacity(
+                &CapacityRelease {
+                    lease: l.clone(),
+                    request_id: RequestId::new(format!("release-{}", evidence.as_str()))?,
+                    evidence,
+                },
+                &SystemClock,
+            )
+            .await
+            .map_err(closed)?;
+        Ok(true)
     }
     /// Independent verification of one received result: the verifier's own
     /// launch, protected delivery and process, then the kernel's acceptance.
