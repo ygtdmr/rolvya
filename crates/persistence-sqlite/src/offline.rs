@@ -40,6 +40,8 @@ pub const CONNECTION: &str = "offline-connection";
 pub const WORKER: &str = "offline-worker";
 /// The R09 acceptance kernel's fixed validator principal.
 const VALIDATOR: &str = "synthetic-validator";
+/// The coding acceptance kernel's fixed validator principal.
+const CODING_VALIDATOR: &str = "coding-validator";
 const CURRENCY: &str = "USD";
 
 fn money(n: i64) -> Money {
@@ -89,10 +91,11 @@ fn evidence(s: String) -> Result<EvidenceRef, OrchestrationError> {
     EvidenceRef::new(s).map_err(|_| OrchestrationError::LimitExceeded)
 }
 
+pub use crate::controller_keys::worker_auth::offline::run_verifier_process as verifier_process;
 mod git;
 pub use git::OfflineGit;
 use git::coding_leaf;
-pub(crate) use git::expected_value;
+pub(crate) use git::{coding_tasks, expected_value, lease, verification};
 
 /// Executable leaves of the offline plan; each needs one AWS account enrollment.
 pub const TASKS: [&str; 3] = ["task-a", "task-b", "task-c"];
@@ -233,6 +236,29 @@ impl AssignmentPolicy for OfflineWorkerPolicy {
 impl SchedulerPolicy for OfflineWorkerPolicy {
     fn permits(&self, owner: &PrincipalId, a: SchedulerAction<'_>, _: i64) -> bool {
         matches!(a, SchedulerAction::Dispatch { request, .. } if request.actor == *owner)
+    }
+    fn provider_registry(&self) -> Option<&ProviderRegistry> {
+        Some(&self.registry)
+    }
+}
+/// Policy of the coding acceptance decision. It rechecks the held dispatch and
+/// validates as the kernel's coding validator only; it cannot admit or fence, and
+/// the kernel re-reads the independent verifier's grant and sealed report.
+pub(crate) struct OfflineCodingValidator {
+    registry: Arc<ProviderRegistry>,
+}
+impl AssignmentPolicy for OfflineCodingValidator {
+    fn check(&self, a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
+        offline_assignment(a)
+    }
+}
+impl SchedulerPolicy for OfflineCodingValidator {
+    fn permits(&self, owner: &PrincipalId, a: SchedulerAction<'_>, _: i64) -> bool {
+        match a {
+            SchedulerAction::Dispatch { request, .. } => request.actor == *owner,
+            SchedulerAction::Validate { request, .. } => request.actor.as_str() == CODING_VALIDATOR,
+            _ => false,
+        }
     }
     fn provider_registry(&self) -> Option<&ProviderRegistry> {
         Some(&self.registry)

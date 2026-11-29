@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b implemented (coding admission, source pinning, worker code delivery); PRs 3c and 4 pending
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c implemented (independent verification, acceptance, publication); PR 4 pending
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -125,7 +125,7 @@ Evidence: `browser_git_repository_consent_is_owner_only_exact_and_contacts_no_re
 
 Mutation checks: each of these changes fails a test — allowing a protected ref, moving an existing ref, accepting an expired JWT, an expired token or an invalid JWT signature, ignoring the action kind, ignoring `confirm`, and storing an App key or webhook secret under the wrong purpose. The App key purpose mutant initially survived; its assertion was added.
 
-**PR 3b (implemented):**
+**PR 3b (merged, #73):**
 
 | Piece | Location |
 | --- | --- |
@@ -138,11 +138,44 @@ Mutation checks: each of these changes fails a test — allowing a protected ref
 
 Attaching the coding key alone still admits nothing. The verification command in the context is data and is not executed by any part of PR 3b.
 
-Limitations: no verification, acceptance or publication (3c), so a coding attempt ends `ResultReceived`, its lease later expires and, because an enrollment serves one attempt, it is not retried. The verifier listener route is not routed per project yet. Model calls are not exercised.
+Limitations at 3b: no verification, acceptance or publication (3c), so a coding attempt ended `ResultReceived`, its lease later expired and, because an enrollment serves one attempt, it was not retried. The verifier listener route was not routed per project. Model calls are not exercised.
 
 Evidence: `coding_pass_admission_requires_explicit_grant_pin_consent_and_no_hold` (shared kernel) and `offline_installed_coding_work_is_pinned_delivered_and_never_self_accepted` (installed service: pinning before admission, no admission without provider and AWS consent, two delivered results with exactly the planned edit, no verification, acceptance or publication, holds retained).
 
 Mutation checks: 10 mutants are caught — implicit grant, missing admission precondition, ignored recovery hold, ignored consent version, repository or prefix, coding results sent to the synthetic predicate, synthetic jobs for coding leaves, a supervisor that drops the grant, and a planner that drafts nothing without consent. The consent-version mutant initially survived; its assertions were added.
+
+**PR 3c (implemented):**
+
+| Piece | Location |
+| --- | --- |
+| Verifier launch, offline build | `FargateExecution::offline_verifier`: the real verifier journal over the same boot record, with its own account, task role, execution role, task definition and secret. Its enrollment is `offline-verifier-<task>`, and it needs its own Owner consent |
+| Executable pinning | The enrolled container command commits to the verification policy and to the measured hash of each command executable on this host (`/usr/bin/dash`). The controller reads that file and never runs it. A changed executable no longer matches the consented enrollment |
+| Grant classification | `offline-fargate-verifier-v1`: re-read from the journal only in the offline build, only for the exact simulated account, workload and secret, and only under current Owner consent. A production build treats it as untrusted |
+| Protected delivery | `OfflineDistribution::publish_verifier` over the shared `broker_publish_verifier`; `DeliveryVerification::check` accepts the simulated origin only in the offline build |
+| Listener | `coding_for_execution` routes a verifier request to its project. It is not authority: the coordinator re-reads the sealed grant and verifies the signature and TLS channel binding |
+| Separate process | `rolvya-controller-offline offline-verify`, standard input only: its role's payload, the delivery plan, the controller address and certificate. Cleared environment, private empty working directory, no configuration, database or key path. It rebuilds and re-derives everything over TLS, checks the launched command's hashes, runs the commands and submits one signed report |
+| Acceptance | `SyntheticCoordinator::accept_coding_result` with `OfflineCodingValidator`, which can recheck a dispatch and validate as `coding-validator` only |
+| Publication | `OfflineGit::publish`: the real journal, one new `refs/heads/rolvya/` ref and one draft pull request per accepted coding leaf. Nothing is merged |
+
+Order for one received result: controller check of the verifier account, journaled launch, provider inspection, protected delivery, process, repeated inspection while it runs (each request needs one younger than 15 seconds), acceptance, publication. Worker and verifier exposure add up to the one admission reservation, so no second reservation exists.
+
+Fail-closed behavior:
+- Without the Owner's consent to the verifier account, the result stays untrusted.
+- A verifier launch that fails after submission marks the exposure unknown, which is a financial risk for the whole project. No further launch or message is authorized.
+- A verification or publication is tried at most three times by one controller process. A journaled launch is never repeated. After a restart the simulated task is missing, so the attempt is fenced by its lease and the task does not finish.
+- A process exit status grants nothing. Acceptance reads the sealed, signed report.
+
+Limitations:
+- **Not sandbox evidence.** The process runs as the same operating-system user on the same host, so it could read files that user can read. `RemoteExecution::from_verified_fargate` and `VerifierTaskLoader::from_verified_fargate` stay closed. In a production build so do launch, delivery and grants.
+- If the service stops while a command runs, the verifier process is killed, but the command's own process group is not.
+- The intake now returns five enrollments and needs `/usr/bin/dash`; without it the AWS intake is refused.
+- Failure reasons are not reported per step; the service prints one generic line.
+- The worker, model and repository are still simulated. No stop, cleanup or cost evidence exists, and all holds remain.
+- The installed tests run the process entry point from the test executable. The `offline-verify` command of the packaged offline binary is compiled but first runs end to end in PR 4.
+
+Evidence: `offline_installed_coding_work_is_independently_verified_accepted_and_published` (installed service: five launches with five roles and five secrets, two signed reports with the real command output, four acceptances including the group and its dependent leaf, two refs and two draft pull requests, no unknown or blocked outcome, holds retained; a stale, altered or differently classified grant and a revoked verifier consent are refused). `offline_installed_coding_work_is_pinned_delivered_and_never_self_accepted` now shows that results stay untrusted without verifier consent. Unit tests cover verifier scope separation, the shared reservation, process input refusal and the bounded tries.
+
+Mutation checks: 15 mutants are caught — a verifier grant without current consent, any grant authority, a request whose workload is not the simulated one, the worker's workload for a verifier, full worker exposure, no per-project route, an inherited environment, spending attempts while consent is missing, unbounded tries, no acceptance, the wrong validator, a missing verifier enrollment, a shared secret, a wrong executable hash, and an undeclared verifier workspace; the missing-consent wait and the workload mutants initially survived and their assertions were added. Three mutants survive because another check refuses the same case: the 15-second grant freshness (the delivery evidence expires at the same time), the process flag names (their hashes are checked), and a narrower pull request retry query (publication and pull request run in one call).
 
 ## PR 1 implementation
 

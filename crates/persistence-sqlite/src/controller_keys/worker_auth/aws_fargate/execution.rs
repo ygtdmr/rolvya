@@ -11,7 +11,7 @@ pub use reconciliation::{
     ReconciliationQuery, ReconciliationStatus,
 };
 #[cfg(feature = "offline-validation")]
-mod offline;
+pub(in crate::controller_keys) mod offline;
 mod sdk;
 mod store;
 mod task_loader;
@@ -62,7 +62,7 @@ pub struct FargateExecution {
     verifier_configuration: Option<verifier::VerifierConfiguration>,
     /// RC-04 network-free simulator; the field does not exist in production.
     #[cfg(feature = "offline-validation")]
-    offline: Option<offline::OfflineSeam>,
+    offline: Option<Arc<offline::OfflineSeam>>,
     #[cfg(test)]
     fixture: Option<Arc<fixture::World>>,
     #[cfg(test)]

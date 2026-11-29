@@ -35,7 +35,20 @@ pub struct VerifierExecution {
     /// This is a classification, never caller-installed approval.
     pub authority: String,
 }
+/// Classification of a grant recorded by the RC-04 offline build. A production
+/// build neither writes it nor accepts it.
+#[cfg(feature = "offline-validation")]
+pub(crate) const OFFLINE_VERIFIER: &str = "offline-fargate-verifier-v1";
 impl VerifierExecution {
+    /// The grant's authority is re-read from the Fargate launch journal.
+    fn fargate_journal(&self) -> bool {
+        #[cfg(feature = "offline-validation")]
+        if self.authority == OFFLINE_VERIFIER {
+            return true;
+        }
+        self.authority == "private-fargate-verifier-v1"
+            || self.authority == "aws-fargate-verifier-v1"
+    }
     fn trusted(&self) -> Result<(), OrchestrationError> {
         #[cfg(test)]
         if self.authority == "private-offline-process-v1"
@@ -210,8 +223,7 @@ impl SyntheticCoordinator {
         let g: VerifierExecution = decode(&r.get::<Vec<u8>, _>(2), 16384)?;
         self.coding_authority()?
             .verify(b"verifier-grant", &g, &r.get::<Vec<u8>, _>(3))?;
-        if g.authority == "private-fargate-verifier-v1" || g.authority == "aws-fargate-verifier-v1"
-        {
+        if g.fargate_journal() {
             crate::controller_keys::worker_auth::aws_fargate::execution::verifier::grant_in(
                 c,
                 &self.coding_authority()?.key,
@@ -242,8 +254,7 @@ impl SyntheticCoordinator {
         policy: &dyn SchedulerPolicy,
         now: i64,
     ) -> Result<(), OrchestrationError> {
-        if g.authority == "private-fargate-verifier-v1" || g.authority == "aws-fargate-verifier-v1"
-        {
+        if g.fargate_journal() {
             crate::controller_keys::worker_auth::aws_fargate::execution::verifier::grant_in(
                 c,
                 &self.coding_authority()?.key,

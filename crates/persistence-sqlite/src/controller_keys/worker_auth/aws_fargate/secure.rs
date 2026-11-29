@@ -75,37 +75,10 @@ impl RestrictedDistribution for UnavailableDistribution {
         body: zeroize::Zeroizing<String>,
     ) -> AwsFuture<'a, ()> {
         Box::pin(async move {
-            self.current(p, self.identity.now()?)?;
-            let mut tx = self
-                .identity
-                .guard
-                .store
-                .pool
-                .begin_with("BEGIN IMMEDIATE")
-                .await?;
-            let scope = credential_use::VerifiedInfrastructureUse::authorize(
-                &mut tx,
-                &self.identity.guard.key,
-                &p.execution.binding.task.plan.project_id,
-                &p.execution.account_ref,
-                &RequestId::new(format!("verifier-secret-{}", p.version_id))
-                    .map_err(|_| AwsIdentityError::InvalidInput)?,
-                credential_use::InfrastructureOperation::ProtectedDelivery,
-                self.identity.now()?,
-            )
-            .await?;
-            let loaded = crate::controller_keys::secret_broker::aws_consumer::consume(
-                &mut tx,
-                &self.identity.guard.key,
-                &scope,
-                self.identity.now()?,
-            )
-            .await?;
-            tx.commit().await?;
-            self.current(p, self.identity.now()?)?;
-            super::secrets_sdk::SecretSdk::new(p, loaded.credentials)?
-                .publish_payload(body, std::slice::from_ref(&p.version_id))
-                .await
+            broker_publish_verifier(self, &self.identity, p, body, |credentials| {
+                super::secrets_sdk::SecretSdk::new(p, credentials)
+            })
+            .await
         })
     }
     fn publish<'a>(
@@ -164,6 +137,48 @@ pub(super) async fn broker_publish<D: RestrictedDistribution>(
     tx.commit().await?;
     gate.current(p, identity.now()?)?;
     sdk(loaded.credentials)?.publish(material, &versions).await
+}
+/// The verifier payload's counterpart of [`broker_publish`].
+pub(super) async fn broker_publish_verifier<D: RestrictedDistribution>(
+    gate: &D,
+    identity: &FargateIdentity,
+    p: &ProtectedDelivery,
+    body: zeroize::Zeroizing<String>,
+    sdk: impl FnOnce(
+        aws_credential_types::Credentials,
+    ) -> Result<super::secrets_sdk::SecretSdk, AwsIdentityError>
+    + Send,
+) -> Result<(), AwsIdentityError> {
+    gate.current(p, identity.now()?)?;
+    let mut tx = identity
+        .guard
+        .store
+        .pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await?;
+    let scope = credential_use::VerifiedInfrastructureUse::authorize(
+        &mut tx,
+        &identity.guard.key,
+        &p.execution.binding.task.plan.project_id,
+        &p.execution.account_ref,
+        &RequestId::new(format!("verifier-secret-{}", p.version_id))
+            .map_err(|_| AwsIdentityError::InvalidInput)?,
+        credential_use::InfrastructureOperation::ProtectedDelivery,
+        identity.now()?,
+    )
+    .await?;
+    let loaded = crate::controller_keys::secret_broker::aws_consumer::consume(
+        &mut tx,
+        &identity.guard.key,
+        &scope,
+        identity.now()?,
+    )
+    .await?;
+    tx.commit().await?;
+    gate.current(p, identity.now()?)?;
+    sdk(loaded.credentials)?
+        .publish_payload(body, std::slice::from_ref(&p.version_id))
+        .await
 }
 /// Opaque one-use material produced only by the protected resource consumer.
 /// No Clone, Serialize or secret export; Debug is redacted. Not AWS-signed attestation.
@@ -1337,7 +1352,7 @@ impl IdentityAuthority for PossessionIdentity {
 pub(in crate::controller_keys::worker_auth) mod fixture;
 
 impl DeliveryVerification {
-    /// Simulated role exclusivity; never accepted by [`Self::check`].
+    /// Simulated role exclusivity; [`Self::check`] accepts it only in this build.
     #[cfg(feature = "offline-validation")]
     pub(super) fn offline(p: &ProtectedDelivery, now: i64) -> Result<Self, AwsIdentityError> {
         Ok(Self {
@@ -1362,6 +1377,8 @@ impl DeliveryVerification {
         match self.origin {
             #[cfg(test)]
             ProofOrigin::SyntheticAwsProtocolFixture => Ok(()),
+            #[cfg(feature = "offline-validation")]
+            ProofOrigin::OfflineSimulation => Ok(()),
             _ => Err(AwsIdentityError::SecureDeliveryUnverified),
         }
     }
