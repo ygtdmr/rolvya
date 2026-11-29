@@ -70,7 +70,7 @@ No migration is added. Published migrations 0001–0025 are unchanged: the plan 
 
 - **First task admission** in the installed service was moved to RC-04 ([#48](https://github.com/ygtdmr/rolvya/issues/48)). It is now proven in the offline-validation composition through a verified offline provider connection; see [offline-validation profile](offline-validation-profile.md). The production composition still admits nothing.
 
-- **No production planner.** `ClosedPlanning` is the only non-test authority. A model-backed main planner (provider entitlement, cost bounds, prompt/context contract) is RC-04 or later and requires its own review.
+- **No production planner.** Production composes only `ClosedPlanning`. RC-04 adds a main planner over a simulated model endpoint in the offline build only ([offline-validation profile](offline-validation-profile.md)). A production planner needs its own review, including how a paid planning call is bounded and reserved.
 - **The installed journey is an in-process fixture**, not the packaged binary: the same `ControllerService` with the test-only synthetic planner and runtime injected through `fixture_with`. Packaged-binary acceptance remains RC-05 ([#49](https://github.com/ygtdmr/rolvya/issues/49)).
 - **Initial budget ceiling has no browser path.** The existing browser budget ceremony refuses `expectedVersion` 0, so it can only increase an existing ceiling. The journey seeds a 1-minor-unit ceiling through pre-human legacy history before enrollment. This gap predates RC-03 and needs an Owner decision before the panel can be used from an empty ledger.
 - **One active plan per project.** Supersession is not implemented; a draft request after activation is refused.

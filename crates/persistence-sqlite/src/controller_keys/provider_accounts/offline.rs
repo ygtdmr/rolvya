@@ -117,6 +117,40 @@ impl ProviderRegistry {
         registry.verifier = Arc::new(OfflineVerifier);
         Ok(registry)
     }
+    /// The planner's current credential reference: the production connection,
+    /// consent, credential and entitlement checks for exactly one model. It needs
+    /// no attempt, because a plan precedes every attempt.
+    pub(in crate::controller_keys) async fn planner_reference(
+        &self,
+        c: &mut SqliteConnection,
+        p: &ProjectId,
+        connection: &str,
+        model: &str,
+        t: i64,
+    ) -> Result<
+        (
+            super::super::secret_broker::RecordScope,
+            super::super::secret_broker::SecretVersion,
+        ),
+        RegistryError,
+    > {
+        let id = ConnectionId::parse(connection.to_owned())?;
+        let (r, g) = gate::entitled(c, self, p, &id, AccessMode::ApiKey, model, t).await?;
+        if !identity_is_offline(
+            &r,
+            &g.entitlement
+                .as_ref()
+                .ok_or(RegistryError::Denied)?
+                .evidence,
+        ) {
+            return Err(RegistryError::Denied);
+        }
+        Ok((
+            store::broker_scope(p, &r, &g.credential)?,
+            super::super::secret_broker::SecretVersion::new(g.credential.version as u64)
+                .map_err(|_| RegistryError::Integrity)?,
+        ))
+    }
 }
 
 #[cfg(test)]

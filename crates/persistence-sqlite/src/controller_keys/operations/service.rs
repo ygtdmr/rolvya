@@ -120,6 +120,10 @@ impl ControllerService {
             .await
             .map_err(|_| OperationError::RecoveryRequired)?,
         );
+        let planner =
+            crate::controller_keys::secret_broker::SecretBroker::open_offline(&operator.bootstrap)
+                .await
+                .map_err(|_| OperationError::RecoveryRequired)?;
         let fleet = OfflineFleet::open(
             &operator.bootstrap,
             std::sync::Arc::new(OfflineWorkerPolicy::new(registry.clone())),
@@ -151,7 +155,11 @@ impl ControllerService {
             identity,
             assets,
             Some(launcher(supervisor)),
-            Some(std::sync::Arc::new(OfflinePlanner::new(git))),
+            Some(std::sync::Arc::new(OfflinePlanner::new(
+                git,
+                registry.clone(),
+                planner,
+            ))),
         )
         .await?;
         HumanBrowserServer::install_provider_registry(&mut service.server, registry)

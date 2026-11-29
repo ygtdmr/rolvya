@@ -54,6 +54,13 @@ struct IntakeInput {
 #[cfg(feature = "offline-validation")]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProjectIntakeInput {
+    project: String,
+    ceiling_minor: i64,
+}
+#[cfg(feature = "offline-validation")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AwsIntakeInput {
     project: String,
     request: String,
@@ -256,6 +263,19 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
                 serde_json::to_string(&op.inspect_provider_operations(&query).await?)
                     .map_err(|_| OperationError::Integrity)?
             );
+            Ok(())
+        }
+        // RC-04: an offline project and its simulated first ceiling (USD cents).
+        // The packaged production controller has no such command.
+        #[cfg(feature = "offline-validation")]
+        ("offline-project-intake", 2) if profile == Profile::OfflineValidation => {
+            let body: ProjectIntakeInput = serde_json::from_slice(&input(4096)?)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let project = rolvya_domain::ids::ProjectId::new(&body.project)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            op.offline_project_intake(&project, body.ceiling_minor)
+                .await?;
+            println!("offline project recorded; ceiling is simulated");
             Ok(())
         }
         // RC-04: host credential intake for the offline profile only.

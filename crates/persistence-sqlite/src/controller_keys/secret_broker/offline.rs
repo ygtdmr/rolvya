@@ -73,6 +73,80 @@ impl SecretBroker {
         broker.human = Arc::new(OfflineIntake);
         Ok(broker)
     }
+    /// One audited planner use of the verified offline model credential. The
+    /// transport that receives it has no getter and reaches only the simulator.
+    pub(crate) async fn consume_planner(
+        &self,
+        registry: &crate::controller_keys::provider_accounts::ProviderRegistry,
+        project: &ProjectId,
+    ) -> Result<crate::offline::ModelTransport, BrokerError> {
+        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (scope, version) = self.planner_reference(registry, &mut tx, project).await?;
+        let envelope = store::load(&mut tx, &scope, version).await?;
+        let value = crypto::open(&self.key, &envelope)?;
+        let text = std::str::from_utf8(&value.0).map_err(|_| BrokerError::InvalidInput)?;
+        let transport = crate::offline::ModelTransport::new(Zeroizing::new(text.to_owned()))
+            .ok_or(BrokerError::InvalidInput)?;
+        drop(value);
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|_| BrokerError::Randomness)?;
+        let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let request = AdminRequest {
+            actor: PrincipalId::new("offline-main-planner")
+                .map_err(|_| BrokerError::InvalidInput)?,
+            request_id: RequestId::new(format!("planner-{id}"))
+                .map_err(|_| BrokerError::InvalidInput)?,
+        };
+        self.audit(
+            &mut tx,
+            &request,
+            &scope.connection,
+            Some(&scope),
+            BrokerAction::Use,
+            "accepted",
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(transport)
+    }
+    /// The same checks again after the call: a model answer produced under an
+    /// authority that has since been withdrawn is discarded.
+    pub(crate) async fn planner_current(
+        &self,
+        registry: &crate::controller_keys::provider_accounts::ProviderRegistry,
+        project: &ProjectId,
+    ) -> Result<(), BrokerError> {
+        let mut tx = self.store.pool.begin().await?;
+        self.planner_reference(registry, &mut tx, project).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn planner_reference(
+        &self,
+        registry: &crate::controller_keys::provider_accounts::ProviderRegistry,
+        c: &mut sqlx::SqliteConnection,
+        project: &ProjectId,
+    ) -> Result<(RecordScope, SecretVersion), BrokerError> {
+        if !crate::controller_keys::operations::external_authority_available(c).await? {
+            return Err(BrokerError::UnavailableAuthority);
+        }
+        let now = self.now()?;
+        let (scope, version) = registry
+            .planner_reference(
+                c,
+                project,
+                crate::offline::CONNECTION,
+                crate::offline::MODEL,
+                now,
+            )
+            .await
+            .map_err(|_| BrokerError::Forbidden)?;
+        if scope.purpose.as_str() != "offline-model" {
+            return Err(BrokerError::Forbidden);
+        }
+        current_reference_in(c, &self.key, &scope, version).await?;
+        Ok((scope, version))
+    }
 }
 
 #[cfg(test)]

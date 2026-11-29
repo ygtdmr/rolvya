@@ -5,11 +5,7 @@
 //! network beyond the two loopback listeners.
 use super::tls::Browser;
 use super::*;
-use crate::finance::{FinancialCommand, FinancialRequest, OwnerProof};
-use crate::resilience::{
-    common,
-    synthetic::{Finance, e, money},
-};
+use crate::resilience::common;
 use reqwest::Method;
 use rolvya_domain::ids::ProjectId;
 use std::{collections::BTreeMap, time::Duration};
@@ -17,12 +13,6 @@ use std::{collections::BTreeMap, time::Duration};
 const PROJECT: &str = "project-o";
 const BASE: &str = "/api/control/v1/projects/project-o";
 
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64
-}
 async fn ceremony(
     b: &mut Browser,
     path: &str,
@@ -100,31 +90,34 @@ impl Journey {
         let f = Fixture::new().await;
         f.initialize().await;
         let project = ProjectId::new(PROJECT).unwrap();
-        f.op.store
-            .create_project(&project, &common::owner())
+        let mut offline = f.config.clone();
+        offline.offline_validation = true;
+        offline.canonical_origin = "https://localhost:8443".into();
+        // A production configuration cannot record one, in any build.
+        assert_eq!(
+            f.op.offline_project_intake(&project, 100).await.err(),
+            Some(OperationError::InvalidConfiguration)
+        );
+        let op = HostOperator::open(offline).await.unwrap();
+        for bad in [0, -1, 10_001] {
+            assert_eq!(
+                op.offline_project_intake(&project, bad).await.err(),
+                Some(OperationError::InvalidConfiguration)
+            );
+        }
+        op.offline_project_intake(&project, 100).await.unwrap();
+        let foreign = ProjectId::new("project-foreign").unwrap();
+        op.store
+            .create_project(&foreign, &common::owner())
             .await
             .unwrap();
-        // Pre-human legacy history: the browser cannot record an initial ceiling.
-        f.op.store
-            .apply_financial(
-                &FinancialRequest {
-                    project: project.clone(),
-                    request_id: crate::RequestId::new("seed-ceiling").unwrap(),
-                    actor: common::owner(),
-                    reason: "Pre-human offline fixture ceiling; no real charge".into(),
-                    command: FinancialCommand::Approve {
-                        expected_version: 0,
-                        new_ceiling: money(100),
-                        proof: OwnerProof {
-                            reference: e("seed-ceiling-proof"),
-                            verified_at: now(),
-                        },
-                    },
-                },
-                &Finance,
-            )
-            .await
-            .unwrap();
+        for existing in [&project, &foreign] {
+            assert_eq!(
+                op.offline_project_intake(existing, 100).await.err(),
+                Some(OperationError::Unauthorized)
+            );
+        }
+        op.close().await;
         let user = f.enroll().await;
         f.op.close().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -155,7 +148,23 @@ impl Journey {
             Some(OperationError::InvalidConfiguration)
         );
         let op = HostOperator::open(config.clone()).await.unwrap();
-        let approval = op.prepare_binding(&project, &user, "owner").await.unwrap();
+        // After the first human no ceiling can be recorded here, and no row is left.
+        let late = ProjectId::new("project-late").unwrap();
+        assert_eq!(
+            op.offline_project_intake(&late, 100).await.err(),
+            Some(OperationError::Unauthorized)
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM projects")
+                .fetch_one(&op.store.pool)
+                .await
+                .unwrap(),
+            2
+        );
+        let approval = op
+            .prepare_binding(&project, &user, "offline-project-owner")
+            .await
+            .unwrap();
         // Host credential intake: the secret never transits a browser.
         let draft = op
             .offline_provider_intake(
@@ -267,17 +276,19 @@ impl Journey {
         }
         n
     }
-    /// Offline planner draft and exact-action activation.
-    async fn plan(&mut self) {
-        let (status, plan) = self
-            .owner
+    async fn draft(&mut self) -> (u16, serde_json::Value) {
+        self.owner
             .json(
                 Method::POST,
                 &format!("{BASE}/plan/draft"),
                 Some(serde_json::json!({"goal":"Offline-validation goal","confirm":true})),
                 Some(&self.csrf),
             )
-            .await;
+            .await
+    }
+    /// Offline planner draft and exact-action activation.
+    async fn plan(&mut self) {
+        let (status, plan) = self.draft().await;
         assert_eq!(status, 200, "{plan}");
         ceremony(
         &mut self.owner,
@@ -287,16 +298,16 @@ impl Journey {
     )
     .await;
     }
-    async fn provider(&mut self) {
-        // Owner consent to the exact host-prepared connection.
-        let (status, prepared) = self.owner
-        .json(
-            Method::POST,
-            &format!("{BASE}/connections/provider/prepare"),
-            Some(serde_json::json!({"change":{"operation":"enroll","draft":self.draft},"confirm":true})),
-            Some(&self.csrf),
-        )
-        .await;
+    async fn change_provider(&mut self, change: serde_json::Value) {
+        let (status, prepared) = self
+            .owner
+            .json(
+                Method::POST,
+                &format!("{BASE}/connections/provider/prepare"),
+                Some(serde_json::json!({"change":change,"confirm":true})),
+                Some(&self.csrf),
+            )
+            .await;
         assert_eq!(status, 200, "{prepared}");
         ceremony(
         &mut self.owner,
@@ -305,6 +316,13 @@ impl Journey {
         &self.csrf,
     )
     .await;
+    }
+    async fn provider(&mut self) {
+        // Owner consent to the exact host-prepared connection.
+        let change = serde_json::json!({"operation":"enroll","draft":self.draft});
+        self.change_provider(change).await;
+        // Consented but not verified: still no draft.
+        assert_eq!(self.draft().await.0, 503);
         // Offline entitlement verification through the installed verifier.
         let (status, verified) = self.owner
         .json(
@@ -380,11 +398,30 @@ impl Journey {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journal() {
     let mut j = Journey::start().await;
-    j.plan().await;
-    // Activated with a budget but no verified provider: nothing is admitted.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    j.expect(&[("SELECT count(*) FROM task_attempts", 0)]).await;
+    // The planner needs the consented, verified provider: no draft, no key use.
+    assert_eq!(j.draft().await.0, 503);
+    j.expect(&[
+        ("SELECT count(*) FROM plan_versions", 0),
+        (
+            "SELECT count(*) FROM secret_events WHERE request_id LIKE 'planner-%'",
+            0,
+        ),
+    ])
+    .await;
     j.provider().await;
+    j.plan().await;
+    // One audited key use per draft, and no money moved.
+    j.expect(&[
+        (
+            "SELECT count(*) FROM secret_events WHERE request_id LIKE 'planner-%' AND outcome='accepted' AND record_id='offline-credential'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM financial_events WHERE kind<>'approval'",
+            0,
+        ),
+    ])
+    .await;
     // Provider verified, but no AWS account consent: still nothing is admitted.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     j.expect(&[
@@ -449,6 +486,7 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
         "three admission holds of 7"
     );
     publish_through_simulated_github(&mut j).await;
+    planner_authority_is_current_before_and_after_the_call(&j).await;
     j.finish().await;
 }
 
@@ -459,6 +497,7 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
 async fn offline_installed_coding_work_is_pinned_delivered_and_never_self_accepted() {
     let mut j = Journey::start().await;
     j.consent_git().await;
+    j.provider().await;
     j.plan().await;
     j.expect(&[(
         "SELECT count(*) FROM tasks WHERE json_extract(definition,'$.acceptance_criteria[0]')='coding/independent-tests-v1'",
@@ -466,10 +505,9 @@ async fn offline_installed_coding_work_is_pinned_delivered_and_never_self_accept
     )])
     .await;
     assert_eq!(j.wait("SELECT count(*) FROM coding_sources", 2).await, 2);
-    // Pinned, but no provider or AWS consent: nothing is admitted.
+    // Pinned, but no AWS consent: nothing is admitted.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     j.expect(&[("SELECT count(*) FROM task_attempts", 0)]).await;
-    j.provider().await;
     j.consent_accounts("offline-aws-").await;
     assert_eq!(j.wait("SELECT count(*) FROM coding_artifacts", 2).await, 2);
     let received =
@@ -538,8 +576,8 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
     use crate::orchestration::coding::execution::{AuthenticatedReport, VerifierExecution};
     let mut j = Journey::start().await;
     j.consent_git().await;
-    j.plan().await;
     j.provider().await;
+    j.plan().await;
     j.consent_accounts("offline-").await;
     assert_eq!(
         j.wait("SELECT count(*) FROM task_acceptances", 4).await,
@@ -698,6 +736,19 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
         assert_eq!(result.is_ok(), accepted, "historical={historical}");
     }
     drop(tx);
+    // Owner revocation of a verified provider ends planner use of its credential.
+    let registry =
+        crate::controller_keys::provider_accounts::ProviderRegistry::open_offline(&op.bootstrap)
+            .await
+            .unwrap();
+    let broker = crate::controller_keys::secret_broker::SecretBroker::open_offline(&op.bootstrap)
+        .await
+        .unwrap();
+    assert!(broker.planner_current(&registry, &j.project).await.is_ok());
+    let version = j.count("SELECT version FROM provider_connections").await;
+    j.change_provider(serde_json::json!({"operation":"revoke","connection":"offline-connection","expected_version":version}))
+        .await;
+    assert!(broker.planner_current(&registry, &j.project).await.is_err());
     op.close().await;
     // Real output of the pinned command over the materialized result.
     assert_eq!(
@@ -712,6 +763,70 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
     assert_eq!(finance.held.total().unwrap().minor_units(), 21);
     assert_eq!(finance.uncertain_liabilities, 0);
     j.finish().await;
+}
+
+/// RC-04 PR 4: a hold recorded while the model answers discards the answer, and
+/// under the hold the credential is not used at all.
+async fn planner_authority_is_current_before_and_after_the_call(j: &Journey) {
+    use crate::{
+        controller_keys::{provider_accounts::ProviderRegistry, secret_broker::SecretBroker},
+        offline::{OfflineGit, OfflinePlanner},
+        orchestration::planning::{PlanningAuthority, PlanningError, PlanningRequest},
+    };
+    use rolvya_domain::{
+        ids::{PlanId, PlanVersion},
+        plan::PlanKey,
+    };
+    use std::sync::Arc;
+    let op = HostOperator::open(j.config.clone()).await.unwrap();
+    let registry = Arc::new(ProviderRegistry::open_offline(&op.bootstrap).await.unwrap());
+    let git = Arc::new(
+        OfflineGit::open(&op.bootstrap, registry.clone(), op.store.clone())
+            .await
+            .unwrap(),
+    );
+    let broker = SecretBroker::open_offline(&op.bootstrap).await.unwrap();
+    let planner = OfflinePlanner::new(git, registry, broker);
+    let key = PlanKey {
+        project_id: j.project.clone(),
+        plan_id: PlanId::new("main").unwrap(),
+        version: PlanVersion::new(2).unwrap(),
+    };
+    let request = PlanningRequest::new(key, "Offline-validation goal").unwrap();
+    planner.produce(&request).await.unwrap();
+    let database = j.config.database.clone();
+    planner.fixture_during_call(Box::new(move || {
+        let database = database.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let store = crate::PlanStore::open(&database).await.unwrap();
+                sqlx::query("INSERT INTO controller_restore_holds VALUES(?,?,?,?)")
+                    .bind(random_id().unwrap())
+                    .bind(random_id().unwrap())
+                    .bind(random_id().unwrap())
+                    .bind(crate::finance::now().unwrap())
+                    .execute(&store.pool)
+                    .await
+                    .unwrap();
+                store.pool.close().await;
+            });
+        })
+        .join()
+        .unwrap();
+    }));
+    let uses = "SELECT count(*) FROM secret_events WHERE request_id LIKE 'planner-%'";
+    let before = j.count(uses).await;
+    assert_eq!(
+        planner.produce(&request).await,
+        Err(PlanningError::Unavailable)
+    );
+    assert_eq!(j.count(uses).await, before + 1, "used, then discarded");
+    assert_eq!(
+        planner.produce(&request).await,
+        Err(PlanningError::Unavailable)
+    );
+    assert_eq!(j.count(uses).await, before + 1, "not used under the hold");
+    op.close().await;
 }
 
 /// RC-04 PR 3a: Owner consent over installed HTTPS, then the real publisher (App

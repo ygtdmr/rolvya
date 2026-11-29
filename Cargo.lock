@@ -1877,10 +1877,18 @@ dependencies = [
 name = "rolvya-controller"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "rcgen",
+ "reqwest",
+ "ring",
  "rolvya-domain",
  "rolvya-persistence-sqlite",
+ "rustix",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2",
+ "sqlx",
  "tempfile",
  "tokio",
  "zeroize",
