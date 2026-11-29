@@ -82,7 +82,7 @@ impl ControllerService {
     pub async fn prepare_offline(config: DeploymentConfig) -> Result<Self, OperationError> {
         use crate::controller_keys::provider_accounts::ProviderRegistry;
         use crate::controller_keys::worker_auth::offline::OfflineFleet;
-        use crate::offline::{OfflineGit, OfflinePlanner, OfflineRuntime, OfflineWorkerPolicy};
+        use crate::offline::{OfflineGit, OfflinePlanner, OfflineRuntime};
         if !config.is_offline_validation() {
             return Err(OperationError::InvalidConfiguration);
         }
@@ -95,10 +95,12 @@ impl ControllerService {
         drop(key);
         let assets = validated_assets(&operator.config).await?;
         let identity = offline_tls_identity(&operator.config)?;
+        let billing = std::sync::Arc::new(crate::offline::billing::OfflineBilling::default());
         let registry = std::sync::Arc::new(
             ProviderRegistry::open_offline(&operator.bootstrap)
                 .await
-                .map_err(|_| OperationError::RecoveryRequired)?,
+                .map_err(|_| OperationError::RecoveryRequired)?
+                .with_billing(billing.clone()),
         );
         let host = url::Url::parse(&operator.config.canonical_origin)
             .ok()
@@ -126,7 +128,8 @@ impl ControllerService {
                 .map_err(|_| OperationError::RecoveryRequired)?;
         let fleet = OfflineFleet::open(
             &operator.bootstrap,
-            std::sync::Arc::new(OfflineWorkerPolicy::new(registry.clone())),
+            registry.clone(),
+            billing,
             git.clone(),
             offline_tls_identity(&operator.config)?,
             root,

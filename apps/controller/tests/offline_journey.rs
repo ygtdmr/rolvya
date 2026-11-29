@@ -519,10 +519,14 @@ async fn installed_offline_binary_runs_from_empty_disk_to_simulated_pull_request
             "SELECT count(*) FROM secret_events WHERE request_id LIKE 'planner-%'",
             1,
         ),
-        // Nothing was settled; every hold remains.
+        // Simulated invoices closed every hold.
+        (
+            "SELECT count(*) FROM provider_capacity_reservations WHERE state='released'",
+            3,
+        ),
         (
             "SELECT count(*) FROM financial_events WHERE kind='reconcile'",
-            0,
+            3,
         ),
     ] {
         wait(&db, sql, expected).await;

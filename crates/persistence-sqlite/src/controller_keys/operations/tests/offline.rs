@@ -385,6 +385,57 @@ impl Journey {
         )
         .await;
     }
+    /// Every hold closed by exactly one invoice each, nothing uncertain.
+    async fn settled(&self, attempts: i64, spent: i64) {
+        assert_eq!(
+            self.wait(
+                "SELECT count(*) FROM provider_capacity_reservations WHERE state='released'",
+                attempts
+            )
+            .await,
+            attempts
+        );
+        self.expect(&[
+            (
+                "SELECT count(*) FROM financial_events WHERE kind='reconcile'",
+                attempts,
+            ),
+            (
+                "SELECT count(*) FROM dispatch_operations WHERE state='finished'",
+                attempts,
+            ),
+        ])
+        .await;
+        let finance = self.store.financial_snapshot(&self.project).await.unwrap();
+        let minor = |c: rolvya_domain::money::CostBreakdown| c.total().unwrap().minor_units();
+        assert_eq!((minor(finance.held), minor(finance.settled)), (0, spent));
+        assert_eq!(finance.uncertain_liabilities, 0);
+    }
+    /// Stops the service and starts another process' worth of it on the same disk.
+    async fn restart(&mut self) {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let _ = std::mem::replace(&mut self.stop, stop).send(());
+        let service = ControllerService::prepare_offline(self.config.clone())
+            .await
+            .unwrap();
+        let listener = loop {
+            match tokio::net::TcpListener::bind(self.config.listen).await {
+                Ok(listener) => break listener,
+                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        };
+        let task = tokio::spawn(service.serve_listener(listener, async {
+            let _ = stopped.await;
+        }));
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            std::mem::replace(&mut self.task, task),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    }
     async fn finish(self) {
         let _ = self.stop.send(());
         tokio::time::timeout(Duration::from_secs(20), self.task)
@@ -470,7 +521,6 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
             "SELECT count(*) FROM synthetic_worker_events WHERE delivery<>'pending'",
             0,
         ),
-        // Nothing was settled or released: no external cost evidence exists.
         ("SELECT count(*) FROM provider_capacity_reservations", 3),
         (
             "SELECT count(*) FROM provider_qualification_evidence WHERE json_extract(record,'$.origin')<>'simulation'",
@@ -478,13 +528,8 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
         ),
     ])
     .await;
-    let finance = j.store.financial_snapshot(&j.project).await.unwrap();
-    assert_eq!(finance.uncertain_liabilities, 0);
-    assert_eq!(
-        finance.held.total().unwrap().minor_units(),
-        21,
-        "three admission holds of 7"
-    );
+    // Simulated invoices of 2 settle the three holds of 7 and release the rest.
+    j.settled(3, 6).await;
     publish_through_simulated_github(&mut j).await;
     planner_authority_is_current_before_and_after_the_call(&j).await;
     j.finish().await;
@@ -563,9 +608,101 @@ async fn offline_installed_coding_work_is_pinned_delivered_and_never_self_accept
     let finance = j.store.financial_snapshot(&j.project).await.unwrap();
     assert_eq!(finance.held.total().unwrap().minor_units(), 14);
     assert_eq!(finance.uncertain_liabilities, 0);
+    // The workers stopped, but an unaccepted attempt is never settled.
+    j.expect(&[
+        (
+            "SELECT count(*) FROM financial_events WHERE kind='reconcile'",
+            0,
+        ),
+        (
+            "SELECT count(*) FROM provider_capacity_reservations WHERE state='held'",
+            2,
+        ),
+    ])
+    .await;
     // Waiting for consent spent no attempt: a later consent still verifies.
     j.consent_accounts("offline-verifier-").await;
     assert_eq!(j.wait("SELECT count(*) FROM task_acceptances", 4).await, 4);
+    j.finish().await;
+}
+
+/// RC-04 PR 5: after a restart the simulators know nothing, so an ended attempt has
+/// no billing evidence. Its hold stays, and no uncertainty is invented either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_settlement_without_provider_evidence_keeps_every_hold() {
+    struct FenceOnly;
+    impl rolvya_plan_validator::AssignmentPolicy for FenceOnly {
+        fn check(
+            &self,
+            _: &rolvya_domain::plan::ExecutionAssignment,
+        ) -> Result<(), rolvya_plan_validator::AssignmentDenial> {
+            Ok(())
+        }
+    }
+    impl crate::admission::SchedulerPolicy for FenceOnly {
+        fn permits(
+            &self,
+            _: &crate::PrincipalId,
+            a: crate::admission::SchedulerAction<'_>,
+            _: i64,
+        ) -> bool {
+            matches!(a, crate::admission::SchedulerAction::Fence(_))
+        }
+    }
+    let mut j = Journey::start().await;
+    j.consent_git().await;
+    j.provider().await;
+    j.plan().await;
+    j.consent_accounts("offline-aws-").await;
+    assert_eq!(j.wait("SELECT count(*) FROM coding_artifacts", 2).await, 2);
+    j.restart().await;
+    let rows = sqlx::query(
+        "SELECT project_id,plan_id,version,task_id,attempt_id,epoch FROM task_attempts",
+    )
+    .fetch_all(&j.store.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        let lease = crate::offline::lease(row).unwrap();
+        j.store
+            .fence_attempt(
+                &crate::admission::FenceRequest {
+                    request_id: crate::RequestId::new(format!(
+                        "fence-{}",
+                        lease.task.task_id.as_str()
+                    ))
+                    .unwrap(),
+                    lease,
+                    actor: crate::PrincipalId::new("offline-project-owner").unwrap(),
+                    evidence: crate::finance::EvidenceRef::new("offline-fence").unwrap(),
+                },
+                &FenceOnly,
+                &crate::admission::SystemClock,
+            )
+            .await
+            .unwrap();
+    }
+    // Several driver rounds.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    j.expect(&[
+        (
+            "SELECT count(*) FROM attempt_states WHERE state='fenced'",
+            2,
+        ),
+        (
+            "SELECT count(*) FROM provider_capacity_reservations WHERE state='held'",
+            2,
+        ),
+        (
+            "SELECT count(*) FROM financial_events WHERE kind='reconcile'",
+            0,
+        ),
+    ])
+    .await;
+    let finance = j.store.financial_snapshot(&j.project).await.unwrap();
+    assert_eq!(finance.held.total().unwrap().minor_units(), 14);
+    assert_eq!(finance.uncertain_liabilities, 0);
     j.finish().await;
 }
 
@@ -646,6 +783,9 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
         outputs.push(envelope.report.outputs[0].content.clone());
     }
     outputs.sort();
+    // Worker and verifier share one reservation and one invoice of 3; the
+    // read-only leaf's is 2.
+    j.settled(3, 8).await;
     // The journaled authority is re-read: the exact grant is current only inside
     // its inspection window, under current Owner consent to the verifier account.
     let op = HostOperator::open(j.config.clone()).await.unwrap();
@@ -660,7 +800,7 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
         grants.push(serde_json::from_slice::<VerifierExecution>(&body).unwrap());
     }
     let grant = grants.remove(0);
-    let observed: i64 = sqlx::query_scalar("SELECT max(recorded_at) FROM aws_execution_events WHERE attempt_id=? AND purpose='verifier'")
+    let observed: i64 = sqlx::query_scalar("SELECT e.recorded_at FROM aws_execution_events e JOIN aws_sdk_receipts s USING(project_id,attempt_id,purpose,revision) WHERE e.attempt_id=? AND e.purpose='verifier' ORDER BY e.revision DESC LIMIT 1")
         .bind(grant.binding.attempt_id.as_str())
         .fetch_one(&j.store.pool)
         .await
@@ -669,12 +809,24 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
         let (pool, key) = (j.store.pool.clone(), &key);
         async move {
             let mut tx = pool.begin().await.unwrap();
+            before_stop(&mut tx, &g).await;
             crate::controller_keys::worker_auth::aws_fargate::execution::verifier::grant_in(
                 &mut tx, key, &g, at, historical,
             )
             .await
         }
     };
+    // Once its task is journaled as stopped, the grant is history only.
+    {
+        let mut tx = j.store.pool.begin().await.unwrap();
+        assert!(
+            crate::controller_keys::worker_auth::aws_fargate::execution::verifier::grant_in(
+                &mut tx, &key, &grant, observed, false,
+            )
+            .await
+            .is_err()
+        );
+    }
     assert_eq!(current(grant.clone(), observed, false).await, Ok(()));
     assert!(current(grant.clone(), observed + 15, false).await.is_err());
     for change in [
@@ -727,6 +879,7 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
     revoked.revoked = true;
     j.consent_account(revoked).await;
     let mut tx = j.store.pool.begin().await.unwrap();
+    before_stop(&mut tx, &grant).await;
     for (historical, accepted) in [(false, false), (true, true)] {
         let result =
             crate::controller_keys::worker_auth::aws_fargate::execution::verifier::grant_in(
@@ -758,11 +911,27 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
             "ROLVYA_COMPLETED_TEST task-b-test\n"
         ]
     );
-    // Both executions share the one reservation; nothing was settled or released.
-    let finance = j.store.financial_snapshot(&j.project).await.unwrap();
-    assert_eq!(finance.held.total().unwrap().minor_units(), 21);
-    assert_eq!(finance.uncertain_liabilities, 0);
     j.finish().await;
+}
+
+/// Inside a transaction that is never committed: the journal as it was before the
+/// verifier's stop was observed.
+async fn before_stop(
+    c: &mut sqlx::SqliteConnection,
+    g: &crate::orchestration::coding::execution::VerifierExecution,
+) {
+    sqlx::query("DROP TRIGGER aws_execution_events_delete")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    let removed = sqlx::query("DELETE FROM aws_execution_events WHERE attempt_id=? AND purpose='verifier' AND revision>(SELECT max(revision) FROM aws_sdk_receipts WHERE attempt_id=? AND purpose='verifier')")
+        .bind(g.binding.attempt_id.as_str())
+        .bind(g.binding.attempt_id.as_str())
+        .execute(c)
+        .await
+        .unwrap()
+        .rows_affected();
+    assert_eq!(removed, 1, "exactly the stop observation");
 }
 
 /// RC-04 PR 4: a hold recorded while the model answers discards the answer, and

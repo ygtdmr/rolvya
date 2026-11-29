@@ -109,9 +109,55 @@ impl EntitlementVerifier for OfflineVerifier {
     }
 }
 
+/// The simulated model account's final statement. The kernel independently needs
+/// an ended attempt, a finished launch and a final, certain, empty liability.
+struct OfflineReconciliation(Arc<crate::offline::billing::OfflineBilling>);
+impl reconciliation::ReconciliationAuthority for OfflineReconciliation {
+    fn verify<'a>(
+        &'a self,
+        c: &'a reconciliation::ReconciliationCheck<'a>,
+        t: i64,
+    ) -> reconciliation::ReconciliationFuture<'a> {
+        Box::pin(async move {
+            let r = c.request;
+            if !self.0.is_closed(&r.lease, &r.evidence) {
+                return Err(RegistryError::Denied);
+            }
+            Ok(reconciliation::ReconciliationGrant {
+                digest: hex(&Sha256::digest(c.attribution.as_bytes())),
+                provider_operation: "offline-model-operation".into(),
+                terminated: true,
+                billing_final: true,
+                expires_at: t.saturating_add(60),
+            })
+        })
+    }
+    fn current(
+        &self,
+        c: &reconciliation::ReconciliationCheck<'_>,
+        g: &reconciliation::ReconciliationGrant,
+        t: i64,
+    ) -> Result<(), RegistryError> {
+        if !self.0.is_closed(&c.request.lease, &c.request.evidence)
+            || g.digest != hex(&Sha256::digest(c.attribution.as_bytes()))
+            || t >= g.expires_at
+        {
+            return Err(RegistryError::Denied);
+        }
+        Ok(())
+    }
+}
 impl ProviderRegistry {
+    /// Adds the simulated model account's final statements.
+    pub(crate) fn with_billing(
+        mut self,
+        billing: Arc<crate::offline::billing::OfflineBilling>,
+    ) -> Self {
+        self.reconciliation = Arc::new(OfflineReconciliation(billing));
+        self
+    }
     /// Offline-validation registry: production storage and MACs with the offline
-    /// verifier. Reconciliation stays `Unavailable` (no external billing).
+    /// verifier. Reconciliation stays `Unavailable` without [`Self::with_billing`].
     pub async fn open_offline(b: &ControllerBootstrap) -> Result<Self, RegistryError> {
         let mut registry = Self::open(b).await?;
         registry.verifier = Arc::new(OfflineVerifier);

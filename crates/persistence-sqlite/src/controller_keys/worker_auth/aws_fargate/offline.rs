@@ -359,6 +359,14 @@ impl OfflineAws {
             }
         }
     }
+    /// Whether the simulator still knows this task, and that it has exited. After
+    /// a restart nothing is known, so nothing can be billed.
+    pub(in crate::controller_keys::worker_auth) fn stopped(&self, arn: &TaskArn) -> bool {
+        self.state()
+            .tasks
+            .values()
+            .any(|t| t.arn == arn.as_str() && !t.running)
+    }
     pub(super) fn http(self: &Arc<Self>) -> SharedHttpClient {
         let c = SharedHttpConnector::new(Connector {
             world: self.clone(),
