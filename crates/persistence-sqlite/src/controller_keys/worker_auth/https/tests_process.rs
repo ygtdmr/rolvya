@@ -211,6 +211,8 @@ async fn https_process_fixture() {
         );
         let server = Arc::new(HttpsWorkerServer {
             coding: None,
+            #[cfg(feature = "offline-validation")]
+            plans: None,
             secure_fargate: None,
             provider_proxy: None,
             security,

@@ -64,6 +64,7 @@ impl RuntimeAuthority for Synthetic {
         (*project == self.project).then(|| ProjectExecution {
             authority: self.authority.clone(),
             adapter: self.adapter.clone(),
+            coding: None,
         })
     }
 }

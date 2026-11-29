@@ -14,6 +14,8 @@ mod denial;
 pub mod proxy;
 mod server;
 pub mod verifier;
+#[cfg(feature = "offline-validation")]
+pub(crate) use server::CodingPlans;
 pub use server::HttpsWorkerServer;
 
 #[cfg(all(test, target_os = "linux"))]

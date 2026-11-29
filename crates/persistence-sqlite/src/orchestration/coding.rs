@@ -21,7 +21,9 @@ pub use model::*;
 pub(crate) use store::{AcceptedCoding, stage_untrusted};
 use subtle::ConstantTimeEq;
 pub(crate) struct Authority {
-    key: ControllerKey,
+    key: std::sync::Arc<ControllerKey>,
+    /// Set only from a runtime authority's explicit [`runtime::CodingExecution`].
+    admission: bool,
     #[cfg(test)]
     agent_maximum: Option<i64>,
     #[cfg(test)]
@@ -71,9 +73,11 @@ impl Authority {
     }
 }
 impl SyntheticCoordinator {
-    pub(crate) fn attach_coding_key(&mut self, key: ControllerKey) {
+    /// Attaching the key verifies evidence; it admits nothing.
+    pub(crate) fn attach_coding_key(&mut self, key: impl Into<std::sync::Arc<ControllerKey>>) {
         self.coding = Some(Authority {
-            key,
+            key: key.into(),
+            admission: false,
             #[cfg(test)]
             agent_maximum: None,
             #[cfg(test)]
@@ -81,6 +85,24 @@ impl SyntheticCoordinator {
             #[cfg(test)]
             hook: Box::new(|_| {}),
         });
+    }
+    /// The runtime authority's explicit grant for this pass.
+    pub(crate) fn grant_coding(&mut self, grant: &runtime::CodingExecution) {
+        self.attach_coding_key(grant.key.clone());
+        if let Some(authority) = &mut self.coding {
+            authority.admission = true;
+        }
+    }
+    /// A typed coding leaf that this pass may admit. Without the grant every
+    /// coding leaf stays blocked, exactly as before.
+    pub(super) fn admits_coding(&self, task: &PlannedTask) -> bool {
+        self.coding.as_ref().is_some_and(|a| a.admission)
+            && task.kind == TaskKind::ExecutableLeaf
+            && task.acceptance_criteria == [CODING_CRITERION]
+            && matches!(
+                task.execution.as_ref().map(|e| &e.write_scope),
+                Some(WriteScope::Remote { .. })
+            )
     }
     fn coding_authority(&self) -> Result<&Authority, OrchestrationError> {
         self.coding

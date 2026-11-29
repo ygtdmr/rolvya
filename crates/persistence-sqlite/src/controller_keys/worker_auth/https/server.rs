@@ -23,11 +23,33 @@ use tokio::{
     task::JoinSet,
 };
 
+/// Opens the current coordinator of one project's active plan. Routing only:
+/// the opened coordinator and the server re-check every scope and credential.
+#[cfg(feature = "offline-validation")]
+pub(crate) trait CodingPlans: Send + Sync {
+    fn open<'a>(
+        &'a self,
+        project: &'a rolvya_domain::ids::ProjectId,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        Arc<crate::orchestration::SyntheticCoordinator>,
+                        crate::orchestration::OrchestrationError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    >;
+}
 pub struct HttpsWorkerServer {
     pub(super) security: WorkerSecurity,
     pub(super) transport: Arc<HttpTransport>,
     pub(super) identity: ServerIdentity,
     pub(super) coding: Option<Arc<crate::orchestration::SyntheticCoordinator>>,
+    /// RC-04: active-plan lookup for a multi-project listener. Absent from production.
+    #[cfg(feature = "offline-validation")]
+    pub(super) plans: Option<Arc<dyn CodingPlans>>,
     pub(super) secure_fargate: Option<Arc<super::super::aws_fargate::SecureFargateBootstrap>>,
     pub(super) provider_proxy: Option<super::proxy::ProviderProxy>,
 }
@@ -51,6 +73,8 @@ impl HttpsWorkerServer {
             secure_fargate: None,
             provider_proxy: None,
             coding: None,
+            #[cfg(feature = "offline-validation")]
+            plans: None,
         }))
     }
     /// Selects the concrete read-only AWS correlation boundary. Production
@@ -101,6 +125,7 @@ impl HttpsWorkerServer {
         policy: Arc<dyn SchedulerPolicy>,
         identity: ServerIdentity,
         service: Arc<super::super::aws_fargate::SecureFargateBootstrap>,
+        plans: Arc<dyn CodingPlans>,
     ) -> Result<Arc<Self>, WorkerAuthError> {
         let mut server = Self::open(bootstrap, policy, identity, ResourceLimits::default()).await?;
         let s = Arc::get_mut(&mut server).ok_or(WorkerAuthError::Unavailable)?;
@@ -109,6 +134,7 @@ impl HttpsWorkerServer {
             transport: s.transport.clone(),
         });
         s.secure_fargate = Some(service);
+        s.plans = Some(plans);
         Ok(server)
     }
     /// Trusted local controller orchestration only, not an HTTP setup route.
@@ -537,7 +563,9 @@ impl HttpsWorkerServer {
             op @ (wire::Operation::CodingAgent { .. }
             | wire::Operation::CodingWork {}
             | wire::Operation::CodingSource { .. }) => {
-                let answer = self.coding_fetch(&credential, &guard.context, &op).await?;
+                let answer = self
+                    .coding_fetch(&credential, &guard.context, &binding, &op)
+                    .await?;
                 let body = serde_json::to_vec(&answer).map_err(|_| E::Unavailable)?;
                 if body.len() > wire::MAX_RESPONSE_BODY {
                     return Err(E::Unavailable);
