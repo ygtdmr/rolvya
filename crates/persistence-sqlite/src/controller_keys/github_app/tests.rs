@@ -1042,3 +1042,8 @@ async fn operational_projection_rejects_tampered_acceptance_report_and_publicati
         assert_eq!(f.count("coding_artifacts").await, 2);
     }
 }
+
+#[cfg(feature = "offline-validation")]
+pub(in crate::controller_keys) fn signing_key_fixture() -> (Vec<u8>, Vec<u8>) {
+    fixture::signing_key().clone()
+}

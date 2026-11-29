@@ -1059,11 +1059,87 @@ async fn browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing() {
         r.server.auth.now().unwrap(),
     )
     .await;
-    let path = "/api/control/v1/projects/project-a/connections/aws/account";
+    consent_ceremony(
+        &r,
+        "/api/control/v1/projects/project-a/connections/aws/account",
+        "enrollment",
+        serde_json::to_value(&enrollment).unwrap(),
+        &[
+            "budget",
+            "plan/activation",
+            "connections/provider",
+            "connections/github/repository",
+        ],
+        &[
+            ("aws_account_consents", 1),
+            ("aws_infrastructure_accounts", 0),
+            ("aws_credential_uses", 0),
+            ("aws_launch_requests", 0),
+        ],
+    )
+    .await;
+}
+#[tokio::test]
+async fn browser_git_repository_consent_is_owner_only_exact_and_contacts_no_remote() {
+    use crate::controller_keys::{github_app::RepositoryBinding, secret_broker as broker};
+    let r = Running::new(false).await;
+    let reference = |record: &str| serde_json::json!({"connection":"github-connection","account":"installation-7","record":record,"version":1});
+    let binding: RepositoryBinding = serde_json::from_value(serde_json::json!({
+        "project":"project-a","app":123,"installation":7,"repository":99,
+        "location":"synthetic/repository","source_branch":"main",
+        "permissions":{"contents":"write","metadata":"read","pull_requests":"write"},
+        "namespace":"RolvyaAttemptsV1","allowed_prefixes":["src/"],
+        "signing_key":reference("github-app"),"webhook_secret":reference("github-webhook"),
+        "expected_version":0,"valid_until":r.server.auth.now().unwrap()+3600,"enabled":true,
+    }))
+    .unwrap();
+    for (record, purpose) in [
+        (&binding.signing_key, "github-app-signing"),
+        (&binding.webhook_secret, "github-webhook"),
+    ] {
+        let mut tx = r.seed.store.pool.begin().await.unwrap();
+        broker::fixture_record(
+            &mut tx,
+            &r.server.auth.key,
+            &record.scope(&r.seed.project, purpose).unwrap(),
+            &broker::SecretValue::new(b"synthetic-git-record-never-used".to_vec()).unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    consent_ceremony(
+        &r,
+        "/api/control/v1/projects/project-a/connections/github/repository",
+        "binding",
+        serde_json::to_value(&binding).unwrap(),
+        &[
+            "budget",
+            "plan/activation",
+            "connections/provider",
+            "connections/aws/account",
+        ],
+        &[
+            ("git_bindings", 1),
+            ("git_credential_uses", 0),
+            ("git_publications", 0),
+        ],
+    )
+    .await;
+}
+/// Shared Owner consent ceremony: staged draft, refusals, exact action, recovery.
+async fn consent_ceremony(
+    r: &Running,
+    path: &str,
+    field: &str,
+    draft: serde_json::Value,
+    other_kinds: &[&str],
+    effects: &[(&str, i64)],
+) {
     let prepare = format!("{path}/prepare");
-    let body = serde_json::json!({"enrollment":enrollment,"confirm":true});
+    let body = serde_json::json!({field:draft,"confirm":true});
     assert!(serde_json::to_vec(&body).unwrap().len() <= 4096);
-    let mut anonymous = Browser::new(&r);
+    let mut anonymous = Browser::new(r);
     assert_eq!(
         anonymous
             .call(POST, &prepare, Some(body.clone()), None)
@@ -1071,8 +1147,8 @@ async fn browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing() {
             .0,
         401
     );
-    let mut viewer = Browser::new(&r);
-    assert_eq!(viewer.login(&r, true).await.0, 200);
+    let mut viewer = Browser::new(r);
+    assert_eq!(viewer.login(r, true).await.0, 200);
     let (_, s) = viewer.session().await;
     let viewer_csrf = s["csrf"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -1082,8 +1158,8 @@ async fn browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing() {
             .0,
         403
     );
-    let mut b = Browser::new(&r);
-    assert_eq!(b.login(&r, false).await.0, 200);
+    let mut b = Browser::new(r);
+    assert_eq!(b.login(r, false).await.0, 200);
     let (_, s) = b.session().await;
     let csrf = s["csrf"].as_str().unwrap().to_owned();
     // Unconfirmed and cross-project enrollments stage nothing.
@@ -1096,7 +1172,7 @@ async fn browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing() {
         400
     );
     let mut foreign = body.clone();
-    foreign["enrollment"]["project"] = serde_json::json!("project-b");
+    foreign[field]["project"] = serde_json::json!("project-b");
     assert_eq!(
         b.call(POST, &prepare, Some(foreign), Some(&csrf)).await.0,
         403
@@ -1181,7 +1257,7 @@ async fn browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing() {
         (status, recorded["state"].as_str()),
         (200, Some("committed"))
     );
-    for other in ["budget", "plan/activation", "connections/provider"] {
+    for other in other_kinds {
         let url = format!("/api/control/v1/projects/project-a/{other}/{action}");
         assert_ne!(b.call(GET, &url, None, None).await.0, 200, "{other}");
     }
@@ -1192,16 +1268,11 @@ async fn browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing() {
             .0,
         403
     );
-    for (table, expected) in [
-        ("aws_account_consents", 1),
-        ("aws_infrastructure_accounts", 0),
-        ("aws_credential_uses", 0),
-        ("aws_launch_requests", 0),
-    ] {
+    for (table, expected) in effects {
         let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
             .fetch_one(&r.seed.store.pool)
             .await
             .unwrap();
-        assert_eq!(n, expected, "{table}");
+        assert_eq!(n, *expected, "{table}");
     }
 }

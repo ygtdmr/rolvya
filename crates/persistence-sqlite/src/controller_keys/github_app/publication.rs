@@ -1155,19 +1155,25 @@ pub(super) fn validate_source(source: &PinnedSource) -> Result<(), GitError> {
 
 #[cfg(test)]
 pub(super) fn fixture_trees(files: &[SourceFile]) -> (GitSha, Vec<(GitSha, serde_json::Value)>) {
+    source_trees(files).unwrap()
+}
+/// Canonical Git trees of a source, for simulated remotes only.
+#[cfg(any(test, feature = "offline-validation"))]
+pub(super) fn source_trees(files: &[SourceFile]) -> Result<SourceTrees, GitError> {
     let mut root = Node::default();
     for f in files {
-        add(&mut root, &f.path, &f.mode, f.sha.clone()).unwrap();
+        add(&mut root, &f.path, &f.mode, f.sha.clone())?;
     }
     let mut all = Vec::new();
-    let sha = trees(&root, &mut all).unwrap();
-    (
-        sha,
-        all.into_iter()
-            .map(|t| (t.sha, serde_json::to_value(t.entries).unwrap()))
-            .collect(),
-    )
+    let sha = trees(&root, &mut all)?;
+    let all = all.into_iter().map(|t| {
+        let entries = serde_json::to_value(t.entries).map_err(|_| GitError::Integrity)?;
+        Ok((t.sha, entries))
+    });
+    Ok((sha, all.collect::<Result<_, GitError>>()?))
 }
+#[cfg(any(test, feature = "offline-validation"))]
+pub(super) type SourceTrees = (GitSha, Vec<(GitSha, serde_json::Value)>);
 
 /// Verify immutable intent and authenticated historical receipts without network
 /// I/O or granting permission to publish again.

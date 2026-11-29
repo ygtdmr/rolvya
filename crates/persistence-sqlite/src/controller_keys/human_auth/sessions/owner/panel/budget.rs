@@ -22,6 +22,8 @@ pub(in crate::controller_keys::human_auth) enum PanelActionKind {
     ProviderConnection,
     /// RC-04: Owner consent to an exact staged AWS account enrollment.
     AwsInfrastructure,
+    /// RC-04: Owner consent to an exact staged Git repository binding.
+    GitRepository,
 }
 impl PanelActionKind {
     pub(in crate::controller_keys::human_auth) fn admits(self, a: &OwnerAction) -> bool {
@@ -30,6 +32,7 @@ impl PanelActionKind {
             Self::PlanActivation => matches!(a.payload, Payload::PlanActivation { .. }),
             Self::ProviderConnection => matches!(a.payload, Payload::ProviderConnection { .. }),
             Self::AwsInfrastructure => matches!(a.payload, Payload::AwsInfrastructure { .. }),
+            Self::GitRepository => matches!(a.payload, Payload::GitRepository { .. }),
         }
     }
 }

@@ -290,11 +290,20 @@ impl HumanBrowserServer {
             Some("connections/aws/account") if post => {
                 Some(OwnerCommand::Infrastructure(decode(&body)?))
             }
+            Some("connections/github/repository") if post => {
+                Some(OwnerCommand::Repository(decode(&body)?))
+            }
             _ => None,
         };
         let mut infrastructure_prepare =
             if project_resource == Some("connections/aws/account/prepare") && post {
                 Some(decode::<super::infrastructure::PrepareInput>(&body)?)
+            } else {
+                None
+            };
+        let mut repository_prepare =
+            if project_resource == Some("connections/github/repository/prepare") && post {
+                Some(decode::<super::repository::PrepareInput>(&body)?)
             } else {
                 None
             };
@@ -359,6 +368,7 @@ impl HumanBrowserServer {
                 || plan_draft.is_some()
                 || provider_prepare.is_some()
                 || infrastructure_prepare.is_some()
+                || repository_prepare.is_some()
                 || provider_verify.is_some() =>
             {
                 Operation::Write
@@ -730,8 +740,19 @@ impl HumanBrowserServer {
                             .budget_command(handle, &p, command, context, &client)
                             .await;
                     }
+                    Some(OwnerCommand::Repository(command))
+                        if kind == "connections/github/repository" =>
+                    {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
                     Some(_) => return Err(AuthError::InvalidInput),
                     None => {}
+                }
+                if kind == "connections/github/repository/prepare" {
+                    let input = repository_prepare.take().ok_or(AuthError::InvalidInput)?;
+                    return self.repository_prepare(handle, &p, input, context).await;
                 }
                 if kind == "connections/aws/account/prepare" {
                     let input = infrastructure_prepare
@@ -767,6 +788,10 @@ impl HumanBrowserServer {
                     (
                         "connections/aws/account/",
                         PanelActionKind::AwsInfrastructure,
+                    ),
+                    (
+                        "connections/github/repository/",
+                        PanelActionKind::GitRepository,
                     ),
                 ] {
                     if let Some(id) = kind.strip_prefix(prefix) {
@@ -867,6 +892,7 @@ enum OwnerCommand {
     Plan(super::budget::Command<super::plan::PlanProposal>),
     Provider(super::budget::Command<super::provider::ProviderProposal>),
     Infrastructure(super::budget::Command<super::infrastructure::AccountProposal>),
+    Repository(super::budget::Command<super::repository::RepositoryProposal>),
 }
 impl OwnerCommand {
     fn transport(&self) -> Option<TransportOperation> {
@@ -875,6 +901,7 @@ impl OwnerCommand {
             Self::Plan(c) => c.transport(),
             Self::Provider(c) => c.transport(),
             Self::Infrastructure(c) => c.transport(),
+            Self::Repository(c) => c.transport(),
         }
     }
 }

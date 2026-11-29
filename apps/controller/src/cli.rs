@@ -58,6 +58,14 @@ struct AwsIntakeInput {
     project: String,
     request: String,
 }
+#[cfg(feature = "offline-validation")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitIntakeInput {
+    project: String,
+    request: String,
+    pkcs8: String,
+}
 const INSPECTED_STATUS: &str = r#"{"level":"configuration_inspected","execution_allowed":false}"#;
 /// Which composition this executable is. The packaged production binary is
 /// built without the `offline-validation` feature; even when a test build has
@@ -278,6 +286,25 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             println!(
                 "{}",
                 serde_json::to_string(&drafts).map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
+        }
+        // RC-04: simulated GitHub App key intake, offline profile only. The key
+        // is base64 PKCS#8 DER on stdin. Never supply a real App key.
+        #[cfg(feature = "offline-validation")]
+        ("offline-git-intake", 2) if profile == Profile::OfflineValidation => {
+            let body: GitIntakeInput = serde_json::from_slice(&input(16384)?)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let project = rolvya_domain::ids::ProjectId::new(&body.project)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let request = rolvya_persistence_sqlite::RequestId::new(body.request)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let binding = op
+                .offline_git_intake(&project, &request, Zeroizing::new(body.pkcs8))
+                .await?;
+            println!(
+                "{}",
+                serde_json::to_string(&binding).map_err(|_| OperationError::Integrity)?
             );
             Ok(())
         }

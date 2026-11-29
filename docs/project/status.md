@@ -2,7 +2,11 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## RC-04 offline Fargate journey — PR 2b (2026-11-29; branch, not merged)
+## RC-04 Git repository consent and offline GitHub — PR 3a (2026-11-29; branch, not merged)
+
+Branch `codex/rc-04-offline-verifier-git`, for [#48](https://github.com/ygtdmr/rolvya/issues/48). PR 3 is split into 3a, 3b and 3c by Owner decision; the verifier will run in a separate offline process and coding admission will be shared code closed by authority. 3a adds Owner consent REST for a Git repository binding in both binaries, an offline host intake for the App key, and an in-process GitHub simulator under the real publisher. Consent contacts no remote, production GitHub stays disabled, and there is no migration. The installed service does not run coding tasks yet. Local Docker gate: `ci.py rust` exit 0, 1,067 unique tests passed (1,068 executions; 3 new), 1 ignored, excluding 1 nested subprocess run and the 26-test migration re-run. One assertion was added afterwards and only its test, formatting and clippy were rerun. Not run locally: frontend, CodeQL, packaged release stages. Spend: zero. See [offline-validation profile](../development/offline-validation-profile.md).
+
+## RC-04 offline Fargate journey — PR 2b (2026-11-29; merged in PR #71 at `2714b35`)
 
 Branch `codex/rc-04-offline-fargate-journey`, for [#48](https://github.com/ygtdmr/rolvya/issues/48). In the offline build only, the installed service runs an activated plan to acceptance through the real Fargate journal, protected bootstrap and worker HTTPS listener over a network-free AWS simulator. Every seam is feature-gated; production launch, transport, distribution, qualification and proof gates stay closed, and there is no migration. The longer journey exposed two PR 1 defects, both fixed: the offline policy named the wrong validator (nothing could be accepted), and a permit expiry race could leave an attempt in `Conflict`. Local Docker gate: `ci.py rust` exit 0, 1,064 unique tests passed (1,065 executions; 3 new, 1 extended), 1 ignored, excluding 1 nested subprocess run and the 26-test migration re-run. Not run locally: frontend, CodeQL, packaged release stages. Spend: zero. See [offline-validation profile](../development/offline-validation-profile.md).
 
