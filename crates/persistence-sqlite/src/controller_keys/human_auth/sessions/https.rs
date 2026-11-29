@@ -14,6 +14,7 @@ mod events;
 mod infrastructure;
 mod plan;
 mod provider;
+mod repository;
 mod routes;
 mod server;
 #[cfg(test)]

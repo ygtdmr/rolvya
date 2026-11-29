@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b implemented (offline Fargate journey); PRs 3–4 pending
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a implemented (Git repository consent, offline GitHub simulator); PRs 3b, 3c and 4 pending
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -32,14 +32,14 @@ Chosen: **host intake, browser consent.**
 
 The rejected alternative was browser credential entry. It would widen the ADR 0044/0045 Secret Broker boundary to the browser.
 
-Second finding: the Broker's admin authority (`HumanAuthority`) is `Unimplemented` in production, so no binary can store a secret today. A production intake authority is part of the open P0 Broker work (OQ-005) and is **not** added by RC-04. The offline binary supplies a feature-gated intake authority that accepts only `offline-` connection scopes submitted by the host operator, plus the one simulated AWS controller record added by PR 2b. The production binary keeps `Unimplemented`.
+Second finding: the Broker's admin authority (`HumanAuthority`) is `Unimplemented` in production, so no binary can store a secret today. A production intake authority is part of the open P0 Broker work (OQ-005) and is **not** added by RC-04. The offline binary supplies a feature-gated intake authority that accepts only `offline-` connection scopes submitted by the host operator, plus the simulated AWS controller record (PR 2b) and the simulated GitHub App key and webhook secret (PR 3a). The production binary keeps `Unimplemented`.
 
 ## Invariants
 
 - **Production stays closed.** The production binary still composes only `ClosedRuntime`, `ClosedPlanning` and the `Unavailable` entitlement verifier and reconciliation authority. `billable_execution_allowed` stays `false` in both binaries.
 - **Two-way refusal.** The production build cannot parse the offline marker, and `ControllerService::prepare` refuses it in any build. The offline binary and `prepare_offline` refuse a configuration without the marker; a marked configuration must use a loopback origin and listener, with no email or support URL. `serve` in the offline binary prints an `offline_validation_profile` event. There is no offline readiness field, and certificate file paths are not inspected for public PKI.
 - **No authority shortcuts.** Offline authorities replace only what is external: model provider, entitlement evidence, worker infrastructure and Git remote. Every human, budget, plan, admission, fencing and acceptance decision runs through the same code as production. Fixture-only direct row inserts (for example the test `fixture_registry`) are not used by the profile.
-- **Offline identities are unmistakable.** Every offline model provider, account, deployment and integration identifier starts with `offline-`, and the offline verifier accepts nothing else. The AWS simulator is the exception, because production code fixes the provider name `aws`/`aws-ecs-fargate` and a 12-digit account: it uses the unassignable account `000000000000` in the nonexistent region `offline-region-1`, its access keys start with `offline-`, and the intake accepts exactly that one scope. Production has no explicit check on the prefix: it has no verifier that attests any identity, and it cannot deserialize `EvidenceSource::Offline`.
+- **Offline identities are unmistakable.** Every offline model provider, account, deployment and integration identifier starts with `offline-`, and the offline verifier accepts nothing else. The AWS simulator is the exception, because production code fixes the provider name `aws`/`aws-ecs-fargate` and a 12-digit account: it uses the unassignable account `000000000000` in the nonexistent region `offline-region-1`, its access keys start with `offline-`, and the intake accepts exactly that one scope. The GitHub simulator is the second exception: the provider name `github` and its purposes are fixed, while its connection, account and records start with `offline-`. Production has no explicit check on the prefix: it has no verifier that attests any identity, and it cannot deserialize `EvidenceSource::Offline`.
 - **Spend:** zero by construction. No offline provider or AWS adapter has a network client. The only sockets are the loopback human and worker HTTPS listeners and the simulated task's client to the latter.
 
 ## PR 2 split (Owner-selected, 2026-11-29)
@@ -98,6 +98,32 @@ Limitations:
 Evidence: `operations::tests::offline::offline_installed_journey_runs_the_plan_through_the_real_fargate_journal` (no admission without provider verification, none without AWS consent; then 3 launches, receipts, bindings, consumed possession proofs and worker credentials, 4 acceptances, and all holds retained) and `aws_fargate::offline::tests` (real-looking keys, unregistered or altered launches, other roles, other workloads and value-before-policy are refused).
 
 Mutation checks: each of these changes fails a test — letting the loop deliver worker events, ignoring account readiness, accepting any task role for a secret read, accepting any access key, and accepting any workload as simulated.
+
+## PR 3 split (Owner-selected, 2026-11-29)
+
+Reality check before PR 3: the installed service cannot run a coding task at all. The control loop accepts only `ReadOnly` leaves, the worker listener holds one plan's coordinator, the Git repository consent had no REST path, and the verifier and GitHub client are closed. Owner decisions:
+
+- **Three PRs.** 3a: Git repository consent, host intake and the GitHub simulator. 3b: coding admission in the control loop, source pinning and worker code delivery. 3c: independent verifier, acceptance and publication, end to end.
+- **The verifier runs in a separate offline process**, keeping the rule that verification commands are never executed by the controller. It is the same host and user, so it is not sandbox evidence; the real isolation gate stays closed.
+- **Coding admission is shared code, closed by authority.** The coordinator admits a coding task only if the `RuntimeAuthority` explicitly grants it. `ClosedRuntime` never does.
+
+**PR 3a (implemented):**
+
+| Piece | Location |
+| --- | --- |
+| Owner consent to a repository binding, both binaries | `POST …/connections/github/repository/prepare` (`{binding, confirm}`), the shared ceremony at `…/connections/github/repository` (`PanelActionKind::GitRepository`), `GET …/connections/github/repository/{action}` |
+| GitHub simulator (REST, in process, no socket) | `github_app/offline.rs`: `OfflineGitHub`, `GitHubRemote::open_offline` and `offline_register` |
+| Host intake | `offline-git-intake` on stdin: base64 PKCS#8 RSA key (at least 2048 bits); the webhook secret is generated. Never supply a real App key |
+
+Real in an offline run: Owner consent, Broker custody and key use, App JWT signing, token validation, object identity checks, pinned reads and the publication journal. Simulated: the remote. It checks the JWT signature and times, grants only scoped one-repository tokens, requires valid objects, accepts only new refs under `refs/heads/rolvya/` and opens only draft pull requests.
+
+Consent contacts no remote. Production keeps `LiveIntegrationDisabled`, and the production Broker intake is `Unimplemented`, so no production binding can reference a stored key.
+
+Limitations: the service does not use the publisher yet (3b and 3c). Simulator state is in memory, so after a restart a published ref reads as missing, the journal reports `Unknown`, and it does not write again. No panel UI. Webhook delivery is not simulated.
+
+Evidence: `browser_git_repository_consent_is_owner_only_exact_and_contacts_no_remote` shares the AWS consent test's ceremony and refusals. The installed journey adds consent over HTTPS, a pinned read, publication of an accepted synthetic artifact, idempotent replay, a draft pull request, an unchanged source branch, refusal outside the consented prefix, and production refusal. `github_app::offline::tests` cover JWT, token scope and expiry, and protected refs.
+
+Mutation checks: each of these changes fails a test — allowing a protected ref, moving an existing ref, accepting an expired JWT, an expired token or an invalid JWT signature, ignoring the action kind, ignoring `confirm`, and storing an App key or webhook secret under the wrong purpose. The App key purpose mutant initially survived; its assertion was added.
 
 ## PR 1 implementation
 

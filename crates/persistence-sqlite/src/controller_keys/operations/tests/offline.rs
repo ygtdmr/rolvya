@@ -156,13 +156,31 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
         .await
         .unwrap();
     assert_eq!(accounts.len(), 3);
+    let (pkcs8, _) = crate::controller_keys::github_app::signing_key_fixture();
+    let intake = |request: &str, key: &[u8]| {
+        use base64::Engine as _;
+        let key = zeroize::Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(key));
+        let (op, project) = (&op, &project);
+        let request = crate::RequestId::new(request).unwrap();
+        async move { op.offline_git_intake(project, &request, key).await }
+    };
+    // Not a private key: nothing is stored.
+    assert_eq!(
+        intake("intake-git-bad", b"not a key").await.err(),
+        Some(OperationError::InvalidConfiguration)
+    );
+    let binding = intake("intake-git", &pkcs8).await.unwrap();
+    // A repeated intake cannot replace the stored key.
+    assert!(intake("intake-git-again", &pkcs8).await.is_err());
     op.close().await;
     let store = HostOperator::open(config.clone())
         .await
         .unwrap()
         .store
         .clone();
-    let service = ControllerService::prepare_offline(config).await.unwrap();
+    let service = ControllerService::prepare_offline(config.clone())
+        .await
+        .unwrap();
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -342,10 +360,162 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
         21,
         "three admission holds of 7"
     );
+    publish_through_simulated_github(&config, &project, &mut owner, &csrf, &binding).await;
     let _ = stop.send(());
     tokio::time::timeout(Duration::from_secs(20), task)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+/// RC-04 PR 3a: Owner consent over installed HTTPS, then the real publisher (App
+/// JWT from the Broker, scoped tokens, pinned read, journal) over the simulator.
+async fn publish_through_simulated_github(
+    config: &DeploymentConfig,
+    project: &ProjectId,
+    owner: &mut Browser,
+    csrf: &str,
+    binding: &crate::controller_keys::github_app::RepositoryBinding,
+) {
+    use crate::{
+        admission::LeaseRef,
+        controller_keys::{
+            github_app::{
+                GitError, GitHubRemote, PublicationState, RemoteGit,
+                offline::{FILES, OfflineGitHub},
+            },
+            provider_accounts::ProviderRegistry,
+        },
+        offline::OfflineWorkerPolicy,
+        orchestration::SyntheticCoordinator,
+    };
+    use rolvya_domain::{
+        ids::{AttemptId, TaskId},
+        plan::TaskRef,
+    };
+    use std::sync::Arc;
+    let op = HostOperator::open(config.clone()).await.unwrap();
+    let world = Arc::new(OfflineGitHub::default());
+    let remote = GitHubRemote::open_offline(&op.bootstrap, world.clone())
+        .await
+        .unwrap();
+    // No consent: neither registration nor any remote use.
+    assert_eq!(
+        remote.offline_register(project).await,
+        Err(GitError::Denied)
+    );
+    let (status, prepared) = owner
+        .json(
+            Method::POST,
+            &format!("{BASE}/connections/github/repository/prepare"),
+            Some(serde_json::json!({"binding":binding,"confirm":true})),
+            Some(csrf),
+        )
+        .await;
+    assert_eq!(status, 200, "{prepared}");
+    ceremony(
+        owner,
+        &format!("{BASE}/connections/github/repository"),
+        serde_json::json!({"proposal":prepared["proposal"],"digest":prepared["digest"],"confirm":true}),
+        csrf,
+    )
+    .await;
+    remote.offline_register(project).await.unwrap();
+    let base = world.head(project).unwrap();
+    let source = remote.read_pinned(project, &base).await.unwrap();
+    assert_eq!(
+        source
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), std::str::from_utf8(&f.bytes).unwrap()))
+            .collect::<Vec<_>>(),
+        FILES
+    );
+    // Production stays closed even with a consented binding.
+    assert_eq!(
+        GitHubRemote::open(&op.bootstrap)
+            .await
+            .unwrap()
+            .read_pinned(project, &base)
+            .await
+            .err(),
+        Some(GitError::LiveIntegrationDisabled)
+    );
+    let policy = OfflineWorkerPolicy::new(Arc::new(
+        ProviderRegistry::open_offline(&op.bootstrap).await.unwrap(),
+    ));
+    let co = SyntheticCoordinator::open(
+        op.store.clone(),
+        project,
+        &policy,
+        rolvya_plan_validator::Limits::default(),
+    )
+    .await
+    .unwrap();
+    let (attempt, epoch): (String, i64) =
+        sqlx::query_as("SELECT attempt_id,epoch FROM task_attempts WHERE task_id='task-a'")
+            .fetch_one(&op.store.pool)
+            .await
+            .unwrap();
+    let lease = LeaseRef {
+        task: TaskRef {
+            plan: co.plan_key().clone(),
+            task_id: TaskId::new("task-a").unwrap(),
+        },
+        attempt_id: AttemptId::new(attempt).unwrap(),
+        epoch: epoch as u64,
+    };
+    // Outside the consented prefix.
+    assert_eq!(
+        remote
+            .prepare(&co, &lease, &base, "docs/artifact.json")
+            .await
+            .err(),
+        Some(GitError::Denied)
+    );
+    let prepared = remote
+        .prepare(&co, &lease, &base, "src/artifact.json")
+        .await
+        .unwrap();
+    assert_eq!(prepared.state, PublicationState::Prepared);
+    let published = remote
+        .publish(&co, project, &prepared.operation)
+        .await
+        .unwrap();
+    assert_eq!(published.state, PublicationState::Published);
+    assert_eq!(published.commit, prepared.commit);
+    let again = remote
+        .publish(&co, project, &prepared.operation)
+        .await
+        .unwrap();
+    assert_eq!(again, published);
+    assert_eq!(
+        remote
+            .create_pull_request(&co, project, &prepared.operation)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        world.head(project).unwrap(),
+        base,
+        "the source branch is never written"
+    );
+    // A restarted simulator lost the ref: the journal reports the remote truth
+    // and never repeats the write.
+    let empty = Arc::new(OfflineGitHub::default());
+    let restarted = GitHubRemote::open_offline(&op.bootstrap, empty.clone())
+        .await
+        .unwrap();
+    restarted.offline_register(project).await.unwrap();
+    assert_eq!(
+        restarted
+            .publish(&co, project, &prepared.operation)
+            .await
+            .unwrap()
+            .state,
+        PublicationState::Unknown
+    );
+    op.close().await;
 }

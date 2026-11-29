@@ -3,6 +3,7 @@
 //! on the controller host (stdin); it never transits a browser. The Owner then
 //! consents to the exact connection through the panel exact-action ceremony.
 use super::*;
+use crate::controller_keys::github_app::{RepositoryBinding, offline as github};
 use crate::controller_keys::provider_accounts::{
     ConnectionDraft, ConnectionId, CredentialReference,
 };
@@ -22,6 +23,8 @@ const INTEGRATION: &str = "offline-integration";
 const DEPLOYMENT: &str = "offline-deployment";
 /// Simulated credential and enrollment lifetime (seconds).
 const AWS_LIFETIME: i64 = 86_400;
+/// Simulated repository binding lifetime (seconds).
+const BINDING_LIFETIME: i64 = 86_400;
 
 impl HostOperator {
     /// Store the offline credential for `project` and return the exact
@@ -172,5 +175,72 @@ impl HostOperator {
                 .map_err(bad)
             })
             .collect()
+    }
+    /// Store the GitHub simulator's App signing key (base64 PKCS#8 RSA, supplied by the
+    /// operator and never sent anywhere) with a generated webhook secret, and
+    /// return the exact repository binding the Owner may then approve. A
+    /// repeated intake is refused.
+    pub async fn offline_git_intake(
+        &self,
+        project: &ProjectId,
+        request: &RequestId,
+        pkcs8: zeroize::Zeroizing<String>,
+    ) -> Result<RepositoryBinding, OperationError> {
+        if !self.config.is_offline_validation() {
+            return Err(OperationError::InvalidConfiguration);
+        }
+        fn bad<E>(_: E) -> OperationError {
+            OperationError::InvalidConfiguration
+        }
+        let signing = github::signing_record(&pkcs8).map_err(bad)?;
+        let b = SecretBroker::open_offline(&self.bootstrap)
+            .await
+            .map_err(|_| OperationError::RecoveryRequired)?;
+        let scope = ConnectionScope {
+            project: project.clone(),
+            connection: broker::ConnectionId::new(github::CONNECTION).map_err(bad)?,
+            account: broker::AccountId::new(github::ACCOUNT).map_err(bad)?,
+            provider: broker::ProviderId::new("github").map_err(bad)?,
+            mode: broker::ProviderMode::ApiKey,
+        };
+        let admin = |suffix: &str| -> Result<AdminRequest, OperationError> {
+            Ok(AdminRequest {
+                actor: PrincipalId::new(OFFLINE_OPERATOR).map_err(bad)?,
+                request_id: RequestId::new(format!("{}-{suffix}", request.as_str()))
+                    .map_err(bad)?,
+            })
+        };
+        let mut random = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *random).map_err(|_| OperationError::Unavailable)?;
+        let webhook = zeroize::Zeroizing::new(hex(&random[..]));
+        b.create_connection(&scope, &admin("connection")?)
+            .await
+            .map_err(|_| OperationError::Unauthorized)?;
+        let mut versions = [0; 2];
+        for (version, (record, purpose, value)) in versions.iter_mut().zip([
+            (github::SIGNING_RECORD, "github-app-signing", &signing),
+            (github::WEBHOOK_RECORD, "github-webhook", &webhook),
+        ]) {
+            let receipt = b
+                .put_secret(
+                    &PutSecret {
+                        scope: RecordScope {
+                            connection: scope.clone(),
+                            record: broker::RecordId::new(record).map_err(bad)?,
+                            purpose: broker::SecretPurpose::new(purpose).map_err(bad)?,
+                        },
+                        expected: None,
+                        administration: admin(record)?,
+                    },
+                    SecretValue::new(value.as_bytes().to_vec()).map_err(bad)?,
+                )
+                .await
+                .map_err(|_| OperationError::Unauthorized)?;
+            *version = receipt.version.get();
+        }
+        let valid_until = now()?
+            .checked_add(BINDING_LIFETIME)
+            .ok_or(OperationError::Integrity)?;
+        github::binding(project, versions[0], versions[1], valid_until).map_err(bad)
     }
 }

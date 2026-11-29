@@ -3,6 +3,8 @@
 pub(in crate::controller_keys) mod consent;
 mod http;
 mod model;
+#[cfg(feature = "offline-validation")]
+pub mod offline;
 mod publication;
 pub(in crate::controller_keys) use publication::{panel_activity, panel_receipt};
 mod webhook;
@@ -152,3 +154,5 @@ pub(crate) fn validate_coding_source(source: &PinnedSource) -> Result<(), GitErr
 
 #[cfg(test)]
 pub(in crate::controller_keys) use tests::operational_browser_seed;
+#[cfg(all(test, feature = "offline-validation"))]
+pub(in crate::controller_keys) use tests::signing_key_fixture;

@@ -70,6 +70,30 @@ async fn value(
     .map_err(|_| E::Integrity)?;
     crypto::open(k, &e).map_err(|_| E::Integrity)
 }
+/// RC-04 offline build only: the public half of the consented App key, as its
+/// owner would register it at the simulated remote. No private bytes leave.
+#[cfg(feature = "offline-validation")]
+pub(in crate::controller_keys) async fn offline_public_key(
+    c: &mut sqlx::SqliteConnection,
+    k: &ControllerKey,
+    b: &git::consent::Consent,
+) -> Result<Vec<u8>, E> {
+    use ring::signature::KeyPair;
+    references(c, k, &b.binding).await?;
+    let scope = b
+        .binding
+        .signing_key
+        .scope(&b.binding.project, "github-app-signing")?;
+    let version = SecretVersion::new(b.binding.signing_key.version).map_err(|_| E::Integrity)?;
+    let envelope = store::load(c, &scope, version)
+        .await
+        .map_err(|_| E::Integrity)?;
+    let plain = crypto::open(k, &envelope).map_err(|_| E::Integrity)?;
+    let v: SigningKey<'_> = serde_json::from_slice(&plain.0).map_err(|_| E::Integrity)?;
+    let der = Zeroizing::new(STANDARD.decode(v.pkcs8).map_err(|_| E::Integrity)?);
+    let pair = ring::signature::RsaKeyPair::from_pkcs8(&der).map_err(|_| E::Integrity)?;
+    Ok(pair.public_key().as_ref().to_vec())
+}
 pub(in crate::controller_keys) async fn jwt(
     c: &mut sqlx::SqliteConnection,
     k: &ControllerKey,

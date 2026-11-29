@@ -153,6 +153,24 @@ impl OwnerAction {
             _ => None,
         }
     }
+    /// Exact staged Git repository binding (RC-04 browser consent).
+    pub fn git_repository(proposal: &str, digest: &str) -> Result<Self, AuthError> {
+        let action = Self {
+            payload: Payload::GitRepository {
+                proposal: proposal.to_owned(),
+                digest: digest.to_owned(),
+            },
+        };
+        action.validate()?;
+        Ok(action)
+    }
+    /// The staged proposal id and digest of a Git repository action.
+    pub fn git_proposal(&self) -> Option<(&str, &str)> {
+        match &self.payload {
+            Payload::GitRepository { proposal, digest } => Some((proposal, digest)),
+            _ => None,
+        }
+    }
     /// Exact plan identity and canonical fingerprint the Owner reviewed.
     pub fn plan_activation(
         plan_id: &rolvya_domain::ids::PlanId,

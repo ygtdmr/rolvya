@@ -7,6 +7,9 @@ use zeroize::Zeroizing;
 pub(super) struct Api {
     client: Option<reqwest::Client>,
     origin: String,
+    /// RC-04 in-process simulator; the field does not exist in production.
+    #[cfg(feature = "offline-validation")]
+    offline: Option<std::sync::Arc<super::offline::OfflineGitHub>>,
 }
 pub(super) struct Token {
     value: Zeroizing<String>,
@@ -18,7 +21,20 @@ impl Api {
         Self {
             client: None,
             origin: "https://api.github.com".into(),
+            #[cfg(feature = "offline-validation")]
+            offline: None,
         }
+    }
+    #[cfg(feature = "offline-validation")]
+    pub fn offline(world: std::sync::Arc<super::offline::OfflineGitHub>) -> Self {
+        Self {
+            offline: Some(world),
+            ..Self::disabled()
+        }
+    }
+    #[cfg(feature = "offline-validation")]
+    pub fn world(&self) -> Option<&super::offline::OfflineGitHub> {
+        self.offline.as_deref()
     }
     #[cfg(test)]
     pub fn fixture(origin: String) -> Self {
@@ -40,9 +56,15 @@ impl Api {
                     .unwrap(),
             ),
             origin,
+            #[cfg(feature = "offline-validation")]
+            offline: None,
         }
     }
     pub fn active(&self) -> Result<(), GitError> {
+        #[cfg(feature = "offline-validation")]
+        if self.offline.is_some() {
+            return Ok(());
+        }
         if self.client.is_none() {
             Err(GitError::LiveIntegrationDisabled)
         } else {
@@ -64,6 +86,10 @@ impl Api {
         {
             return Err(GitError::InvalidInput);
         }
+        #[cfg(feature = "offline-validation")]
+        if let Some(world) = &self.offline {
+            return world.raw(&method, path, bearer, body.as_ref());
+        }
         let mut auth = reqwest::header::HeaderValue::from_str(&format!("Bearer {bearer}"))
             .map_err(|_| GitError::Integrity)?;
         auth.set_sensitive(true);
@@ -82,24 +108,13 @@ impl Api {
                 .header("content-type", "application/json");
         }
         let mut response = r.send().await.map_err(|_| GitError::UnknownOutcome)?;
-        match response.status() {
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN
-                if response.status() == StatusCode::TOO_MANY_REQUESTS
-                    || response.headers().contains_key("retry-after")
-                    || response
-                        .headers()
-                        .get("x-ratelimit-remaining")
-                        .is_some_and(|h| h == "0") =>
-            {
-                return Err(GitError::Throttled);
-            }
-            StatusCode::NOT_FOUND => return Err(GitError::Unavailable),
-            StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => {
-                return Err(GitError::Conflict);
-            }
-            s if s.is_server_error() => return Err(GitError::UnknownOutcome),
-            s if !s.is_success() => return Err(GitError::Denied),
-            _ => {}
+        let throttled = response.headers().contains_key("retry-after")
+            || response
+                .headers()
+                .get("x-ratelimit-remaining")
+                .is_some_and(|h| h == "0");
+        if let Some(e) = refused(response.status(), throttled) {
+            return Err(e);
         }
         if response
             .content_length()
@@ -377,6 +392,18 @@ impl Api {
             tree: root,
             files,
         })
+    }
+}
+/// `None` accepts the status. `throttled` is the remote's rate-limit signal.
+pub(super) fn refused(status: StatusCode, throttled: bool) -> Option<GitError> {
+    match status {
+        StatusCode::TOO_MANY_REQUESTS => Some(GitError::Throttled),
+        StatusCode::FORBIDDEN if throttled => Some(GitError::Throttled),
+        StatusCode::NOT_FOUND => Some(GitError::Unavailable),
+        StatusCode::CONFLICT | StatusCode::UNPROCESSABLE_ENTITY => Some(GitError::Conflict),
+        s if s.is_server_error() => Some(GitError::UnknownOutcome),
+        s if !s.is_success() => Some(GitError::Denied),
+        _ => None,
     }
 }
 pub(super) fn sha(v: &Value) -> Result<GitSha, GitError> {
