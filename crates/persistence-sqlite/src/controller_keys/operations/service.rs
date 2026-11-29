@@ -51,6 +51,10 @@ pub struct ControllerService {
 impl ControllerService {
     /// Ordinary startup loads an existing current schema/key; no setup or migrations.
     pub async fn prepare(config: DeploymentConfig) -> Result<Self, OperationError> {
+        // Independent of the CLI entry check, and of which build this is.
+        if config.is_offline_validation() {
+            return Err(OperationError::InvalidConfiguration);
+        }
         config.validate_host()?;
         if !persistent_storage(&config)? {
             return Err(OperationError::UnsafeFilesystem);

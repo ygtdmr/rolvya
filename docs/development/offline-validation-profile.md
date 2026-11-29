@@ -37,9 +37,9 @@ Second finding: the Broker's admin authority (`HumanAuthority`) is `Unimplemente
 ## Invariants
 
 - **Production stays closed.** The production binary still composes only `ClosedRuntime`, `ClosedPlanning` and the `Unavailable` entitlement verifier and reconciliation authority. `billable_execution_allowed` stays `false` in both binaries.
-- **Two-way refusal.** The production binary rejects any offline marker in its configuration. The offline binary refuses production markers: public PKI paths, an SMTP configuration, any real provider/AWS/GitHub endpoint, and any non-loopback listener. It also prints a non-suppressible `offline_validation` banner and readiness field.
+- **Two-way refusal.** The production build cannot parse the offline marker, and `ControllerService::prepare` refuses it in any build. The offline binary and `prepare_offline` refuse a configuration without the marker; a marked configuration must use a loopback origin and listener, with no email or support URL. `serve` in the offline binary prints an `offline_validation_profile` event. There is no offline readiness field, and certificate file paths are not inspected for public PKI.
 - **No authority shortcuts.** Offline authorities replace only what is external: model provider, entitlement evidence, worker infrastructure and Git remote. Every human, budget, plan, admission, fencing and acceptance decision runs through the same code as production. Fixture-only direct row inserts (for example the test `fixture_registry`) are not used by the profile.
-- **Offline identities are unmistakable.** Every offline provider, account, deployment and integration identifier starts with `offline-`. The offline verifier accepts nothing else, and production paths reject the prefix.
+- **Offline identities are unmistakable.** Every offline provider, account, deployment and integration identifier starts with `offline-`, and the offline verifier and intake accept nothing else. Production has no explicit check on the prefix: it has no verifier that attests any identity, and it cannot deserialize `EvidenceSource::Offline`.
 - **Spend:** zero by construction. No offline adapter has a network client.
 
 ## PR 1 implementation
@@ -48,7 +48,7 @@ Second finding: the Broker's admin authority (`HumanAuthority`) is `Unimplemente
 | --- | --- |
 | Feature and binary | `offline-validation` in `rolvya-persistence-sqlite` and `apps/controller`; `rolvya-controller-offline` (`src/bin/offline.rs`, `required-features`); shared CLI `apps/controller/src/cli.rs` with `Profile` |
 | Configuration marker | `DeploymentConfig::offline_validation` exists only in the offline build (`deny_unknown_fields` makes the production parser refuse it); `is_offline_validation()`; offline runs require a `localhost`/`127.0.0.1` origin, a loopback listener, and no email or support URL |
-| Two-way refusal | Each CLI entry refuses the other profile's configuration; `ControllerService::prepare` refuses an offline configuration (test); release installed-prefix stage `offline-profile-refused-by-production` runs the **packaged** binary against a loopback offline configuration and requires failure |
+| Two-way refusal | Each CLI entry refuses the other profile's configuration; `ControllerService::prepare` and `prepare_offline` each refuse the other profile with the exact `InvalidConfiguration` error (test); release installed-prefix stages run the **packaged** binary on one loopback configuration, accepted without the marker (`offline-refusal-control-accepted`) and refused with it (`offline-profile-refused-by-production`) |
 | Offline authorities | `crate::offline`: `OfflinePlanner`, `OfflineAuthority` (per-project scheduler principal; production registry), `OfflineRuntime`. RC-02's `RuntimeAuthority::for_project` now receives the project's recorded scheduler principal (`projects.owner_actor`, read by the supervisor) and returns `Arc<Authority>` |
 | Entitlement | `provider_accounts::offline::OfflineVerifier` (`EvidenceSource::Offline`, exists only with the feature) attests only all-`offline-` API-key identities with an Owner; `ProviderRegistry::open_offline` |
 | Credential intake | `secret_broker::offline`: intake authority accepting only `offline-host-operator` connection creation and first store of `offline-` scopes; host command `rolvya-controller-offline offline-provider-intake <config>` (stdin) returns the exact `ConnectionDraft` |
@@ -61,7 +61,9 @@ Evidence: `operations::tests::offline::offline_profile_admits_first_task_through
 - host intake, Owner consent ceremony and offline verification;
 - the RC-02 loop then **admits the first task**, with a provider capacity reservation and ledger events.
 
-The test also asserts that the production `prepare` refuses the offline configuration. Unit tests cover the loopback-only marker, the intake authority's refusals (other actors, scopes, CLI mode, purposes, and every non-intake Broker action) and the verifier's prefix and mode requirements.
+The test also asserts that the production `prepare` refuses the offline configuration.
+
+Correction to #68: as merged, `prepare` had no such check. Its test asserted only `is_err`, which the fixture's untrusted certificate already caused (`Unauthorized`). The release stage likewise had no positive control, and this page claimed a readiness field and a production prefix check that did not exist. The follow-up adds the check, the exact-error assertions and the control, and corrects the text. The CLI entry check and the production parser's refusal were present in #68. Unit tests cover the loopback-only marker, the intake authority's refusals (other actors, scopes, CLI mode, purposes, and every non-intake Broker action) and the verifier's prefix and mode requirements.
 
 Answered during PR 1: no G1-11 qualification evidence is needed for the synthetic provider path. Admission requires the registry entitlement, Owner consent, policy revision, capacity and ledger reservation, and those are exactly what the profile exercises. The packaged binary's exclusion of the feature is proven behaviorally by the installed-prefix stage; a symbol inspection is not added.
 

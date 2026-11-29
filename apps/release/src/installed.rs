@@ -250,24 +250,38 @@ pub(crate) fn run(dist: &Path, sha: &str) -> Result<Value> {
     // RC-04: the packaged production binary is built without the
     // offline-validation feature and must refuse an offline-validation
     // configuration, even a well-formed loopback one.
+    // The positive control runs the same command on the same loopback
+    // configuration, so the marker is the only difference that can refuse it.
     let mut offline = original.value.clone();
-    offline["offline_validation"] = json!(true);
     offline["canonical_origin"] = json!("https://localhost:8443");
     offline["listen"] = json!("127.0.0.1:8443");
-    let offline_config = original.root.path().join("config/offline-validation.json");
-    private(
-        &offline_config,
-        &serde_json::to_vec(&offline).map_err(|_| "fixture config serialization failed")?,
-    )?;
-    runner.call(
-        "offline-profile-refused-by-production",
-        &[
-            "readiness",
-            offline_config.to_str().ok_or("invalid fixture path")?,
-        ],
-        &[],
-        false,
-    )?;
+    for (label, file, marker) in [
+        (
+            "offline-refusal-control-accepted",
+            "config/loopback-control.json",
+            false,
+        ),
+        (
+            "offline-profile-refused-by-production",
+            "config/offline-validation.json",
+            true,
+        ),
+    ] {
+        if marker {
+            offline["offline_validation"] = json!(true);
+        }
+        let path = original.root.path().join(file);
+        private(
+            &path,
+            &serde_json::to_vec(&offline).map_err(|_| "fixture config serialization failed")?,
+        )?;
+        runner.call(
+            label,
+            &["inspect", path.to_str().ok_or("invalid fixture path")?],
+            &[],
+            !marker,
+        )?;
+    }
     let password = Zeroizing::new(String::from("Fixture-only independent enrollment!9382"));
     #[derive(Serialize)]
     struct HumanInput<'a> {

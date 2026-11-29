@@ -60,7 +60,7 @@ async fn ceremony(
 }
 
 #[test]
-fn offline_marker_is_loopback_only_and_refused_by_production_entry() {
+fn offline_marker_is_loopback_only() {
     let mut c = config();
     assert!(!c.is_offline_validation());
     c.offline_validation = true;
@@ -126,7 +126,19 @@ async fn offline_profile_admits_first_task_through_verified_provider_connection(
     write_private(&config.certificate_chain[0], &der);
     write_private(&config.tls_key, &certificate.signing_key.serialize_der());
     // The production entry point refuses the offline configuration.
-    assert!(ControllerService::prepare(config.clone()).await.is_err());
+    // Exact reason required: the fixture's untrusted CA and storage would make
+    // `prepare` fail anyway, so a bare `is_err` proves nothing about the marker.
+    assert_eq!(
+        ControllerService::prepare(config.clone()).await.err(),
+        Some(OperationError::InvalidConfiguration)
+    );
+    // And the reverse: the offline composition refuses a production config.
+    let mut production = config.clone();
+    production.offline_validation = false;
+    assert_eq!(
+        ControllerService::prepare_offline(production).await.err(),
+        Some(OperationError::InvalidConfiguration)
+    );
     let op = HostOperator::open(config.clone()).await.unwrap();
     let approval = op.prepare_binding(&project, &user, "owner").await.unwrap();
     // Host credential intake: the secret never transits a browser.

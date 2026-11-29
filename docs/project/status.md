@@ -2,7 +2,11 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## RC-04 offline-validation profile — PR 1 (2026-11-29; branch, not merged)
+## RC-04 offline-validation refusal correction (2026-11-29; branch, not merged)
+
+Branch `codex/rc-04-offline-refusal-fix` corrects #68. Its claim that `ControllerService::prepare` refuses an offline configuration was false: the test passed only because the fixture certificate is untrusted. `prepare` now refuses the marker, the tests require the exact error in both directions, and the release stage has a positive control. Unimplemented claims in the [offline-validation profile](../development/offline-validation-profile.md) are corrected. The packaged stages run only in CI. Local Docker gate: `ci.py rust` exit 0, 1,060 unique tests passed (1,061 executions; no tests added, assertions strengthened), excluding 1 nested subprocess run and the 26-test migration re-run.
+
+## RC-04 offline-validation profile — PR 1 (2026-11-29; merged in PR #68 at `1e401c1`)
 
 Branch `codex/rc-04-offline-profile` is PR 1 of 4 for [#48](https://github.com/ygtdmr/rolvya/issues/48).
 
