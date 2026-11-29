@@ -226,8 +226,15 @@ async fn exact_owner_consent_and_independent_provider_proof_are_separate_current
 pub(super) async fn infrastructure_draft(
     f: &Fixture,
 ) -> crate::controller_keys::worker_auth::aws_fargate::AccountEnrollment {
+    infrastructure_draft_on(&f.s.a.store, &f.s.a.auth.key, &f.project, f.s.a.now()).await
+}
+pub(in crate::controller_keys::human_auth) async fn infrastructure_draft_on(
+    store: &crate::PlanStore,
+    key: &crate::controller_keys::ControllerKey,
+    project: &ProjectId,
+    now: i64,
+) -> crate::controller_keys::worker_auth::aws_fargate::AccountEnrollment {
     use crate::controller_keys::worker_auth::aws_fargate as aws;
-    let now = f.s.a.now();
     let credential = registry::CredentialReference {
         connection: "aws-controller".into(),
         account: "123456789012".into(),
@@ -238,7 +245,7 @@ pub(super) async fn infrastructure_draft(
     };
     let scope = broker::RecordScope {
         connection: broker::ConnectionScope {
-            project: f.project.clone(),
+            project: project.clone(),
             connection: broker::ConnectionId::new(&credential.connection).unwrap(),
             account: broker::AccountId::new(&credential.account).unwrap(),
             provider: broker::ProviderId::new(&credential.provider).unwrap(),
@@ -248,16 +255,10 @@ pub(super) async fn infrastructure_draft(
         purpose: broker::SecretPurpose::new(&credential.purpose).unwrap(),
     };
     let value = serde_json::json!({"format":1,"account_id":"123456789012","access_key_id":format!("synthetic-{}",super::super::super::super::hex(&random::<16>().unwrap()[..])),"secret_access_key":super::super::super::super::hex(&random::<32>().unwrap()[..]),"session_token":null,"expires_at":now+3600});
-    let mut tx =
-        f.s.a
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await
-            .unwrap();
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     broker::fixture_record(
         &mut tx,
-        &f.s.a.auth.key,
+        key,
         &scope,
         &broker::SecretValue::new(serde_json::to_vec(&value).unwrap()).unwrap(),
     )
@@ -265,7 +266,7 @@ pub(super) async fn infrastructure_draft(
     .unwrap();
     tx.commit().await.unwrap();
     aws::AccountEnrollment {
-        project: f.project.clone(),
+        project: project.clone(),
         account_ref: crate::finance::EvidenceRef::new("aws-owner-account").unwrap(),
         request_id: request(),
         expected_version: 0,

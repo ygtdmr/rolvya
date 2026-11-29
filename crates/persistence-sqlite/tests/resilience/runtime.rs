@@ -8,31 +8,63 @@ use std::sync::{
 };
 use tokio::sync::watch;
 
+/// Delegates to the existing provider and counts launches, so a supervisor that
+/// ignored the supplied adapter would be visible.
+struct Counting {
+    inner: SyntheticProvider,
+    launches: AtomicUsize,
+}
+impl LaunchAdapter for Counting {
+    async fn inspect(&self, c: &LaunchCommand) -> Result<ProviderObservation, WorkerError> {
+        self.inner.inspect(c).await
+    }
+    async fn launch(
+        &self,
+        a: &LaunchAuthorization,
+        clock: &impl Clock,
+    ) -> Result<LaunchResult, WorkerError> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        self.inner.launch(a, clock).await
+    }
+}
 /// Test-only synthetic runtime: one project, existing deterministic authority.
 struct Synthetic {
     project: ProjectId,
     authority: Arc<Authority>,
+    adapter: Arc<Counting>,
     panic_once: AtomicBool,
 }
 impl Synthetic {
-    fn new(authority: Authority) -> Self {
+    fn new(store: &PlanStore, authority: Authority) -> Self {
         Self {
             project: ProjectId::new("project").unwrap(),
             authority: Arc::new(authority),
+            adapter: Arc::new(Counting {
+                inner: SyntheticProvider::new(store.clone()),
+                launches: AtomicUsize::new(0),
+            }),
             panic_once: AtomicBool::new(false),
         }
     }
 }
 impl RuntimeAuthority for Synthetic {
     type Authority = Authority;
+    type Adapter = Counting;
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Synthetic
     }
-    fn for_project(&self, project: &ProjectId, _: &PrincipalId) -> Option<Arc<Authority>> {
+    fn for_project(
+        &self,
+        project: &ProjectId,
+        _: &PrincipalId,
+    ) -> Option<ProjectExecution<Authority, Counting>> {
         if self.panic_once.swap(false, Ordering::SeqCst) {
             panic!("injected supervisor tick panic");
         }
-        (*project == self.project).then(|| self.authority.clone())
+        (*project == self.project).then(|| ProjectExecution {
+            authority: self.authority.clone(),
+            adapter: self.adapter.clone(),
+        })
     }
 }
 fn config() -> RuntimeConfig {
@@ -113,9 +145,11 @@ async fn assert_exactly_once(store: &PlanStore) {
 #[tokio::test]
 async fn supervisor_drives_activated_plan_to_completion_and_records_liveness() {
     let f = fixture(100).await;
+    let runtime = Synthetic::new(&f.store, Authority::default());
+    let adapter = runtime.adapter.clone();
     let supervisor = RuntimeSupervisor::new(
         f.store.clone(),
-        Synthetic::new(Authority::default()),
+        runtime,
         DeterministicClock::new(T).unwrap(),
         config(),
     )
@@ -127,6 +161,7 @@ async fn supervisor_drives_activated_plan_to_completion_and_records_liveness() {
     assert_eq!(count(&f, "task_acceptances").await, 4);
     assert_eq!(count(&f, "synthetic_operations").await, 3);
     assert_eq!(count(&f, "task_attempts").await, 3);
+    assert_eq!(adapter.launches.load(Ordering::SeqCst), 3);
     assert_exactly_once(&f.store).await;
     let live = f.store.runtime_liveness(T).await.unwrap();
     assert!(!live.control_loop_running, "stopped loop reported running");
@@ -195,7 +230,7 @@ async fn closed_runtime_reports_liveness_but_never_admits() {
 #[tokio::test]
 async fn panicking_tick_is_contained_counted_and_retried() {
     let f = fixture(100).await;
-    let runtime = Synthetic::new(Authority::default());
+    let runtime = Synthetic::new(&f.store, Authority::default());
     runtime.panic_once.store(true, Ordering::SeqCst);
     let supervisor = RuntimeSupervisor::new(
         f.store.clone(),
@@ -263,7 +298,7 @@ async fn transient_retry_waits_for_recorded_reconciliation_across_restart() {
     );
     let first = RuntimeSupervisor::new(
         f.store.clone(),
-        Synthetic::new(failing),
+        Synthetic::new(&f.store, failing),
         DeterministicClock::new(T).unwrap(),
         config(),
     )
@@ -312,7 +347,7 @@ async fn transient_retry_waits_for_recorded_reconciliation_across_restart() {
     let resumed_at: i64 = scalar(&f.store, "SELECT max(recorded_at) FROM scheduler_events").await;
     let second = RuntimeSupervisor::new(
         f.store.clone(),
-        Synthetic::new(Authority::default()),
+        Synthetic::new(&f.store, Authority::default()),
         DeterministicClock::new(resumed_at).unwrap(),
         config(),
     )
@@ -366,8 +401,8 @@ async fn sigkill_supervisor_at_commit_boundaries_resumes_without_duplicate_effec
         let store = PlanStore::open(path).await.unwrap();
         arm_nth(&store, point).await;
         let supervisor = RuntimeSupervisor::new(
-            store,
-            Synthetic::new(Authority::default()),
+            store.clone(),
+            Synthetic::new(&store, Authority::default()),
             DeterministicClock::new(T).unwrap(),
             config(),
         )
@@ -419,7 +454,7 @@ async fn sigkill_supervisor_at_commit_boundaries_resumes_without_duplicate_effec
         assert_eq!(stale.mode.as_deref(), Some("synthetic"));
         let supervisor = RuntimeSupervisor::new(
             restored.clone(),
-            Synthetic::new(Authority::default()),
+            Synthetic::new(&restored, Authority::default()),
             DeterministicClock::new(resumed_at).unwrap(),
             config(),
         )

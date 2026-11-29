@@ -1,5 +1,5 @@
 ---
-status: PR 1 implemented (feature/binary, refusal both ways, offline planner/runtime/verifier, host intake, Owner provider consent REST, first task admitted); PRs 2–4 pending
+status: PR 1 merged (#68, corrected by #69); PR 2a implemented (launch adapter selection, AWS account consent REST); PRs 2b–4 pending
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -41,6 +41,19 @@ Second finding: the Broker's admin authority (`HumanAuthority`) is `Unimplemente
 - **No authority shortcuts.** Offline authorities replace only what is external: model provider, entitlement evidence, worker infrastructure and Git remote. Every human, budget, plan, admission, fencing and acceptance decision runs through the same code as production. Fixture-only direct row inserts (for example the test `fixture_registry`) are not used by the profile.
 - **Offline identities are unmistakable.** Every offline provider, account, deployment and integration identifier starts with `offline-`, and the offline verifier and intake accept nothing else. Production has no explicit check on the prefix: it has no verifier that attests any identity, and it cannot deserialize `EvidenceSource::Offline`.
 - **Spend:** zero by construction. No offline adapter has a network client.
+
+## PR 2 split (Owner-selected, 2026-11-29)
+
+The offline simulator will run the **real** `FargateExecution` journal, bootstrap and possession code; only the external AWS endpoints become a network-free simulator, behind narrow `offline-validation` seams (PR 2b). PR 2a prepares that without opening any gate.
+
+**PR 2a (implemented):**
+- `RuntimeAuthority` returns a `ProjectExecution { authority, adapter }`, and the supervisor dispatches through that `LaunchAdapter`. `ClosedRuntime` uses the uninhabited `NoAuthority` for both. The offline runtime still uses `SyntheticProvider`.
+- Owner consent to an AWS account enrollment, in both binaries: `POST …/connections/aws/account/prepare` (`{enrollment, confirm}`), then the shared fresh-proof ceremony at `…/connections/aws/account` (`PanelActionKind::AwsInfrastructure`). Consent alone creates no account, credential use or launch request. The enrollment references an existing Broker credential and carries no secret.
+- `GET …/connections/aws/account/{action}` and `GET …/connections/provider/{action}` read a recorded outcome after a lost acknowledgement. The provider route was missing from PR 1.
+
+**Still closed (PR 2b):** `FargateExecution::activation` (`LiveLaunchDisabled`), the ECS mutating transport, `RestrictedDistribution`, the non-test `ProofOrigin`, qualification and AWS identity loading. Outside tests nothing constructs `FargateExecution` or the worker HTTPS listener.
+
+Evidence: `resilience::runtime::supervisor_drives_activated_plan_…` counts launches through the supplied adapter (fails if the supervisor ignores it). `browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing` covers the HTTPS ceremony and refusals (fails if the action-kind check is removed).
 
 ## PR 1 implementation
 

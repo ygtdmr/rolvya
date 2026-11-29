@@ -98,7 +98,7 @@ impl ControllerService {
         );
         let supervisor = RuntimeSupervisor::new(
             operator.store.clone(),
-            OfflineRuntime::new(registry.clone()),
+            OfflineRuntime::new(registry.clone(), operator.store.clone()),
             crate::admission::SystemClock,
             RuntimeConfig::default(),
         )

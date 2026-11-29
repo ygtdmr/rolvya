@@ -1048,3 +1048,160 @@ async fn browser_budget_ignored_effect_rolls_back_and_lost_ack_is_read_only_reco
     assert_eq!(after["finance"]["version"], 2);
     r.close().await;
 }
+
+#[tokio::test]
+async fn browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing() {
+    let r = Running::new(false).await;
+    let enrollment = super::super::super::owner::tests::providers::infrastructure_draft_on(
+        &r.seed.store,
+        &r.server.auth.key,
+        &r.seed.project,
+        r.server.auth.now().unwrap(),
+    )
+    .await;
+    let path = "/api/control/v1/projects/project-a/connections/aws/account";
+    let prepare = format!("{path}/prepare");
+    let body = serde_json::json!({"enrollment":enrollment,"confirm":true});
+    assert!(serde_json::to_vec(&body).unwrap().len() <= 4096);
+    let mut anonymous = Browser::new(&r);
+    assert_eq!(
+        anonymous
+            .call(POST, &prepare, Some(body.clone()), None)
+            .await
+            .0,
+        401
+    );
+    let mut viewer = Browser::new(&r);
+    assert_eq!(viewer.login(&r, true).await.0, 200);
+    let (_, s) = viewer.session().await;
+    let viewer_csrf = s["csrf"].as_str().unwrap().to_owned();
+    assert_eq!(
+        viewer
+            .call(POST, &prepare, Some(body.clone()), Some(&viewer_csrf))
+            .await
+            .0,
+        403
+    );
+    let mut b = Browser::new(&r);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    let (_, s) = b.session().await;
+    let csrf = s["csrf"].as_str().unwrap().to_owned();
+    // Unconfirmed and cross-project enrollments stage nothing.
+    let mut unconfirmed = body.clone();
+    unconfirmed["confirm"] = serde_json::json!(false);
+    assert_eq!(
+        b.call(POST, &prepare, Some(unconfirmed), Some(&csrf))
+            .await
+            .0,
+        400
+    );
+    let mut foreign = body.clone();
+    foreign["enrollment"]["project"] = serde_json::json!("project-b");
+    assert_eq!(
+        b.call(POST, &prepare, Some(foreign), Some(&csrf)).await.0,
+        403
+    );
+    let (status, staged) = b.call(POST, &prepare, Some(body), Some(&csrf)).await;
+    assert_eq!(status, 200, "{staged}");
+    let proposal =
+        serde_json::json!({"proposal":staged["proposal"],"digest":staged["digest"],"confirm":true});
+    let step = |stage: &str, proposal: &serde_json::Value, action: Option<&str>| {
+        let mut v = serde_json::json!({"stage":stage,"proposal":proposal});
+        if let Some(a) = action {
+            v["action"] = serde_json::json!(a);
+        }
+        v
+    };
+    // A Viewer cannot drive the Owner's staged proposal.
+    assert_eq!(
+        viewer
+            .call(
+                POST,
+                path,
+                Some(step("prepare", &proposal, None)),
+                Some(&viewer_csrf)
+            )
+            .await
+            .0,
+        403
+    );
+    let mut substituted = proposal.clone();
+    substituted["digest"] = serde_json::json!("f".repeat(64));
+    assert_ne!(
+        b.call(
+            POST,
+            path,
+            Some(step("prepare", &substituted, None)),
+            Some(&csrf)
+        )
+        .await
+        .0,
+        200
+    );
+    let (status, prepared) = b
+        .call(
+            POST,
+            path,
+            Some(step("prepare", &proposal, None)),
+            Some(&csrf),
+        )
+        .await;
+    assert_eq!(status, 200, "{prepared}");
+    let action = prepared["action"].as_str().unwrap();
+    let execute = step("execute", &proposal, Some(action));
+    // No fresh proof, no consent.
+    assert_ne!(
+        b.call(POST, path, Some(execute.clone()), Some(&csrf))
+            .await
+            .0,
+        200
+    );
+    // Another kind's ceremony cannot execute it (payload equality).
+    assert_ne!(
+        b.call(
+            POST,
+            "/api/control/v1/projects/project-a/connections/provider",
+            Some(execute.clone()),
+            Some(&csrf)
+        )
+        .await
+        .0,
+        200
+    );
+    let mut proof = step("password", &proposal, Some(action));
+    proof["password"] = serde_json::json!(std::str::from_utf8(&r.seed.credential.0).unwrap());
+    proof["totp"] = serde_json::Value::Null;
+    assert_eq!(b.call(POST, path, Some(proof), Some(&csrf)).await.0, 200);
+    let (status, done) = b.call(POST, path, Some(execute.clone()), Some(&csrf)).await;
+    assert_eq!(status, 200, "{done}");
+    assert_ne!(b.call(POST, path, Some(execute), Some(&csrf)).await.0, 200);
+    // A lost acknowledgement is recoverable, only through this action's own kind.
+    let (status, recorded) = b.call(GET, &format!("{path}/{action}"), None, None).await;
+    assert_eq!(
+        (status, recorded["state"].as_str()),
+        (200, Some("committed"))
+    );
+    for other in ["budget", "plan/activation", "connections/provider"] {
+        let url = format!("/api/control/v1/projects/project-a/{other}/{action}");
+        assert_ne!(b.call(GET, &url, None, None).await.0, 200, "{other}");
+    }
+    assert_eq!(
+        viewer
+            .call(GET, &format!("{path}/{action}"), None, None)
+            .await
+            .0,
+        403
+    );
+    for (table, expected) in [
+        ("aws_account_consents", 1),
+        ("aws_infrastructure_accounts", 0),
+        ("aws_credential_uses", 0),
+        ("aws_launch_requests", 0),
+    ] {
+        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&r.seed.store.pool)
+            .await
+            .unwrap();
+        assert_eq!(n, expected, "{table}");
+    }
+}

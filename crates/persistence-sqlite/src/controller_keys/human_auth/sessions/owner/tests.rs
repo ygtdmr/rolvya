@@ -3128,7 +3128,7 @@ async fn historical_status_is_read_only_and_requires_current_session_authority()
 }
 
 mod plan;
-mod providers;
+pub(in crate::controller_keys::human_auth) mod providers;
 
 /// Private integration fixture uses real password/session/Owner proofs. It does
 /// not install any production identity or provider-verifier bypass.

@@ -287,8 +287,17 @@ impl HumanBrowserServer {
             Some("budget") if post => Some(OwnerCommand::Budget(decode(&body)?)),
             Some("plan/activation") if post => Some(OwnerCommand::Plan(decode(&body)?)),
             Some("connections/provider") if post => Some(OwnerCommand::Provider(decode(&body)?)),
+            Some("connections/aws/account") if post => {
+                Some(OwnerCommand::Infrastructure(decode(&body)?))
+            }
             _ => None,
         };
+        let mut infrastructure_prepare =
+            if project_resource == Some("connections/aws/account/prepare") && post {
+                Some(decode::<super::infrastructure::PrepareInput>(&body)?)
+            } else {
+                None
+            };
         let mut provider_prepare =
             if project_resource == Some("connections/provider/prepare") && post {
                 Some(decode::<super::provider::PrepareInput>(&body)?)
@@ -349,6 +358,7 @@ impl HumanBrowserServer {
             _ if budget_command.is_some()
                 || plan_draft.is_some()
                 || provider_prepare.is_some()
+                || infrastructure_prepare.is_some()
                 || provider_verify.is_some() =>
             {
                 Operation::Write
@@ -713,8 +723,23 @@ impl HumanBrowserServer {
                             .budget_command(handle, &p, command, context, &client)
                             .await;
                     }
+                    Some(OwnerCommand::Infrastructure(command))
+                        if kind == "connections/aws/account" =>
+                    {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
                     Some(_) => return Err(AuthError::InvalidInput),
                     None => {}
+                }
+                if kind == "connections/aws/account/prepare" {
+                    let input = infrastructure_prepare
+                        .take()
+                        .ok_or(AuthError::InvalidInput)?;
+                    return self
+                        .infrastructure_prepare(handle, &p, input, context)
+                        .await;
                 }
                 if kind == "connections/provider/prepare" {
                     let input = provider_prepare.take().ok_or(AuthError::InvalidInput)?;
@@ -735,6 +760,18 @@ impl HumanBrowserServer {
                     return self
                         .budget_status(handle, &p, id, context, PanelActionKind::Budget)
                         .await;
+                }
+                // `prepare` and `verify` are handled above and are POST-only.
+                for (prefix, action) in [
+                    ("connections/provider/", PanelActionKind::ProviderConnection),
+                    (
+                        "connections/aws/account/",
+                        PanelActionKind::AwsInfrastructure,
+                    ),
+                ] {
+                    if let Some(id) = kind.strip_prefix(prefix) {
+                        return self.budget_status(handle, &p, id, context, action).await;
+                    }
                 }
                 if let Some(id) = kind.strip_prefix("plan/activation/") {
                     return self
@@ -829,6 +866,7 @@ enum OwnerCommand {
     Budget(super::budget::Command),
     Plan(super::budget::Command<super::plan::PlanProposal>),
     Provider(super::budget::Command<super::provider::ProviderProposal>),
+    Infrastructure(super::budget::Command<super::infrastructure::AccountProposal>),
 }
 impl OwnerCommand {
     fn transport(&self) -> Option<TransportOperation> {
@@ -836,6 +874,7 @@ impl OwnerCommand {
             Self::Budget(c) => c.transport(),
             Self::Plan(c) => c.transport(),
             Self::Provider(c) => c.transport(),
+            Self::Infrastructure(c) => c.transport(),
         }
     }
 }
