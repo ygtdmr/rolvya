@@ -60,7 +60,7 @@ impl SecretBroker {
             .map_err(|_| BrokerError::AttemptAuthority)?;
         Ok(transport)
     }
-    async fn audit(
+    pub(super) async fn audit(
         &self,
         c: &mut SqliteConnection,
         admin: &AdminRequest,

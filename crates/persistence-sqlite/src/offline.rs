@@ -93,87 +93,16 @@ fn evidence(s: String) -> Result<EvidenceRef, OrchestrationError> {
 
 pub use crate::controller_keys::worker_auth::offline::run_verifier_process as verifier_process;
 mod git;
+mod planner;
 pub use git::OfflineGit;
 use git::coding_leaf;
 pub(crate) use git::{coding_tasks, expected_value, lease, verification};
+pub(crate) use planner::ModelTransport;
+pub use planner::OfflinePlanner;
 
 /// Executable leaves of the offline plan; each needs one AWS account enrollment.
 pub const TASKS: [&str; 3] = ["task-a", "task-b", "task-c"];
 
-/// Deterministic offline main planner: `group-g{task-a,task-b} -> task-c`. With
-/// current Owner consent to the simulated repository, `task-a` and `task-b` are
-/// coding leaves over its pinned source; otherwise every leaf is read-only.
-pub struct OfflinePlanner {
-    git: Arc<OfflineGit>,
-}
-impl OfflinePlanner {
-    pub fn new(git: Arc<OfflineGit>) -> Self {
-        Self { git }
-    }
-}
-impl PlanningAuthority for OfflinePlanner {
-    fn mode(&self) -> PlanningMode {
-        PlanningMode::Synthetic
-    }
-    fn produce<'a>(&'a self, request: &'a PlanningRequest) -> PlanFuture<'a> {
-        Box::pin(async move {
-            let key = &request.key;
-            let contexts = self.git.planned(&key.project_id).await?;
-            let reference = |id: &str| TaskRef {
-                plan: key.clone(),
-                task_id: TaskId::new(id).expect("static task id"),
-            };
-            let task = |id: &str, kind: TaskKind, criteria: Vec<String>| PlannedTask {
-                id: TaskId::new(id).expect("static task id"),
-                plan: key.clone(),
-                parent: None,
-                dependencies: vec![],
-                kind,
-                required: true,
-                goal: request.goal.clone(),
-                instructions: "Offline-validation task; no external effect".into(),
-                scope: vec!["offline/workspace".into()],
-                exclusions: vec!["live providers".into()],
-                acceptance_criteria: criteria,
-                context: ContextReference {
-                    reference: "offline/context".into(),
-                    sha256: "0".repeat(64),
-                },
-                upstream_artifacts: vec![],
-                execution: (kind == TaskKind::ExecutableLeaf).then(assignment),
-            };
-            let g = task("group-g", TaskKind::Group, vec![GROUP_CRITERION.into()]);
-            let mut a = task(
-                "task-a",
-                TaskKind::ExecutableLeaf,
-                vec![ARTIFACT_CRITERION.into()],
-            );
-            a.parent = Some(reference("group-g"));
-            let mut b = a.clone();
-            b.id = TaskId::new("task-b").expect("static task id");
-            for t in [&mut a, &mut b] {
-                if let Some(context) = contexts.get(&t.id) {
-                    coding_leaf(t, context)?;
-                }
-            }
-            let mut c = task(
-                "task-c",
-                TaskKind::ExecutableLeaf,
-                vec![ARTIFACT_CRITERION.into(), INPUTS_CRITERION.into()],
-            );
-            c.dependencies = vec![reference("group-g")];
-            Ok(PlanContent {
-                schema_version: 1,
-                key: key.clone(),
-                root_policy: RootPolicy::Forest,
-                tasks: vec![g, a, b, c],
-            })
-        })
-    }
-    fn check(&self, a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
-        offline_assignment(a)
-    }
-}
 fn offline_assignment(a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
     if a.model != MODEL {
         return Err(AssignmentDenial::UnknownModel);

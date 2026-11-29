@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c implemented (independent verification, acceptance, publication); PR 4 pending
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c merged (#75); PR 4 implemented (no-egress container run, model-backed planner)
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -93,7 +93,7 @@ Limitations:
 - Simulator state is in memory. After a controller restart its tasks are missing, the attempt is fenced by its lease and, because a retry has no infrastructure, the task does not finish. Restart recovery of the AWS journal stays covered by the existing crash tests, not by this journey.
 - The driver does not stop tasks or request cleanup, and no cost evidence exists, so all holds remain.
 - The worker listener is offline-only, on an ephemeral loopback port. A production worker listener address, certificate and lifecycle driver are not designed here.
-- The journey runs in process; the packaged offline binary and the no-network container are RC-05 and PR 4.
+- The journey ran in process at PR 2b; PR 4 runs the installed offline binary, also without network.
 
 Evidence: `operations::tests::offline::offline_installed_journey_runs_the_plan_through_the_real_fargate_journal` (no admission without provider verification, none without AWS consent; then 3 launches, receipts, bindings, consumed possession proofs and worker credentials, 4 acceptances, and all holds retained) and `aws_fargate::offline::tests` (real-looking keys, unregistered or altered launches, other roles, other workloads and value-before-policy are refused).
 
@@ -144,7 +144,7 @@ Evidence: `coding_pass_admission_requires_explicit_grant_pin_consent_and_no_hold
 
 Mutation checks: 10 mutants are caught — implicit grant, missing admission precondition, ignored recovery hold, ignored consent version, repository or prefix, coding results sent to the synthetic predicate, synthetic jobs for coding leaves, a supervisor that drops the grant, and a planner that drafts nothing without consent. The consent-version mutant initially survived; its assertions were added.
 
-**PR 3c (implemented):**
+**PR 3c (merged, #75):**
 
 | Piece | Location |
 | --- | --- |
@@ -171,11 +171,39 @@ Limitations:
 - The intake now returns five enrollments and needs `/usr/bin/dash`; without it the AWS intake is refused.
 - Failure reasons are not reported per step; the service prints one generic line.
 - The worker, model and repository are still simulated. No stop, cleanup or cost evidence exists, and all holds remain.
-- The installed tests run the process entry point from the test executable. The `offline-verify` command of the packaged offline binary is compiled but first runs end to end in PR 4.
+- The installed tests run the process entry point from the test executable. The `offline-verify` command of the packaged offline binary is compiled and first ran end to end in PR 4.
 
 Evidence: `offline_installed_coding_work_is_independently_verified_accepted_and_published` (installed service: five launches with five roles and five secrets, two signed reports with the real command output, four acceptances including the group and its dependent leaf, two refs and two draft pull requests, no unknown or blocked outcome, holds retained; a stale, altered or differently classified grant and a revoked verifier consent are refused). `offline_installed_coding_work_is_pinned_delivered_and_never_self_accepted` now shows that results stay untrusted without verifier consent. Unit tests cover verifier scope separation, the shared reservation, process input refusal and the bounded tries.
 
 Mutation checks: 15 mutants are caught — a verifier grant without current consent, any grant authority, a request whose workload is not the simulated one, the worker's workload for a verifier, full worker exposure, no per-project route, an inherited environment, spending attempts while consent is missing, unbounded tries, no acceptance, the wrong validator, a missing verifier enrollment, a shared secret, a wrong executable hash, and an undeclared verifier workspace; the missing-consent wait and the workload mutants initially survived and their assertions were added. Three mutants survive because another check refuses the same case: the 15-second grant freshness (the delivery evidence expires at the same time), the process flag names (their hashes are checked), and a narrower pull request retry query (publication and pull request run in one call).
+
+## PR 4: installed run without network, and model-backed planner
+
+Owner decisions (2026-11-29): one PR; the model is a **simulated endpoint**; a project and its first ceiling come from an **offline-only host command**, and production's gap stays open.
+
+| Piece | Location |
+| --- | --- |
+| Host intake | `offline-project-intake` on stdin (`{project, ceiling_minor}`): the project row and a simulated USD ceiling of at most 10,000 minor units, in one transaction. The ledger refuses a legacy ceiling after the first human enrollment, so the command runs before it. It is refused for an existing project, and the packaged binary has no such command |
+| Planner contract | `offline/planner.rs`: a versioned request with the goal as data and the allowed task slots, and one strict JSON proposal |
+| Controller-fixed content | Plan key, task identities and kinds, criteria, repository scope, resources and costs. The model proposes structure, text and a model and effort, which the assignment policy checks |
+| Untrusted output | Unknown fields, slots or models, duplicates, oversized or control text, truncated answers and a reflected credential refuse the whole answer. No repair and no second call. The plan validator and the Owner's exact-action activation still decide |
+| Credential | `SecretBroker::consume_planner`: the production connection, consent, credential and entitlement checks (`gate::entitled`, split from `eligible` without a behavior change), no restore hold, one audited use. The checks run again after the call |
+| Simulator | `OfflineModel`: in process, no socket. It accepts only keys that start with `offline-`, so a real key is refused |
+| Installed journey | `apps/controller/tests/offline_journey.rs`: the `rolvya-controller-offline` binary from empty disk to two draft pull requests, only through host commands and HTTPS, including the `offline-verify` process |
+| Without network | `scripts/offline-container-journey.sh`: the same test binary in a pinned `ubuntu:24.04` image, `--network none`, non-root, read-only, no capabilities, 2 GiB. The test first requires that every route is loopback. CI runs it after the Rust checks |
+
+A plan draft now needs the consented and verified provider, so that step moves before the draft. Without it the draft is refused and the credential is not used.
+
+Limitations:
+- **No evidence about a real model.** The simulator answers with a fixed shape.
+- **Planning has no ledger entry.** The simulated call is free. How a paid planning call is bounded and reserved before any attempt exists is undecided and needs an Owner decision before production.
+- The container shares the host kernel and runs a debug build. The packaged release layout, systemd unit and full acceptance report are RC-05.
+- Container routes are checked, not the binary's every possible call. Any external connection would fail in that run.
+- The panel still has no provider, AWS or Git consent UI, and production still has no initial budget path.
+
+Evidence: `installed_offline_binary_runs_from_empty_disk_to_simulated_pull_requests` (build host, and without network; with a network the same container run fails its route check), `offline::planner::tests`, and the installed in-process journeys, which add: no draft without a verified provider, one audited key use per draft, an answer discarded when a restore hold appears during the call, no key use under that hold, none after the Owner revokes the provider, and the intake refusals.
+
+Mutation checks: 14 of 14 are caught — ignoring the restore hold, the entitlement or the second check, any simulator key, a reflected credential, duplicate tasks, another kind, unchecked text, dependent coding work, a truncated answer, an unchecked model choice, an unaudited use, an unbounded ceiling, and a production configuration. The hold, entitlement and second-check mutants initially survived, and their tests were added.
 
 ## PR 1 implementation
 

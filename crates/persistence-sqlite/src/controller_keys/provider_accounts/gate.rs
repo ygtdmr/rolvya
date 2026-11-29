@@ -119,14 +119,48 @@ pub(super) async fn eligible(
     t: i64,
 ) -> Result<(ConnectionRecord, ProjectGrant, ModelCapability), RegistryError> {
     let id = ConnectionId::parse(a.connection_ref.clone())?;
-    let r = store::connection(c, &registry.key, &id).await?;
+    let (r, g) = entitled(c, registry, p, &id, a.access_mode, &a.model, t).await?;
+    let e = g.entitlement.as_ref().ok_or(RegistryError::Integrity)?;
+    let cap = e
+        .models
+        .iter()
+        .find(|m| {
+            m.model == a.model
+                && m.efforts.contains(&a.effort)
+                && m.cpu_millis >= a.resources.cpu_millis
+                && m.memory_mib >= a.resources.memory_mib
+                && m.timeout_seconds >= a.resources.timeout_seconds
+                && m.infrastructure_provider == permit.provider.as_str()
+                && m.infrastructure_account == permit.account.as_str()
+                && m.pool == permit.pool.as_str()
+        })
+        .cloned()
+        .ok_or(reason(EligibilityReason::UnsupportedModelEffort))?;
+    let refreshing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_refresh_locks WHERE connection_id=? AND state='in_progress')").bind(id.as_str()).fetch_one(c).await?;
+    if refreshing {
+        return Err(reason(EligibilityReason::ConcurrencyUnavailable));
+    }
+    Ok((r, g, cap))
+}
+/// Current consented connection, credential and verified entitlement for one
+/// model, before any infrastructure or capacity decision.
+pub(super) async fn entitled(
+    c: &mut SqliteConnection,
+    registry: &ProviderRegistry,
+    p: &ProjectId,
+    id: &ConnectionId,
+    mode: AccessMode,
+    model: &str,
+    t: i64,
+) -> Result<(ConnectionRecord, ProjectGrant), RegistryError> {
+    let r = store::connection(c, &registry.key, id).await?;
     if r.revoked {
         return Err(reason(EligibilityReason::RevokedConnection));
     }
-    if r.mode != a.access_mode {
+    if r.mode != mode {
         return Err(reason(EligibilityReason::UnsupportedIntegration));
     }
-    let g = store::grant(c, &registry.key, &id, p).await?;
+    let g = store::grant(c, &registry.key, id, p).await?;
     store::credential_guard(c, &registry.key, &r, p, &g.credential).await?;
     if let Some(owner) = &r.owner {
         let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM human_users u JOIN human_emails e USING(user_id) JOIN human_memberships m USING(user_id) WHERE user_id=? AND u.state='active' AND e.verified=1 AND m.project_id=? AND m.state='active' AND m.role='owner')").bind(owner).bind(p.as_str()).fetch_one(&mut *c).await?;
@@ -147,7 +181,7 @@ pub(super) async fn eligible(
     }
     let mut origin = r.clone();
     origin.version = e.verified_against;
-    if registry.scope_digest(&id, &origin, &g)? != e.scope_digest
+    if registry.scope_digest(id, &origin, &g)? != e.scope_digest
         || r.entitlement
             .as_ref()
             .map(store::account_facts)
@@ -158,7 +192,7 @@ pub(super) async fn eligible(
         return Err(RegistryError::Integrity);
     }
     let check = VerificationCheck {
-        connection: &id,
+        connection: id,
         version: e.verified_against,
         record: &origin,
         grant: &g,
@@ -187,29 +221,10 @@ pub(super) async fn eligible(
     if revision != Some(e.policy_version) {
         return Err(reason(EligibilityReason::ProviderPolicyChanged));
     }
-    if !r.models.contains(&a.model) || !g.models.contains(&a.model) {
+    if !r.models.iter().any(|m| m == model) || !g.models.iter().any(|m| m == model) {
         return Err(reason(EligibilityReason::UnsupportedModelEffort));
     }
-    let cap = e
-        .models
-        .iter()
-        .find(|m| {
-            m.model == a.model
-                && m.efforts.contains(&a.effort)
-                && m.cpu_millis >= a.resources.cpu_millis
-                && m.memory_mib >= a.resources.memory_mib
-                && m.timeout_seconds >= a.resources.timeout_seconds
-                && m.infrastructure_provider == permit.provider.as_str()
-                && m.infrastructure_account == permit.account.as_str()
-                && m.pool == permit.pool.as_str()
-        })
-        .cloned()
-        .ok_or(reason(EligibilityReason::UnsupportedModelEffort))?;
-    let refreshing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_refresh_locks WHERE connection_id=? AND state='in_progress')").bind(id.as_str()).fetch_one(c).await?;
-    if refreshing {
-        return Err(reason(EligibilityReason::ConcurrencyUnavailable));
-    }
-    Ok((r, g, cap))
+    Ok((r, g))
 }
 pub(crate) async fn before_admission<P: SchedulerPolicy + ?Sized>(
     c: &mut SqliteConnection,

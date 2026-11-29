@@ -26,7 +26,76 @@ const AWS_LIFETIME: i64 = 86_400;
 /// Simulated repository binding lifetime (seconds).
 const BINDING_LIFETIME: i64 = 86_400;
 
+/// Recorded scheduling principal of an offline project, and the actor of its
+/// simulated first ceiling. Never a human identity.
+pub const PROJECT_OWNER: &str = "offline-project-owner";
+/// Largest simulated ceiling (minor units). It authorizes no real charge.
+const MAX_CEILING: i64 = 10_000;
+
+struct SimulatedCeiling(i64);
+impl crate::finance::FinancialAuthorization for SimulatedCeiling {
+    fn permits(&self, owner: &PrincipalId, r: &crate::finance::FinancialRequest, _: i64) -> bool {
+        owner.as_str() == PROJECT_OWNER
+            && r.actor == *owner
+            && matches!(
+                &r.command,
+                crate::finance::FinancialCommand::Approve { expected_version: 0, new_ceiling, .. }
+                    if new_ceiling.minor_units() == self.0
+            )
+    }
+}
+
 impl HostOperator {
+    /// Create an offline project with its first simulated ceiling, as host legacy
+    /// history. It exists only in this build; production has no such command and
+    /// this grants no budget authority there. It is refused for an existing project
+    /// and after the first human enrollment.
+    pub async fn offline_project_intake(
+        &self,
+        project: &ProjectId,
+        ceiling: i64,
+    ) -> Result<(), OperationError> {
+        fn bad<E>(_: E) -> OperationError {
+            OperationError::InvalidConfiguration
+        }
+        if !self.config.is_offline_validation() || !(1..=MAX_CEILING).contains(&ceiling) {
+            return Err(OperationError::InvalidConfiguration);
+        }
+        let owner = PrincipalId::new(PROJECT_OWNER).map_err(bad)?;
+        let currency = rolvya_domain::money::Currency::new("USD").map_err(bad)?;
+        let request = crate::finance::FinancialRequest {
+            project: project.clone(),
+            request_id: RequestId::new("offline-first-ceiling").map_err(bad)?,
+            actor: owner.clone(),
+            reason: "Simulated offline-validation ceiling; no real charge".into(),
+            command: crate::finance::FinancialCommand::Approve {
+                expected_version: 0,
+                new_ceiling: rolvya_domain::money::Money::new(ceiling, currency).map_err(bad)?,
+                proof: crate::finance::OwnerProof {
+                    reference: crate::finance::EvidenceRef::new(format!(
+                        "offline-ceiling-{}",
+                        &hex(&Sha256::digest(project.as_str().as_bytes()))[..32]
+                    ))
+                    .map_err(bad)?,
+                    verified_at: now()?,
+                },
+            },
+        };
+        // Both or neither. The ledger refuses a legacy ceiling once a human is
+        // enrolled, so this runs only before the first enrollment.
+        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("INSERT INTO projects(project_id,owner_actor) VALUES(?,?)")
+            .bind(project.as_str())
+            .bind(owner.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| OperationError::Unauthorized)?;
+        crate::finance::apply_in(&mut tx, &request, &SimulatedCeiling(ceiling))
+            .await
+            .map_err(|_| OperationError::Unauthorized)?;
+        tx.commit().await?;
+        Ok(())
+    }
     /// Store the offline credential for `project` and return the exact
     /// connection draft the Owner may then approve. Idempotent per request id.
     pub async fn offline_provider_intake(
