@@ -133,10 +133,13 @@ impl SyntheticCoordinator {
             .await?
         {
             let task = self.task(&task_id)?;
-            if !matches!(
-                task.execution.as_ref().map(|e| &e.write_scope),
-                Some(WriteScope::ReadOnly {})
-            ) {
+            let coding = self.admits_coding(task);
+            if !coding
+                && !matches!(
+                    task.execution.as_ref().map(|e| &e.write_scope),
+                    Some(WriteScope::ReadOnly {})
+                )
+            {
                 report.blocked.push(TaskBlock {
                     task: self.reference(&task_id),
                     reason: OrchestrationError::UnsupportedCriteria,
@@ -145,7 +148,12 @@ impl SyntheticCoordinator {
             }
             let (epoch, count) = self.attempt_summary(&task_id).await?;
             let result = async {
-                artifacts::supported_task(task)?;
+                if coding {
+                    self.coding_admissible(&self.reference(&task_id), now)
+                        .await?;
+                } else {
+                    artifacts::supported_task(task)?;
+                }
                 self.inputs(task).await?;
                 let ordinal =
                     u8::try_from(count + 1).map_err(|_| OrchestrationError::LimitExceeded)?;
@@ -186,6 +194,10 @@ impl SyntheticCoordinator {
                 if state != DispatchState::Active {
                     return Err(OrchestrationError::RecoveryRequired);
                 }
+                // A coding worker receives its sealed work over HTTPS instead.
+                if self.admits_coding(self.task(&lease.task.task_id)?) {
+                    return Ok(());
+                }
                 self.ensure_job(&lease, authority, clock).await
             }
             .await;
@@ -205,6 +217,16 @@ impl SyntheticCoordinator {
                 break;
             }
             match controller.received_outcome(&lease).await {
+                // Received bytes are untrusted: coding results wait for their
+                // independent verification, never for this synthetic predicate.
+                Ok(Some(ExecutionOutcome::Succeeded { .. }))
+                    if self.admits_coding(self.task(&lease.task.task_id)?) =>
+                {
+                    report.blocked.push(TaskBlock {
+                        task: lease.task,
+                        reason: OrchestrationError::VerificationUnavailable,
+                    });
+                }
                 Ok(Some(ExecutionOutcome::Succeeded { .. })) => {
                     validations += 1;
                     match self

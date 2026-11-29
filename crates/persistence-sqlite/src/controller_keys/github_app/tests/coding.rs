@@ -321,6 +321,152 @@ async fn published_files(f: &Fixture, receipt: &PublicationReceipt) -> BTreeMap<
     }
     files
 }
+/// RC-04 PR 3b: the shared control-loop pass admits coding leaves only with the
+/// runtime authority's explicit grant and a currently consented pinned source.
+#[tokio::test]
+async fn coding_pass_admission_requires_explicit_grant_pin_consent_and_no_hold() {
+    use crate::orchestration::runtime::CodingExecution;
+    let f = Fixture::new_coding().await;
+    let key = Arc::new(f.bootstrap.load_existing().await.unwrap());
+    let open = || async {
+        SyntheticCoordinator::open(f.store.clone(), &f.project, &f.policy, Limits::default())
+            .await
+            .unwrap()
+    };
+    let granted = || async {
+        let mut co = open().await;
+        co.grant_coding(&CodingExecution::new(key.clone()));
+        co
+    };
+    let pass = |co: SyntheticCoordinator| {
+        let f = &f;
+        async move {
+            co.pass(
+                &f.policy,
+                f.clock.as_ref(),
+                PassLimits {
+                    events: 0,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let reasons = |r: &PassReport| {
+        r.blocked
+            .iter()
+            .map(|b| (b.task.task_id.as_str().to_owned(), b.reason.clone()))
+            .collect::<Vec<_>>()
+    };
+    let both =
+        |e: OrchestrationError| vec![("task-a".to_owned(), e.clone()), ("task-b".to_owned(), e)];
+    // Granted, but no pinned source.
+    let r = pass(granted().await).await;
+    assert!(r.admitted.is_empty());
+    assert_eq!(reasons(&r), both(OrchestrationError::MissingArtifact));
+    for (task, context) in &f.contexts {
+        let t = TaskRef {
+            plan: f.co.plan_key().clone(),
+            task_id: task.clone(),
+        };
+        f.remote
+            .pin_coding_source(&f.co, &t, context)
+            .await
+            .unwrap();
+    }
+    // The pin is bound to the exact consent version, repository and prefixes.
+    let mut tx = f.store.pool.begin().await.unwrap();
+    let now = f.clock.now().unwrap();
+    let context = f.contexts.values().next().unwrap();
+    let mut repository = context.clone();
+    repository.repository = RepositoryId::new(100).unwrap();
+    let mut path = context.clone();
+    path.paths = vec!["docs/outside.rs".into()];
+    for (version, c, ok) in [
+        (1, context, true),
+        (2, context, false),
+        (1, &repository, false),
+        (1, &path, false),
+    ] {
+        let r = key
+            .coding_repository_current(&mut tx, &f.project, version, c, now)
+            .await;
+        assert_eq!(r.is_ok(), ok, "version {version}");
+    }
+    tx.commit().await.unwrap();
+    // Pinned, but not granted: plain, and with only the evidence key.
+    for attach in [false, true] {
+        let mut co = open().await;
+        if attach {
+            co.attach_coding_key(key.clone());
+        }
+        let r = pass(co).await;
+        assert!(r.admitted.is_empty());
+        assert_eq!(reasons(&r), both(OrchestrationError::UnsupportedCriteria));
+    }
+    let r = pass(granted().await).await;
+    assert_eq!(r.admitted.len(), 2, "{:?}", reasons(&r));
+    assert_eq!(f.count("synthetic_jobs").await, 0);
+    // A received result is never accepted by the synthetic predicate.
+    let lease = r
+        .admitted
+        .iter()
+        .find(|l| l.task.task_id.as_str() == "task-a")
+        .unwrap();
+    let result = f.coding_result(lease).await;
+    f.coding_receive(lease, &result).await;
+    let r = pass(granted().await).await;
+    assert!(r.validated.is_empty());
+    assert_eq!(
+        reasons(&r),
+        [(
+            "task-a".to_owned(),
+            OrchestrationError::VerificationUnavailable
+        )]
+    );
+    assert_eq!(f.count("task_acceptances").await, 0);
+    // A restore hold, or a security change of the consenting Owner, closes it.
+    for (hold, expected) in [
+        (true, OrchestrationError::RecoveryRequired),
+        (false, OrchestrationError::ScopeMismatch),
+    ] {
+        let g = Fixture::new_coding().await;
+        for (task, context) in &g.contexts {
+            let t = TaskRef {
+                plan: g.co.plan_key().clone(),
+                task_id: task.clone(),
+            };
+            g.remote
+                .pin_coding_source(&g.co, &t, context)
+                .await
+                .unwrap();
+        }
+        if hold {
+            g.co.hold_coding_after_restore(g.clock.as_ref())
+                .await
+                .unwrap();
+        } else {
+            sqlx::query("UPDATE human_users SET security_epoch=security_epoch+1")
+                .execute(&g.store.pool)
+                .await
+                .unwrap();
+        }
+        let mut co =
+            SyntheticCoordinator::open(g.store.clone(), &g.project, &g.policy, Limits::default())
+                .await
+                .unwrap();
+        co.grant_coding(&CodingExecution::new(Arc::new(
+            g.bootstrap.load_existing().await.unwrap(),
+        )));
+        let r = co
+            .pass(&g.policy, g.clock.as_ref(), PassLimits::default())
+            .await
+            .unwrap();
+        assert!(r.admitted.is_empty());
+        assert_eq!(reasons(&r), both(expected));
+    }
+}
 #[tokio::test]
 async fn coding_end_to_end_real_r06_r08_r09_multifile_two_refs_group_and_unchanged_dag() {
     let f = Fixture::new_coding().await;

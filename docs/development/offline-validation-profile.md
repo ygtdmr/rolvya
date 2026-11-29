@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a implemented (Git repository consent, offline GitHub simulator); PRs 3b, 3c and 4 pending
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b implemented (coding admission, source pinning, worker code delivery); PRs 3c and 4 pending
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -107,7 +107,7 @@ Reality check before PR 3: the installed service cannot run a coding task at all
 - **The verifier runs in a separate offline process**, keeping the rule that verification commands are never executed by the controller. It is the same host and user, so it is not sandbox evidence; the real isolation gate stays closed.
 - **Coding admission is shared code, closed by authority.** The coordinator admits a coding task only if the `RuntimeAuthority` explicitly grants it. `ClosedRuntime` never does.
 
-**PR 3a (implemented):**
+**PR 3a (merged, #72):**
 
 | Piece | Location |
 | --- | --- |
@@ -119,11 +119,30 @@ Real in an offline run: Owner consent, Broker custody and key use, App JWT signi
 
 Consent contacts no remote. Production keeps `LiveIntegrationDisabled`, and the production Broker intake is `Unimplemented`, so no production binding can reference a stored key.
 
-Limitations: the service does not use the publisher yet (3b and 3c). Simulator state is in memory, so after a restart a published ref reads as missing, the journal reports `Unknown`, and it does not write again. No panel UI. Webhook delivery is not simulated.
+Limitations: at PR 3a the service did not use the publisher (3b reads through it; publication is 3c). Simulator state is in memory, so after a restart a published ref reads as missing, the journal reports `Unknown`, and it does not write again. No panel UI. Webhook delivery is not simulated.
 
 Evidence: `browser_git_repository_consent_is_owner_only_exact_and_contacts_no_remote` shares the AWS consent test's ceremony and refusals. The installed journey adds consent over HTTPS, a pinned read, publication of an accepted synthetic artifact, idempotent replay, a draft pull request, an unchanged source branch, refusal outside the consented prefix, and production refusal. `github_app::offline::tests` cover JWT, token scope and expiry, and protected refs.
 
 Mutation checks: each of these changes fails a test — allowing a protected ref, moving an existing ref, accepting an expired JWT, an expired token or an invalid JWT signature, ignoring the action kind, ignoring `confirm`, and storing an App key or webhook secret under the wrong purpose. The App key purpose mutant initially survived; its assertion was added.
+
+**PR 3b (implemented):**
+
+| Piece | Location |
+| --- | --- |
+| Explicit grant, shared code | `runtime::CodingExecution` in `ProjectExecution::coding`; `None` keeps coding leaves blocked. `ClosedRuntime` returns no execution, and the grant has no constructor in a production build |
+| Admission in the pass, shared code | `SyntheticCoordinator::admits_coding` and `coding_admissible`: typed coding criterion, remote write scope, sealed pinned source, current Owner repository consent, no restore or recovery hold. Budget, entitlement and capacity admission are unchanged |
+| Results in the pass, shared code | A received coding result is reported `VerificationUnavailable`; it never enters the synthetic predicate. No synthetic job is created for a coding leaf |
+| Listener, offline build | `CodingPlans` opens the active plan's coordinator per project. It only routes; the server and coordinator re-check credential, lease and scope |
+| Planning and pinning, offline build | `offline/git.rs`: with current Git consent `task-a` and `task-b` are coding leaves over the pinned source; without it the plan stays read-only; any other failure drafts nothing. Pinning uses the real publisher read |
+| Simulated worker | `run_coding`: sealed work and source over HTTPS, one deterministic edit, an untrusted result. No model |
+
+Attaching the coding key alone still admits nothing. The verification command in the context is data and is not executed by any part of PR 3b.
+
+Limitations: no verification, acceptance or publication (3c), so a coding attempt ends `ResultReceived`, its lease later expires and, because an enrollment serves one attempt, it is not retried. The verifier listener route is not routed per project yet. Model calls are not exercised.
+
+Evidence: `coding_pass_admission_requires_explicit_grant_pin_consent_and_no_hold` (shared kernel) and `offline_installed_coding_work_is_pinned_delivered_and_never_self_accepted` (installed service: pinning before admission, no admission without provider and AWS consent, two delivered results with exactly the planned edit, no verification, acceptance or publication, holds retained).
+
+Mutation checks: 10 mutants are caught — implicit grant, missing admission precondition, ignored recovery hold, ignored consent version, repository or prefix, coding results sent to the synthetic predicate, synthetic jobs for coding leaves, a supervisor that drops the grant, and a planner that drafts nothing without consent. The consent-version mutant initially survived; its assertions were added.
 
 ## PR 1 implementation
 

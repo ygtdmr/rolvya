@@ -38,6 +38,22 @@ impl RuntimeMode {
 pub struct ProjectExecution<A, L> {
     pub authority: Arc<A>,
     pub adapter: Arc<L>,
+    /// Explicit permission to admit coding leaves. `None` keeps them blocked.
+    pub coding: Option<CodingExecution>,
+}
+
+/// Grant to admit typed coding leaves in a pass. It opens no other gate: the
+/// pinned source, Owner repository consent, budget, entitlement and independent
+/// verification are all re-read from SQLite. Not constructible outside the crate.
+#[derive(Clone)]
+pub struct CodingExecution {
+    pub(crate) key: Arc<crate::controller_keys::ControllerKey>,
+}
+#[cfg(any(test, feature = "offline-validation"))]
+impl CodingExecution {
+    pub(crate) fn new(key: Arc<crate::controller_keys::ControllerKey>) -> Self {
+        Self { key }
+    }
 }
 
 /// Per-project execution authority source for the supervisor.
@@ -390,9 +406,12 @@ async fn tick<R: RuntimeAuthority, C: RuntimeClock>(
         report.executed += 1;
         let pass = async {
             let authority = execution.authority.as_ref();
-            let coordinator =
+            let mut coordinator =
                 SyntheticCoordinator::open(store.clone(), &project, authority, Limits::default())
                     .await?;
+            if let Some(grant) = &execution.coding {
+                coordinator.grant_coding(grant);
+            }
             coordinator
                 .pass_with_adapter(authority, execution.adapter.as_ref(), clock, config.pass)
                 .await

@@ -46,6 +46,7 @@ impl RuntimeAuthority for Journey {
         (*project == self.project).then(|| ProjectExecution {
             authority: self.authority.clone(),
             adapter: self.adapter.clone(),
+            coding: None,
         })
     }
 }
