@@ -102,6 +102,17 @@ pub(in crate::controller_keys) fn fixture_client(
     client_with_roots(r).unwrap()
 }
 
+/// RC-04 offline build only: a simulated task trusts exactly the host's offline
+/// certificate, never public PKI.
+#[cfg(feature = "offline-validation")]
+pub(in crate::controller_keys::worker_auth) fn offline_client(
+    root: CertificateDer<'static>,
+) -> Result<Arc<ClientConfig>, ErrorCode> {
+    let mut r = RootCertStore::empty();
+    r.add(root).map_err(|_| ErrorCode::InvalidProtocol)?;
+    client_with_roots(r)
+}
+
 pub(in crate::controller_keys::worker_auth) struct SecretBytes(pub zeroize::Zeroizing<Vec<u8>>);
 impl AsRef<[u8]> for SecretBytes {
     fn as_ref(&self) -> &[u8] {

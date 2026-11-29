@@ -10,6 +10,8 @@ pub use reconciliation::{
     JournalCursor, JournalPurpose, ReconciledExecution, ReconciledFinance, ReconciliationPage,
     ReconciliationQuery, ReconciliationStatus,
 };
+#[cfg(feature = "offline-validation")]
+mod offline;
 mod sdk;
 mod store;
 mod task_loader;
@@ -58,6 +60,9 @@ pub struct FargateExecution {
     distribution: Arc<dyn super::secure::RestrictedDistribution>,
     coordinator: Option<Arc<crate::orchestration::SyntheticCoordinator>>,
     verifier_configuration: Option<verifier::VerifierConfiguration>,
+    /// RC-04 network-free simulator; the field does not exist in production.
+    #[cfg(feature = "offline-validation")]
+    offline: Option<offline::OfflineSeam>,
     #[cfg(test)]
     fixture: Option<Arc<fixture::World>>,
     #[cfg(test)]
@@ -120,6 +125,8 @@ impl FargateExecution {
             purpose: "coding",
             coordinator: None,
             verifier_configuration: None,
+            #[cfg(feature = "offline-validation")]
+            offline: None,
             #[cfg(test)]
             fixture: None,
             #[cfg(test)]
@@ -138,6 +145,10 @@ impl FargateExecution {
         #[cfg(test)]
         if let Some(f) = &self.fixture {
             return f.current(r, now, &self.boot);
+        }
+        #[cfg(feature = "offline-validation")]
+        if let Some(o) = &self.offline {
+            return o.current(r);
         }
         let _ = (r, now, &self.boot);
         Err(E::LiveLaunchDisabled)
@@ -397,9 +408,26 @@ impl FargateExecution {
         Ok(sdk::EcsSdk::new(
             r,
             loaded.credentials,
-            #[cfg(test)]
-            self.fixture.as_ref().map(|f| f.http(r)),
+            #[cfg(any(test, feature = "offline-validation"))]
+            self.transport(r),
         ))
+    }
+    /// `None` keeps the `Disabled` mutating transport.
+    #[cfg(any(test, feature = "offline-validation"))]
+    fn transport(
+        &self,
+        r: &LaunchRequest,
+    ) -> Option<aws_smithy_runtime_api::client::http::SharedHttpClient> {
+        #[cfg(test)]
+        if let Some(f) = &self.fixture {
+            return Some(f.http(r));
+        }
+        let _ = r;
+        #[cfg(feature = "offline-validation")]
+        if let Some(o) = &self.offline {
+            return Some(o.transport());
+        }
+        None
     }
     pub async fn status(&self, lease: &LeaseRef) -> Result<ExecutionStatus, E> {
         let mut tx = self.identity.guard.store.pool.begin().await?;

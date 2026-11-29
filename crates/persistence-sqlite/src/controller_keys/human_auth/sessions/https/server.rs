@@ -80,6 +80,8 @@ impl HumanBrowserServer {
         Ok(())
     }
     /// Installs the provider registry used by Owner verification requests.
+    /// Production never does, so the route stays unavailable there.
+    #[cfg(feature = "offline-validation")]
     pub(in crate::controller_keys) fn install_provider_registry(
         server: &mut Arc<Self>,
         registry: Arc<crate::controller_keys::provider_accounts::ProviderRegistry>,

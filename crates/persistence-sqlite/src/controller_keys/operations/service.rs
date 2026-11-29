@@ -47,6 +47,9 @@ pub struct ControllerService {
     operator: HostOperator,
     server: std::sync::Arc<HumanBrowserServer>,
     runtime: RuntimeLauncher,
+    /// RC-04 simulated worker infrastructure; absent from production builds.
+    #[cfg(feature = "offline-validation")]
+    fleet: Option<super::super::worker_auth::offline::OfflineFleet>,
 }
 impl ControllerService {
     /// Ordinary startup loads an existing current schema/key; no setup or migrations.
@@ -78,7 +81,8 @@ impl ControllerService {
     #[cfg(feature = "offline-validation")]
     pub async fn prepare_offline(config: DeploymentConfig) -> Result<Self, OperationError> {
         use crate::controller_keys::provider_accounts::ProviderRegistry;
-        use crate::offline::{OfflinePlanner, OfflineRuntime};
+        use crate::controller_keys::worker_auth::offline::OfflineFleet;
+        use crate::offline::{OfflinePlanner, OfflineRuntime, OfflineWorkerPolicy};
         if !config.is_offline_validation() {
             return Err(OperationError::InvalidConfiguration);
         }
@@ -96,11 +100,40 @@ impl ControllerService {
                 .await
                 .map_err(|_| OperationError::RecoveryRequired)?,
         );
+        let host = url::Url::parse(&operator.config.canonical_origin)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .ok_or(OperationError::InvalidConfiguration)?;
+        let root = operator
+            .config
+            .certificate_chain
+            .last()
+            .ok_or(OperationError::InvalidConfiguration)?;
+        let root =
+            rustls::pki_types::CertificateDer::from(files::private_file(root, 16384)?.to_vec());
+        let fleet = OfflineFleet::open(
+            &operator.bootstrap,
+            std::sync::Arc::new(OfflineWorkerPolicy::new(registry.clone())),
+            offline_tls_identity(&operator.config)?,
+            root,
+            host,
+        )
+        .await
+        .map_err(|_| OperationError::RecoveryRequired)?;
         let supervisor = RuntimeSupervisor::new(
             operator.store.clone(),
-            OfflineRuntime::new(registry.clone(), operator.store.clone()),
+            OfflineRuntime::new(registry.clone(), fleet.adapter()),
             crate::admission::SystemClock,
-            RuntimeConfig::default(),
+            RuntimeConfig {
+                idle: Duration::from_secs(1),
+                pass: crate::orchestration::PassLimits {
+                    // Worker messages arrive only over the worker HTTPS listener;
+                    // the loop must not play the worker itself.
+                    events: 0,
+                    ..Default::default()
+                },
+                ..RuntimeConfig::default()
+            },
         )
         .map_err(|_| OperationError::InvalidConfiguration)?;
         let mut service = Self::build(
@@ -113,6 +146,7 @@ impl ControllerService {
         .await?;
         HumanBrowserServer::install_provider_registry(&mut service.server, registry)
             .map_err(|_| OperationError::Unavailable)?;
+        service.fleet = Some(fleet);
         Ok(service)
     }
     /// Production composes only [`ClosedRuntime`] and [`ClosedPlanning`]: the loop runs, admits nothing.
@@ -162,6 +196,8 @@ impl ControllerService {
             operator,
             server,
             runtime,
+            #[cfg(feature = "offline-validation")]
+            fleet: None,
         })
     }
     /// Serves the human panel, backups and the closed control loop. No paid
@@ -192,6 +228,10 @@ impl ControllerService {
                 RuntimeMode::Synthetic => "synthetic",
             }
         );
+        #[cfg(feature = "offline-validation")]
+        let fleet = self
+            .fleet
+            .map(|fleet| tokio::spawn(fleet.run(stop.subscribe())));
         let operator = std::sync::Arc::new(self.operator);
         let backups = operator.clone();
         let background = tokio::spawn(async move {
@@ -227,6 +267,17 @@ impl ControllerService {
             .await
             .map_err(|_| OperationError::Unavailable);
         let _ = stop.send(true);
+        // Durable state is transactional, so aborting a stuck fleet loses no
+        // authority; an unfinished attempt is fenced by its lease.
+        #[cfg(feature = "offline-validation")]
+        if let Some(mut fleet) = fleet
+            && tokio::time::timeout(Duration::from_secs(15), &mut fleet)
+                .await
+                .is_err()
+        {
+            fleet.abort();
+            let _ = fleet.await;
+        }
         let mut background = background;
         if tokio::time::timeout(Duration::from_secs(15), &mut background)
             .await

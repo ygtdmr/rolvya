@@ -10,11 +10,12 @@
 //! acceptance predicates). The production assignment and provider paths have no
 //! policy accepting them.
 use crate::{
-    PlanStore, PrincipalId,
+    PrincipalId,
     admission::*,
-    controller_keys::provider_accounts::{
-        ProviderRegistry,
-        offline::{INFRASTRUCTURE_ACCOUNT, INFRASTRUCTURE_PROVIDER, POOL},
+    controller_keys::provider_accounts::{ProviderRegistry, offline::POOL},
+    controller_keys::worker_auth::{
+        aws_fargate::{AWS_PROVIDER, offline::account_ref},
+        offline::OfflineFargate,
     },
     finance::EvidenceRef,
     orchestration::{
@@ -23,7 +24,6 @@ use crate::{
         planning::{PlanFuture, PlanningAuthority, PlanningMode, PlanningRequest},
         runtime::{ProjectExecution, RuntimeAuthority, RuntimeMode},
     },
-    worker_control::SyntheticProvider,
     worker_simulation::{FakeBehavior, PeerEvidence, WorkerAuthority, WorkerOperation},
 };
 use rolvya_domain::{
@@ -38,7 +38,8 @@ use std::sync::Arc;
 pub const MODEL: &str = "offline/model";
 pub const CONNECTION: &str = "offline-connection";
 pub const WORKER: &str = "offline-worker";
-pub const VALIDATOR: &str = "offline-validator";
+/// The R09 acceptance kernel's fixed validator principal.
+const VALIDATOR: &str = "synthetic-validator";
 const CURRENCY: &str = "USD";
 
 fn money(n: i64) -> Money {
@@ -87,6 +88,9 @@ fn assignment() -> ExecutionAssignment {
 fn evidence(s: String) -> Result<EvidenceRef, OrchestrationError> {
     EvidenceRef::new(s).map_err(|_| OrchestrationError::LimitExceeded)
 }
+
+/// Executable leaves of the offline plan; each needs one AWS account enrollment.
+pub const TASKS: [&str; 3] = ["task-a", "task-b", "task-c"];
 
 /// Deterministic offline main planner: `group-g{task-a,task-b} -> task-c`.
 pub struct OfflinePlanner;
@@ -166,6 +170,7 @@ fn offline_assignment(a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
 pub struct OfflineAuthority {
     scheduler: PrincipalId,
     registry: Arc<ProviderRegistry>,
+    fargate: Arc<OfflineFargate>,
 }
 impl AssignmentPolicy for OfflineAuthority {
     fn check(&self, a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
@@ -178,13 +183,36 @@ impl SchedulerPolicy for OfflineAuthority {
             SchedulerAction::Admit { request, .. } => {
                 request.actor == *owner
                     && *owner == self.scheduler
-                    && request.permit.provider.as_str() == INFRASTRUCTURE_PROVIDER
+                    && request.permit.provider.as_str() == AWS_PROVIDER
             }
             SchedulerAction::Dispatch { request, .. } => request.actor == *owner,
             SchedulerAction::Validate { request, .. } => request.actor.as_str() == VALIDATOR,
             SchedulerAction::Fence(r) => r.actor == *owner,
             SchedulerAction::Recover(r) => r.actor == *owner,
         }
+    }
+    fn provider_registry(&self) -> Option<&ProviderRegistry> {
+        Some(&self.registry)
+    }
+}
+/// Policy of the shared worker boundary (journal and HTTPS listener). It can
+/// recheck an already admitted dispatch; it can never admit, validate or fence.
+pub struct OfflineWorkerPolicy {
+    registry: Arc<ProviderRegistry>,
+}
+impl OfflineWorkerPolicy {
+    pub fn new(registry: Arc<ProviderRegistry>) -> Self {
+        Self { registry }
+    }
+}
+impl AssignmentPolicy for OfflineWorkerPolicy {
+    fn check(&self, a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
+        offline_assignment(a)
+    }
+}
+impl SchedulerPolicy for OfflineWorkerPolicy {
+    fn permits(&self, owner: &PrincipalId, a: SchedulerAction<'_>, _: i64) -> bool {
+        matches!(a, SchedulerAction::Dispatch { request, .. } if request.actor == *owner)
     }
     fn provider_registry(&self) -> Option<&ProviderRegistry> {
         Some(&self.registry)
@@ -217,16 +245,27 @@ impl SyntheticExecutionAuthority for OfflineAuthority {
         ordinal: u8,
         now: i64,
     ) -> Result<SyntheticAssignment, OrchestrationError> {
+        // An enrollment's task role serves exactly one attempt, so a retry has no
+        // infrastructure. Without current Owner consent nothing is admitted.
+        let account =
+            account_ref(&t.id).map_err(|_| OrchestrationError::VerificationUnavailable)?;
+        let valid_until = self
+            .fargate
+            .ready(&t.plan.project_id, &account)
+            .filter(|until| ordinal == 1 && *until > now)
+            .ok_or(OrchestrationError::VerificationUnavailable)?;
         Ok(SyntheticAssignment {
             permit: ExecutionPermit {
                 id: evidence(format!("offline-cap-{}-{ordinal}", t.id.as_str()))?,
-                provider: evidence(INFRASTRUCTURE_PROVIDER.into())?,
-                account: evidence(INFRASTRUCTURE_ACCOUNT.into())?,
+                provider: evidence(AWS_PROVIDER.into())?,
+                account,
                 pool: evidence(POOL.into())?,
                 executor: PrincipalId::new(WORKER)
                     .map_err(|_| OrchestrationError::LimitExceeded)?,
                 maximum: attempt_maximum(),
-                valid_until: now.saturating_add(3600),
+                // Stable: the kernel derives this permit again after admission and
+                // requires the identical value.
+                valid_until,
             },
             capabilities: capabilities(),
             seed: u64::from(ordinal),
@@ -245,19 +284,16 @@ impl SyntheticExecutionAuthority for OfflineAuthority {
 /// verified offline provider connection and the production gates.
 pub struct OfflineRuntime {
     registry: Arc<ProviderRegistry>,
-    adapter: Arc<SyntheticProvider>,
+    fargate: Arc<OfflineFargate>,
 }
 impl OfflineRuntime {
-    pub fn new(registry: Arc<ProviderRegistry>, store: PlanStore) -> Self {
-        Self {
-            registry,
-            adapter: Arc::new(SyntheticProvider::new(store)),
-        }
+    pub fn new(registry: Arc<ProviderRegistry>, fargate: Arc<OfflineFargate>) -> Self {
+        Self { registry, fargate }
     }
 }
 impl RuntimeAuthority for OfflineRuntime {
     type Authority = OfflineAuthority;
-    type Adapter = SyntheticProvider;
+    type Adapter = OfflineFargate;
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Synthetic
     }
@@ -265,13 +301,14 @@ impl RuntimeAuthority for OfflineRuntime {
         &self,
         _: &ProjectId,
         scheduler: &PrincipalId,
-    ) -> Option<ProjectExecution<OfflineAuthority, SyntheticProvider>> {
+    ) -> Option<ProjectExecution<OfflineAuthority, OfflineFargate>> {
         Some(ProjectExecution {
             authority: Arc::new(OfflineAuthority {
                 scheduler: scheduler.clone(),
                 registry: self.registry.clone(),
+                fargate: self.fargate.clone(),
             }),
-            adapter: self.adapter.clone(),
+            adapter: self.fargate.clone(),
         })
     }
 }

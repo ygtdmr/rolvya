@@ -3,6 +3,8 @@
 pub mod execution;
 mod inspection;
 mod model;
+#[cfg(feature = "offline-validation")]
+pub(crate) mod offline;
 mod possession;
 mod protected;
 mod secure;

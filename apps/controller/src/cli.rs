@@ -51,6 +51,13 @@ struct IntakeInput {
     request: String,
     secret: String,
 }
+#[cfg(feature = "offline-validation")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AwsIntakeInput {
+    project: String,
+    request: String,
+}
 const INSPECTED_STATUS: &str = r#"{"level":"configuration_inspected","execution_allowed":false}"#;
 /// Which composition this executable is. The packaged production binary is
 /// built without the `offline-validation` feature; even when a test build has
@@ -255,6 +262,22 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             println!(
                 "{}",
                 serde_json::to_string(&draft).map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
+        }
+        // RC-04: simulated AWS account enrollment drafts, offline profile only.
+        #[cfg(feature = "offline-validation")]
+        ("offline-aws-intake", 2) if profile == Profile::OfflineValidation => {
+            let body: AwsIntakeInput = serde_json::from_slice(&input(4096)?)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let project = rolvya_domain::ids::ProjectId::new(&body.project)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let request = rolvya_persistence_sqlite::RequestId::new(body.request)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let drafts = op.offline_aws_intake(&project, &request).await?;
+            println!(
+                "{}",
+                serde_json::to_string(&drafts).map_err(|_| OperationError::Integrity)?
             );
             Ok(())
         }

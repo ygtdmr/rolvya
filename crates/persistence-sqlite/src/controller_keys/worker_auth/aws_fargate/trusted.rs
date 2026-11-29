@@ -31,7 +31,7 @@ pub(super) struct ReviewedInfrastructure {
     store: crate::PlanStore,
     key: ControllerKey,
     clock: Arc<dyn Clock>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "offline-validation"))]
     pub(super) http: Option<aws_smithy_runtime_api::client::http::SharedHttpClient>,
     #[cfg(test)]
     pub(super) launch: Option<ExpectedExecution>,
@@ -42,7 +42,7 @@ impl ReviewedInfrastructure {
             store: b.store.clone(),
             key: b.load_existing().await.map_err(|_| E::KeyUnavailable)?,
             clock,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "offline-validation"))]
             http: None,
             #[cfg(test)]
             launch: None,
@@ -162,12 +162,12 @@ impl InfrastructureAuthority for ReviewedInfrastructure {
                 reference: a.credential.clone(),
                 expires_at: loaded.expires_at,
                 credentials: loaded.credentials,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "offline-validation"))]
                 http: self.http.clone(),
             })
         })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "offline-validation"))]
     fn controller_http(&self) -> Option<aws_smithy_runtime_api::client::http::SharedHttpClient> {
         self.http.clone()
     }
@@ -235,13 +235,13 @@ impl FargateIdentity {
         .await?;
         let loaded = aws_consumer::consume(&mut tx, &self.guard.key, &use_scope, now).await?;
         tx.commit().await?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "offline-validation"))]
         let clients = if let Some(http) = self.authority.controller_http() {
-            sdk::SdkClients::fixture(&r.workload, loaded.credentials, http)
+            sdk::SdkClients::with_http(&r.workload, loaded.credentials, http)?
         } else {
             sdk::SdkClients::new(&r.workload, loaded.credentials)?
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "offline-validation")))]
         let clients = sdk::SdkClients::new(&r.workload, loaded.credentials)?;
         clients.verify_controller(&r.workload).await?;
         let mut tx = self.guard.store.pool.begin_with("BEGIN IMMEDIATE").await?;

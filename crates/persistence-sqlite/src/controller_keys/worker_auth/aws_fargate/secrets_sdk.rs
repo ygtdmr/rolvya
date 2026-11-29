@@ -29,7 +29,7 @@ impl SecretSdk {
             http_client_fn(move |_, _| connector.clone()),
         )
     }
-    fn with_http(
+    pub(super) fn with_http(
         plan: &ProtectedDelivery,
         credentials: Credentials,
         http: SharedHttpClient,

@@ -10,6 +10,7 @@ use crate::controller_keys::secret_broker::{
     self as broker, AdminRequest, ConnectionScope, PutSecret, RecordScope, SecretBroker,
     SecretValue, offline::OFFLINE_OPERATOR,
 };
+use crate::controller_keys::worker_auth::aws_fargate::{AccountEnrollment, offline as aws};
 use crate::{PrincipalId, RequestId};
 use rolvya_domain::{ids::ProjectId, plan::AccessMode};
 
@@ -19,6 +20,8 @@ const RECORD: &str = "offline-credential";
 const PURPOSE: &str = "offline-model";
 const INTEGRATION: &str = "offline-integration";
 const DEPLOYMENT: &str = "offline-deployment";
+/// Simulated credential and enrollment lifetime (seconds).
+const AWS_LIFETIME: i64 = 86_400;
 
 impl HostOperator {
     /// Store the offline credential for `project` and return the exact
@@ -88,5 +91,86 @@ impl HostOperator {
             },
             models: vec![crate::offline::MODEL.into()],
         })
+    }
+    /// Generate and store the simulator's AWS controller record for `project`
+    /// and return the exact account enrollments the Owner may then approve, one
+    /// per offline task. The credential is generated here, so no real AWS key
+    /// can be supplied. A repeated intake is refused.
+    pub async fn offline_aws_intake(
+        &self,
+        project: &ProjectId,
+        request: &RequestId,
+    ) -> Result<Vec<AccountEnrollment>, OperationError> {
+        if !self.config.is_offline_validation() {
+            return Err(OperationError::InvalidConfiguration);
+        }
+        fn bad<E>(_: E) -> OperationError {
+            OperationError::InvalidConfiguration
+        }
+        let b = SecretBroker::open_offline(&self.bootstrap)
+            .await
+            .map_err(|_| OperationError::RecoveryRequired)?;
+        let scope = ConnectionScope {
+            project: project.clone(),
+            connection: broker::ConnectionId::new(aws::CONNECTION).map_err(bad)?,
+            account: broker::AccountId::new(aws::ACCOUNT).map_err(bad)?,
+            provider: broker::ProviderId::new("aws").map_err(bad)?,
+            mode: broker::ProviderMode::ApiKey,
+        };
+        let admin = |suffix: &str| -> Result<AdminRequest, OperationError> {
+            Ok(AdminRequest {
+                actor: PrincipalId::new(OFFLINE_OPERATOR).map_err(bad)?,
+                request_id: RequestId::new(format!("{}-{suffix}", request.as_str()))
+                    .map_err(bad)?,
+            })
+        };
+        let mut random = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(&mut *random).map_err(|_| OperationError::Unavailable)?;
+        let valid_until = now()?
+            .checked_add(AWS_LIFETIME)
+            .ok_or(OperationError::Integrity)?;
+        let credential = zeroize::Zeroizing::new(
+            serde_json::json!({
+                "format":1,
+                "account_id":aws::ACCOUNT,
+                "access_key_id":format!("{}simulated-controller", aws::ACCESS_KEY_PREFIX),
+                "secret_access_key":hex(&random[..]),
+                "session_token":null,
+                "expires_at":valid_until,
+            })
+            .to_string(),
+        );
+        b.create_connection(&scope, &admin("connection")?)
+            .await
+            .map_err(|_| OperationError::Unauthorized)?;
+        let receipt = b
+            .put_secret(
+                &PutSecret {
+                    scope: RecordScope {
+                        connection: scope,
+                        record: broker::RecordId::new(aws::RECORD).map_err(bad)?,
+                        purpose: broker::SecretPurpose::new(aws::PURPOSE).map_err(bad)?,
+                    },
+                    expected: None,
+                    administration: admin("secret")?,
+                },
+                SecretValue::new(credential.as_bytes().to_vec()).map_err(bad)?,
+            )
+            .await
+            .map_err(|_| OperationError::Unauthorized)?;
+        let version =
+            i64::try_from(receipt.version.get()).map_err(|_| OperationError::Integrity)?;
+        crate::offline::TASKS
+            .iter()
+            .map(|task| {
+                aws::enrollment(
+                    project,
+                    &rolvya_domain::ids::TaskId::new(*task).map_err(bad)?,
+                    version,
+                    valid_until,
+                )
+                .map_err(bad)
+            })
+            .collect()
     }
 }

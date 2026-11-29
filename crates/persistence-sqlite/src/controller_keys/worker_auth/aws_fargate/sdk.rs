@@ -210,7 +210,7 @@ impl SdkClients {
             http_client_fn(move |_, _| connector.clone()),
         )
     }
-    fn with_http(
+    pub(super) fn with_http(
         w: &FargateWorkload,
         credentials: Credentials,
         http: SharedHttpClient,

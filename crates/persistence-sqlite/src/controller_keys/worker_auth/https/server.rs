@@ -93,6 +93,24 @@ impl HttpsWorkerServer {
         s.secure_fargate = Some(service);
         Ok(server)
     }
+    /// RC-04 offline build only: the real possession verifier over the
+    /// network-free AWS simulator.
+    #[cfg(feature = "offline-validation")]
+    pub(in crate::controller_keys::worker_auth) async fn open_offline(
+        bootstrap: &ControllerBootstrap,
+        policy: Arc<dyn SchedulerPolicy>,
+        identity: ServerIdentity,
+        service: Arc<super::super::aws_fargate::SecureFargateBootstrap>,
+    ) -> Result<Arc<Self>, WorkerAuthError> {
+        let mut server = Self::open(bootstrap, policy, identity, ResourceLimits::default()).await?;
+        let s = Arc::get_mut(&mut server).ok_or(WorkerAuthError::Unavailable)?;
+        s.security.identity = Arc::new(super::super::aws_fargate::PossessionIdentity {
+            service: service.clone(),
+            transport: s.transport.clone(),
+        });
+        s.secure_fargate = Some(service);
+        Ok(server)
+    }
     /// Trusted local controller orchestration only, not an HTTP setup route.
     /// The response contains metadata, never the protected bootstrap material.
     pub async fn prepare_fargate_bootstrap(

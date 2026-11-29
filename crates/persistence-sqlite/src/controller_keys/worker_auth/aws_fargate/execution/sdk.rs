@@ -1,6 +1,6 @@
 //! Actual AWS SDK serialization, signing and response decoding. There is no
-//! production mutating connector: only private cfg(test) protocol fixtures can
-//! supply a transport. No ambient credentials or provider-managed retries.
+//! production mutating connector: only private cfg(test) protocol fixtures and
+//! the RC-04 offline build's network-free simulator can supply a transport. No ambient credentials or provider-managed retries.
 use super::*;
 use aws_sdk_ecs::{
     config::{BehaviorVersion, Region, retry::RetryConfig, timeout::TimeoutConfig},
@@ -28,11 +28,13 @@ impl EcsSdk {
     pub(super) fn new(
         r: &LaunchRequest,
         credentials: aws_credential_types::Credentials,
-        #[cfg(test)] http: Option<aws_smithy_runtime_api::client::http::SharedHttpClient>,
+        #[cfg(any(test, feature = "offline-validation"))] http: Option<
+            aws_smithy_runtime_api::client::http::SharedHttpClient,
+        >,
     ) -> Self {
         let connector = SharedHttpConnector::new(Disabled);
         let transport = http_client_fn(move |_, _| connector.clone());
-        #[cfg(test)]
+        #[cfg(any(test, feature = "offline-validation"))]
         let transport = http.unwrap_or(transport);
         let conf = aws_sdk_ecs::Config::builder()
             .behavior_version(BehaviorVersion::v2026_01_12())

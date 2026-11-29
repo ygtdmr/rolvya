@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a implemented (launch adapter selection, AWS account consent REST); PRs 2b–4 pending
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b implemented (offline Fargate journey); PRs 3–4 pending
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -32,28 +32,72 @@ Chosen: **host intake, browser consent.**
 
 The rejected alternative was browser credential entry. It would widen the ADR 0044/0045 Secret Broker boundary to the browser.
 
-Second finding: the Broker's admin authority (`HumanAuthority`) is `Unimplemented` in production, so no binary can store a secret today. A production intake authority is part of the open P0 Broker work (OQ-005) and is **not** added by RC-04. The offline binary supplies a feature-gated intake authority that accepts only `offline-` connection scopes submitted by the host operator. The production binary keeps `Unimplemented`.
+Second finding: the Broker's admin authority (`HumanAuthority`) is `Unimplemented` in production, so no binary can store a secret today. A production intake authority is part of the open P0 Broker work (OQ-005) and is **not** added by RC-04. The offline binary supplies a feature-gated intake authority that accepts only `offline-` connection scopes submitted by the host operator, plus the one simulated AWS controller record added by PR 2b. The production binary keeps `Unimplemented`.
 
 ## Invariants
 
 - **Production stays closed.** The production binary still composes only `ClosedRuntime`, `ClosedPlanning` and the `Unavailable` entitlement verifier and reconciliation authority. `billable_execution_allowed` stays `false` in both binaries.
 - **Two-way refusal.** The production build cannot parse the offline marker, and `ControllerService::prepare` refuses it in any build. The offline binary and `prepare_offline` refuse a configuration without the marker; a marked configuration must use a loopback origin and listener, with no email or support URL. `serve` in the offline binary prints an `offline_validation_profile` event. There is no offline readiness field, and certificate file paths are not inspected for public PKI.
 - **No authority shortcuts.** Offline authorities replace only what is external: model provider, entitlement evidence, worker infrastructure and Git remote. Every human, budget, plan, admission, fencing and acceptance decision runs through the same code as production. Fixture-only direct row inserts (for example the test `fixture_registry`) are not used by the profile.
-- **Offline identities are unmistakable.** Every offline provider, account, deployment and integration identifier starts with `offline-`, and the offline verifier and intake accept nothing else. Production has no explicit check on the prefix: it has no verifier that attests any identity, and it cannot deserialize `EvidenceSource::Offline`.
-- **Spend:** zero by construction. No offline adapter has a network client.
+- **Offline identities are unmistakable.** Every offline model provider, account, deployment and integration identifier starts with `offline-`, and the offline verifier accepts nothing else. The AWS simulator is the exception, because production code fixes the provider name `aws`/`aws-ecs-fargate` and a 12-digit account: it uses the unassignable account `000000000000` in the nonexistent region `offline-region-1`, its access keys start with `offline-`, and the intake accepts exactly that one scope. Production has no explicit check on the prefix: it has no verifier that attests any identity, and it cannot deserialize `EvidenceSource::Offline`.
+- **Spend:** zero by construction. No offline provider or AWS adapter has a network client. The only sockets are the loopback human and worker HTTPS listeners and the simulated task's client to the latter.
 
 ## PR 2 split (Owner-selected, 2026-11-29)
 
 The offline simulator will run the **real** `FargateExecution` journal, bootstrap and possession code; only the external AWS endpoints become a network-free simulator, behind narrow `offline-validation` seams (PR 2b). PR 2a prepares that without opening any gate.
 
-**PR 2a (implemented):**
-- `RuntimeAuthority` returns a `ProjectExecution { authority, adapter }`, and the supervisor dispatches through that `LaunchAdapter`. `ClosedRuntime` uses the uninhabited `NoAuthority` for both. The offline runtime still uses `SyntheticProvider`.
+**PR 2a (merged, #70):**
+- `RuntimeAuthority` returns a `ProjectExecution { authority, adapter }`, and the supervisor dispatches through that `LaunchAdapter`. `ClosedRuntime` uses the uninhabited `NoAuthority` for both. At PR 2a the offline runtime still used `SyntheticProvider`; PR 2b replaced it.
 - Owner consent to an AWS account enrollment, in both binaries: `POST …/connections/aws/account/prepare` (`{enrollment, confirm}`), then the shared fresh-proof ceremony at `…/connections/aws/account` (`PanelActionKind::AwsInfrastructure`). Consent alone creates no account, credential use or launch request. The enrollment references an existing Broker credential and carries no secret.
 - `GET …/connections/aws/account/{action}` and `GET …/connections/provider/{action}` read a recorded outcome after a lost acknowledgement. The provider route was missing from PR 1.
 
-**Still closed (PR 2b):** `FargateExecution::activation` (`LiveLaunchDisabled`), the ECS mutating transport, `RestrictedDistribution`, the non-test `ProofOrigin`, qualification and AWS identity loading. Outside tests nothing constructs `FargateExecution` or the worker HTTPS listener.
+**Still closed in production:** `FargateExecution::activation` (`LiveLaunchDisabled`), the ECS mutating transport, `RestrictedDistribution`, `ProofOrigin`, qualification and AWS launch. Outside tests and the offline build nothing constructs `FargateExecution` or the worker HTTPS listener.
 
 Evidence: `resilience::runtime::supervisor_drives_activated_plan_…` counts launches through the supplied adapter (fails if the supervisor ignores it). `browser_aws_account_consent_is_owner_only_exact_and_enrolls_nothing` covers the HTTPS ceremony and refusals (fails if the action-kind check is removed).
+
+## PR 2b: offline Fargate journey
+
+`prepare_offline` now runs an activated plan to acceptance: `rolvya-controller-offline offline-aws-intake` → Owner consent → controller check and enrollment → admission → launch journal → receipt binding → protected bootstrap → possession proof over the worker HTTPS listener → worker messages → leaf acceptance and group aggregation.
+
+| Piece | Location |
+| --- | --- |
+| AWS simulator (ECS, STS, Secrets Manager wire protocol, in process) | `worker_auth/aws_fargate/offline.rs`: `OfflineAws`, `OfflineDistribution` |
+| Seam of the real journal | `aws_fargate/execution/offline.rs`: activation for the exact simulated workload, ECS transport, simulated qualification issuer |
+| Adapter, worker listener and lifecycle driver | `worker_auth/offline.rs`: `OfflineFargate` (a `LaunchAdapter`), `OfflineFleet` |
+| Policy of the shared worker boundary | `offline.rs`: `OfflineWorkerPolicy`; it rechecks dispatches and cannot admit, validate or fence |
+| Host intake | `operations/offline.rs::offline_aws_intake`; the simulated credential is generated on the host, so an operator cannot supply a real AWS key |
+
+Every seam is compiled only for `offline-validation` (or existing tests). What is real and what is simulated:
+
+| Concern | Offline run |
+| --- | --- |
+| Owner consent, Broker encryption and scoped credential use, controller check, enrollment, MACs | production code |
+| Budget, entitlement, capacity, lease, fencing, launch journal, receipts | production code |
+| AWS SDK serialization, SigV4 signing, response decoding and correlation | production code |
+| Bootstrap encryption, challenge state, possession HMAC, TLS exporter binding, worker credentials | production code |
+| AWS endpoints, task-role exclusivity (`DeliveryVerification`), `activation` | simulated |
+| Qualification evidence | simulated `Simulated`-level statements signed by a per-process key, checked by the production operation gate (including restore hold and financial state) |
+| Worker process | in-process client with only its role's secret and a TLS endpoint; the script's idle waits are skipped |
+
+Design consequences:
+- **One AWS enrollment per task.** `aws_launch_requests.task_role` and the bootstrap secret are unique by schema, so an enrollment serves a single attempt. The intake returns three enrollments, and each needs its own Owner ceremony. A retry of the same task has no infrastructure and is not admitted.
+- **No consent, no admission.** A project task is admitted only while its account is consented and enrolled.
+- **The loop does not play the worker.** The offline pass uses `events: 0`; results arrive only over HTTPS.
+- Production builds cannot parse records with the offline origins (`ProofOrigin::OfflineSimulation`, `Origin::OfflineSimulation`, qualification `simulation`).
+
+Two defects of PR 1 were found by the longer journey and fixed here:
+- The offline policy expected validator `offline-validator`, while the acceptance kernel always uses `synthetic-validator`. The offline profile could admit tasks but could never accept one.
+- The permit expiry was derived from the current second twice. When a second boundary fell between the two derivations, the attempt stayed in `Conflict`. It is now the enrollment's expiry.
+
+Limitations:
+- Simulator state is in memory. After a controller restart its tasks are missing, the attempt is fenced by its lease and, because a retry has no infrastructure, the task does not finish. Restart recovery of the AWS journal stays covered by the existing crash tests, not by this journey.
+- The driver does not stop tasks or request cleanup, and no cost evidence exists, so all holds remain.
+- The worker listener is offline-only, on an ephemeral loopback port. A production worker listener address, certificate and lifecycle driver are not designed here.
+- The journey runs in process; the packaged offline binary and the no-network container are RC-05 and PR 4.
+
+Evidence: `operations::tests::offline::offline_installed_journey_runs_the_plan_through_the_real_fargate_journal` (no admission without provider verification, none without AWS consent; then 3 launches, receipts, bindings, consumed possession proofs and worker credentials, 4 acceptances, and all holds retained) and `aws_fargate::offline::tests` (real-looking keys, unregistered or altered launches, other roles, other workloads and value-before-policy are refused).
+
+Mutation checks: each of these changes fails a test — letting the loop deliver worker events, ignoring account readiness, accepting any task role for a secret read, accepting any access key, and accepting any workload as simulated.
 
 ## PR 1 implementation
 
@@ -68,7 +112,7 @@ Evidence: `resilience::runtime::supervisor_drives_activated_plan_…` counts lau
 | Owner consent (both binaries) | `POST …/connections/provider/prepare` (`{change, confirm}`), the shared ceremony at `…/connections/provider` (`PanelActionKind::ProviderConnection`), `POST …/connections/provider/verify`. Production installs no registry on the server, so verification is unavailable there |
 | Composition | `ControllerService::prepare_offline`: loopback TLS without WebPKI trust (`ServerIdentity::offline`), offline planner, offline runtime over the offline-verifier registry; persistent-storage qualification not required |
 
-Evidence: `operations::tests::offline::offline_profile_admits_first_task_through_verified_provider_connection` runs the real `prepare_offline` composition over HTTPS:
+Evidence: `operations::tests::offline::offline_profile_admits_first_task_through_verified_provider_connection` (extended and renamed by PR 2b) ran the real `prepare_offline` composition over HTTPS:
 - login, binding, offline planner draft and exact-action activation;
 - **no admission** while the plan is active and a budget exists but no provider is verified;
 - host intake, Owner consent ceremony and offline verification;

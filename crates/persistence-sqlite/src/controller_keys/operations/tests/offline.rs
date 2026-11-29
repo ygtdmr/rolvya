@@ -1,7 +1,8 @@
-//! RC-04 PR 1: the real `ControllerService::prepare_offline` composition admits
-//! the first task through the production registry, ledger and admission after
-//! host credential intake, Owner consent and offline verification. Offline
-//! identities only; no network beyond the loopback listener.
+//! RC-04 PR 1 and 2b: the real `ControllerService::prepare_offline` composition
+//! admits the plan through the production registry, ledger and admission, then
+//! runs it through the real Fargate journal, protected bootstrap and worker HTTPS
+//! listener over the network-free AWS simulator. Offline identities only; no
+//! network beyond the two loopback listeners.
 use super::tls::Browser;
 use super::*;
 use crate::finance::{FinancialCommand, FinancialRequest, OwnerProof};
@@ -81,7 +82,7 @@ fn offline_marker_is_loopback_only() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn offline_profile_admits_first_task_through_verified_provider_connection() {
+async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journal() {
     let f = Fixture::new().await;
     f.initialize().await;
     let project = ProjectId::new(PROJECT).unwrap();
@@ -150,6 +151,11 @@ async fn offline_profile_admits_first_task_through_verified_provider_connection(
         )
         .await
         .unwrap();
+    let accounts = op
+        .offline_aws_intake(&project, &crate::RequestId::new("intake-aws").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(accounts.len(), 3);
     op.close().await;
     let store = HostOperator::open(config.clone())
         .await
@@ -248,19 +254,94 @@ async fn offline_profile_admits_first_task_through_verified_provider_connection(
         )
         .await;
     assert_eq!(status, 200, "{verified}");
-    // The RC-02 loop now admits the first task through production admission.
-    let mut admitted = 0;
-    for _ in 0..100 {
-        admitted = count("SELECT count(*) FROM task_attempts").await;
-        if admitted > 0 {
+    // Provider verified, but no AWS account consent: still nothing is admitted.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(count("SELECT count(*) FROM task_attempts").await, 0);
+    assert_eq!(
+        count("SELECT count(*) FROM aws_infrastructure_accounts").await,
+        0
+    );
+    for account in &accounts {
+        let (status, prepared) = owner
+            .json(
+                Method::POST,
+                &format!("{BASE}/connections/aws/account/prepare"),
+                Some(serde_json::json!({"enrollment":account,"confirm":true})),
+                Some(&csrf),
+            )
+            .await;
+        assert_eq!(status, 200, "{prepared}");
+        ceremony(
+            &mut owner,
+            &format!("{BASE}/connections/aws/account"),
+            serde_json::json!({"proposal":prepared["proposal"],"digest":prepared["digest"],"confirm":true}),
+            &csrf,
+        )
+        .await;
+    }
+    // The installed loop admits, launches through the real Fargate journal, and
+    // simulated tasks return results over the worker HTTPS listener.
+    let mut accepted = 0;
+    for _ in 0..600 {
+        accepted = count("SELECT count(*) FROM task_acceptances").await;
+        if accepted == 4 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(admitted > 0, "offline profile admitted no task");
-    // The real ledger holds the reservation; the provider registry reserved capacity.
-    assert!(count("SELECT count(*) FROM provider_capacity_reservations").await > 0);
-    assert!(count("SELECT count(*) FROM financial_events").await >= 2);
+    let events: Vec<(String, String)> = sqlx::query_as(
+        "SELECT attempt_id,kind FROM aws_execution_events ORDER BY attempt_id,revision",
+    )
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(accepted, 4, "three leaves and their group; {events:?}");
+    for (sql, expected) in [
+        ("SELECT count(*) FROM task_attempts", 3),
+        (
+            "SELECT count(*) FROM aws_launch_requests WHERE purpose='coding'",
+            3,
+        ),
+        (
+            "SELECT count(*) FROM aws_execution_events WHERE kind='receipt'",
+            3,
+        ),
+        ("SELECT count(*) FROM aws_execution_bindings", 3),
+        ("SELECT count(*) FROM aws_attempt_roles", 3),
+        (
+            "SELECT count(*) FROM aws_protected_challenges WHERE state='consumed'",
+            3,
+        ),
+        ("SELECT count(*) FROM worker_credentials", 3),
+        (
+            "SELECT count(*) FROM aws_lifecycle_credential_uses WHERE operation='launch_execution'",
+            3,
+        ),
+        (
+            "SELECT count(*) FROM aws_credential_uses WHERE operation='protected_delivery'",
+            3,
+        ),
+        // The loop never played the worker: no synthetic event was delivered by it.
+        (
+            "SELECT count(*) FROM synthetic_worker_events WHERE delivery<>'pending'",
+            0,
+        ),
+        // Nothing was settled or released: no external cost evidence exists.
+        ("SELECT count(*) FROM provider_capacity_reservations", 3),
+        (
+            "SELECT count(*) FROM provider_qualification_evidence WHERE json_extract(record,'$.origin')<>'simulation'",
+            0,
+        ),
+    ] {
+        assert_eq!(count(sql).await, expected, "{sql}");
+    }
+    let finance = store.financial_snapshot(&project).await.unwrap();
+    assert_eq!(finance.uncertain_liabilities, 0);
+    assert_eq!(
+        finance.held.total().unwrap().minor_units(),
+        21,
+        "three admission holds of 7"
+    );
     let _ = stop.send(());
     tokio::time::timeout(Duration::from_secs(20), task)
         .await
