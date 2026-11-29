@@ -22,7 +22,7 @@ use crate::{
         ARTIFACT_CRITERION, GROUP_CRITERION, INPUTS_CRITERION, OrchestrationError,
         SyntheticAssignment, SyntheticExecutionAuthority,
         planning::{PlanFuture, PlanningAuthority, PlanningMode, PlanningRequest},
-        runtime::{ProjectExecution, RuntimeAuthority, RuntimeMode},
+        runtime::{CodingExecution, ProjectExecution, RuntimeAuthority, RuntimeMode},
     },
     worker_simulation::{FakeBehavior, PeerEvidence, WorkerAuthority, WorkerOperation},
 };
@@ -89,11 +89,25 @@ fn evidence(s: String) -> Result<EvidenceRef, OrchestrationError> {
     EvidenceRef::new(s).map_err(|_| OrchestrationError::LimitExceeded)
 }
 
+mod git;
+pub use git::OfflineGit;
+use git::coding_leaf;
+pub(crate) use git::expected_value;
+
 /// Executable leaves of the offline plan; each needs one AWS account enrollment.
 pub const TASKS: [&str; 3] = ["task-a", "task-b", "task-c"];
 
-/// Deterministic offline main planner: `group-g{task-a,task-b} -> task-c`.
-pub struct OfflinePlanner;
+/// Deterministic offline main planner: `group-g{task-a,task-b} -> task-c`. With
+/// current Owner consent to the simulated repository, `task-a` and `task-b` are
+/// coding leaves over its pinned source; otherwise every leaf is read-only.
+pub struct OfflinePlanner {
+    git: Arc<OfflineGit>,
+}
+impl OfflinePlanner {
+    pub fn new(git: Arc<OfflineGit>) -> Self {
+        Self { git }
+    }
+}
 impl PlanningAuthority for OfflinePlanner {
     fn mode(&self) -> PlanningMode {
         PlanningMode::Synthetic
@@ -101,6 +115,7 @@ impl PlanningAuthority for OfflinePlanner {
     fn produce<'a>(&'a self, request: &'a PlanningRequest) -> PlanFuture<'a> {
         Box::pin(async move {
             let key = &request.key;
+            let contexts = self.git.planned(&key.project_id).await?;
             let reference = |id: &str| TaskRef {
                 plan: key.clone(),
                 task_id: TaskId::new(id).expect("static task id"),
@@ -133,6 +148,11 @@ impl PlanningAuthority for OfflinePlanner {
             a.parent = Some(reference("group-g"));
             let mut b = a.clone();
             b.id = TaskId::new("task-b").expect("static task id");
+            for t in [&mut a, &mut b] {
+                if let Some(context) = contexts.get(&t.id) {
+                    coding_leaf(t, context)?;
+                }
+            }
             let mut c = task(
                 "task-c",
                 TaskKind::ExecutableLeaf,
@@ -285,10 +305,19 @@ impl SyntheticExecutionAuthority for OfflineAuthority {
 pub struct OfflineRuntime {
     registry: Arc<ProviderRegistry>,
     fargate: Arc<OfflineFargate>,
+    coding: CodingExecution,
 }
 impl OfflineRuntime {
-    pub fn new(registry: Arc<ProviderRegistry>, fargate: Arc<OfflineFargate>) -> Self {
-        Self { registry, fargate }
+    pub fn new(
+        registry: Arc<ProviderRegistry>,
+        fargate: Arc<OfflineFargate>,
+        git: &OfflineGit,
+    ) -> Self {
+        Self {
+            registry,
+            fargate,
+            coding: CodingExecution::new(git.key.clone()),
+        }
     }
 }
 impl RuntimeAuthority for OfflineRuntime {
@@ -309,6 +338,7 @@ impl RuntimeAuthority for OfflineRuntime {
                 fargate: self.fargate.clone(),
             }),
             adapter: self.fargate.clone(),
+            coding: Some(self.coding.clone()),
         })
     }
 }

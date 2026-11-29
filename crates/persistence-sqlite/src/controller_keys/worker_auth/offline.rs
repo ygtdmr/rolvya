@@ -9,13 +9,14 @@
 use super::{
     PrepareBootstrap,
     aws_fargate::{
-        DeliveredPossession, FargateIdentity, ProtectedDelivery, TaskArn,
+        DeliveredPossession, ExpectedExecution, FargateIdentity, ProtectedDelivery, TaskArn,
         execution::FargateExecution,
         offline::{self as aws, OfflineAws},
     },
     https::{
         HttpsWorkerServer,
         client::{ClientError, ControllerEndpoint, WorkerHttpClient},
+        coding_worker::CodingWorker,
         tls::ServerIdentity,
     },
 };
@@ -24,17 +25,20 @@ use crate::{
     admission::{Clock, LeaseRef, SchedulerPolicy, SystemClock},
     controller_keys::ControllerBootstrap,
     finance::EvidenceRef,
+    offline::{OfflineGit, expected_value},
+    orchestration::coding::FileChange,
     worker_control::{
         LaunchAdapter, LaunchAuthorization, LaunchCommand, LaunchResult, ProviderObservation,
     },
     worker_simulation::{FakeBehavior, FakeWorker, SimulatedInput, WorkerError},
 };
 use rolvya_domain::{
-    ids::{AttemptId, PlanId, PlanVersion, ProjectId, TaskId},
+    ids::{AttemptId, CapabilityRef, PlanId, PlanVersion, ProjectId, TaskId},
     plan::{PlanKey, TaskRef},
-    worker::{ExecutionOutcome, WorkerBody, WorkerMessage},
+    worker::{DeclaredCapabilities, Digest, ExecutionOutcome, WorkerBody, WorkerMessage},
 };
 use rustls::pki_types::CertificateDer;
+use sha2::{Digest as _, Sha256};
 use sqlx::Row;
 use std::{
     collections::BTreeMap,
@@ -109,12 +113,14 @@ struct SimulatedTask {
     arn: TaskArn,
     attempt: String,
     material: DeliveredPossession,
+    coding: bool,
 }
 
 pub struct OfflineFleet {
     fargate: Arc<OfflineFargate>,
     server: Arc<HttpsWorkerServer>,
     store: PlanStore,
+    git: Arc<OfflineGit>,
     root: CertificateDer<'static>,
     host: String,
 }
@@ -124,6 +130,7 @@ impl OfflineFleet {
     pub(in crate::controller_keys) async fn open(
         bootstrap: &ControllerBootstrap,
         policy: Arc<dyn SchedulerPolicy>,
+        git: Arc<OfflineGit>,
         tls: ServerIdentity,
         root: CertificateDer<'static>,
         host: String,
@@ -140,6 +147,7 @@ impl OfflineFleet {
             policy,
             tls,
             aws::bootstrap(identity.clone(), world.clone()),
+            git.clone(),
         )
         .await
         .map_err(closed)?;
@@ -152,6 +160,7 @@ impl OfflineFleet {
             }),
             server,
             store: bootstrap.store.clone(),
+            git,
             root,
             host,
         })
@@ -181,12 +190,16 @@ impl OfflineFleet {
         let mut tasks = JoinSet::new();
         while !*stop.borrow() {
             self.fargate.refresh().await;
+            // Unpinned coding leaves are not admitted; retried every tick.
+            if !matches!(self.git.pin_pending().await, Ok(0)) {
+                eprintln!("offline coding source unavailable");
+            }
             let launched = self.launched().await.unwrap_or_else(|_| {
                 eprintln!("offline launched attempts unavailable");
                 Vec::new()
             });
-            for lease in launched {
-                match self.start(&lease).await {
+            for (lease, coding) in launched {
+                match self.start(&lease, coding).await {
                     Ok(task) => {
                         let (url, root, world) =
                             (url.clone(), self.root.clone(), self.fargate.world.clone());
@@ -214,15 +227,16 @@ impl OfflineFleet {
         let _ = close.send(());
         let _ = server.await;
     }
-    /// Active dispatched attempts with a job and no worker enrollment yet.
-    async fn launched(&self) -> Result<Vec<LeaseRef>, sqlx::Error> {
-        let rows = sqlx::query("SELECT a.project_id,a.plan_id,a.version,a.task_id,a.attempt_id,a.epoch FROM aws_launch_requests r JOIN task_attempts a USING(project_id,attempt_id) JOIN attempt_states s USING(project_id,attempt_id) JOIN dispatch_operations d USING(project_id,attempt_id) JOIN synthetic_jobs j USING(project_id,attempt_id) WHERE r.purpose='coding' AND s.state='admitted' AND d.state='active' AND NOT EXISTS(SELECT 1 FROM worker_enrollments e WHERE e.project_id=a.project_id AND e.attempt_id=a.attempt_id) ORDER BY a.project_id,a.attempt_id LIMIT 16")
+    /// Active dispatched attempts with work (a synthetic job or a pinned coding
+    /// source) and no worker enrollment yet. The flag marks coding work.
+    async fn launched(&self) -> Result<Vec<(LeaseRef, bool)>, sqlx::Error> {
+        let rows = sqlx::query("SELECT a.project_id,a.plan_id,a.version,a.task_id,a.attempt_id,a.epoch,s2.task_id IS NOT NULL AS coding FROM aws_launch_requests r JOIN task_attempts a USING(project_id,attempt_id) JOIN attempt_states s USING(project_id,attempt_id) JOIN dispatch_operations d USING(project_id,attempt_id) LEFT JOIN synthetic_jobs j ON j.project_id=a.project_id AND j.attempt_id=a.attempt_id LEFT JOIN coding_sources s2 ON s2.project_id=a.project_id AND s2.plan_id=a.plan_id AND s2.version=a.version AND s2.task_id=a.task_id WHERE (j.attempt_id IS NOT NULL OR s2.task_id IS NOT NULL) AND r.purpose='coding' AND s.state='admitted' AND d.state='active' AND NOT EXISTS(SELECT 1 FROM worker_enrollments e WHERE e.project_id=a.project_id AND e.attempt_id=a.attempt_id) ORDER BY a.project_id,a.attempt_id LIMIT 16")
             .fetch_all(&self.store.pool)
             .await?;
         Ok(rows
             .iter()
             .filter_map(|r| {
-                Some(LeaseRef {
+                let lease = LeaseRef {
                     task: TaskRef {
                         plan: PlanKey {
                             project_id: ProjectId::new(r.get::<String, _>(0)).ok()?,
@@ -233,13 +247,14 @@ impl OfflineFleet {
                     },
                     attempt_id: AttemptId::new(r.get::<String, _>(4)).ok()?,
                     epoch: r.get::<i64, _>(5) as u64,
-                })
+                };
+                Some((lease, r.get::<bool, _>(6)))
             })
             .collect())
     }
     /// Controller part: receipt binding and protected bootstrap, then what the
     /// container can read with its own role.
-    async fn start(&self, lease: &LeaseRef) -> Result<SimulatedTask, WorkerError> {
+    async fn start(&self, lease: &LeaseRef, coding: bool) -> Result<SimulatedTask, WorkerError> {
         let f = &self.fargate;
         let expected = f.execution.bind_receipt(lease).await.map_err(closed)?;
         let request = f.execution.offline_request(lease).await.map_err(closed)?;
@@ -284,6 +299,7 @@ impl OfflineFleet {
             arn: expected.task,
             attempt: lease.attempt_id.as_str().to_owned(),
             material,
+            coding,
         })
     }
 }
@@ -298,9 +314,13 @@ async fn run_task(
     let suffix: String = task.attempt.chars().rev().take(32).collect();
     let request =
         |kind: &str| RequestId::new(format!("{kind}-{suffix}")).map_err(|_| ClientError::Protocol);
+    let execution = task.material.challenge().execution.clone();
     task.material
         .authenticate(&mut client, request("offline-claim")?)
         .await?;
+    if task.coding {
+        return run_coding(client, &execution).await;
+    }
     let assignment = client.assignment(request("offline-assign")?).await?;
     let start = SystemClock.now().map_err(|_| ClientError::Protocol)?;
     let script = FakeWorker::new(assignment.binding, assignment.capabilities, assignment.seed)
@@ -321,5 +341,51 @@ async fn run_task(
         };
         client.message(message, artifact).await?;
     }
+    Ok(())
+}
+/// Simulated coding container: sealed work and pinned source over HTTPS, one
+/// deterministic edit, and an untrusted result. No model and no repository access.
+async fn run_coding(client: WorkerHttpClient, e: &ExpectedExecution) -> Result<(), ClientError> {
+    let now = || SystemClock.now().map_err(|_| ClientError::Protocol);
+    // Same request identity as `CodingWorker::begin`: an idempotent replay.
+    let work = client
+        .coding_work(
+            RequestId::new("coding-work-v1").map_err(|_| ClientError::Protocol)?,
+            now()?,
+        )
+        .await?;
+    let capabilities = DeclaredCapabilities {
+        models: vec![work.profile.model.clone()],
+        efforts: vec![work.profile.effort],
+        access_modes: vec![work.profile.access_mode],
+        cpu_millis: e.workload.cpu_units * 1000 / 1024,
+        memory_mib: e.workload.memory_mib,
+        evidence: Some(
+            CapabilityRef::new(format!("aws-approved-{}", &e.operation_token[..32]))
+                .map_err(|_| ClientError::Protocol)?,
+        ),
+    };
+    let mut worker = CodingWorker::begin(client, capabilities, now()?).await?;
+    let mut changes = Vec::new();
+    for path in &worker.work().context.paths {
+        let file = worker
+            .source()
+            .files
+            .iter()
+            .find(|f| f.path == *path)
+            .ok_or(ClientError::Protocol)?;
+        let name = path
+            .strip_prefix("src/")
+            .and_then(|n| n.strip_suffix(".txt"))
+            .ok_or(ClientError::Protocol)?;
+        changes.push(FileChange::Modify {
+            path: path.clone(),
+            original_sha256: Digest::new(super::hex(&Sha256::digest(&file.bytes)))
+                .map_err(|_| ClientError::Protocol)?,
+            content: format!("{name}={}\n", expected_value(name)),
+        });
+    }
+    let verification = format!("offline-verify-{}", e.binding.attempt_id.as_str());
+    worker.submit(changes, verification).await?;
     Ok(())
 }

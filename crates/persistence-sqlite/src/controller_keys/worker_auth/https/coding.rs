@@ -40,13 +40,29 @@ impl HttpsWorkerServer {
             .coding = Some(Arc::new(co));
         Ok(self)
     }
+    async fn coding_for(
+        &self,
+        project: &rolvya_domain::ids::ProjectId,
+    ) -> Result<Arc<SyntheticCoordinator>, wire::ErrorCode> {
+        if let Some(co) = &self.coding {
+            return Ok(co.clone());
+        }
+        #[cfg(feature = "offline-validation")]
+        if let Some(plans) = &self.plans {
+            return plans.open(project).await.map_err(error);
+        }
+        let _ = project;
+        Err(wire::ErrorCode::Unavailable)
+    }
     pub(super) async fn coding_fetch(
         &self,
         credential: &WorkerCredential,
         context: &WorkerRequestContext,
+        binding: &WorkerBinding,
         op: &wire::Operation,
     ) -> Result<wire::Response, wire::ErrorCode> {
-        let co = self.coding.as_ref().ok_or(wire::ErrorCode::Unavailable)?;
+        // Opened before the writer lock; every check below re-reads authority.
+        let co = self.coding_for(&binding.task.plan.project_id).await?;
         let mut tx = self
             .security
             .store

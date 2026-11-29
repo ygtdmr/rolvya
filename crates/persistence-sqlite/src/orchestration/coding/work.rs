@@ -186,22 +186,42 @@ impl SyntheticCoordinator {
         l: &LeaseRef,
         now: i64,
     ) -> Result<(CodingContext, PinnedSource, i64), OrchestrationError> {
+        self.coding_task_current_in(c, &l.task, now).await
+    }
+    /// Admission precondition: a pinned, sealed source under the current Owner
+    /// repository consent, with no restore or recovery hold.
+    pub(in crate::orchestration) async fn coding_admissible(
+        &self,
+        t: &TaskRef,
+        now: i64,
+    ) -> Result<(), OrchestrationError> {
+        let mut tx = self.store.pool.begin().await?;
+        self.coding_task_current_in(&mut tx, t, now).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn coding_task_current_in(
+        &self,
+        c: &mut SqliteConnection,
+        t: &TaskRef,
+        now: i64,
+    ) -> Result<(CodingContext, PinnedSource, i64), OrchestrationError> {
         if !crate::controller_keys::operations::external_authority_available(c).await? {
             return Err(OrchestrationError::RecoveryRequired);
         }
         let paused: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM coding_recovery_holds WHERE project_id=?)",
         )
-        .bind(l.task.plan.project_id.as_str())
+        .bind(t.plan.project_id.as_str())
         .fetch_one(&mut *c)
         .await?;
         if paused {
             return Err(OrchestrationError::RecoveryRequired);
         }
-        let (ctx, source, v) = self.coding_source(c, &l.task).await?;
+        let (ctx, source, v) = self.coding_source(c, t).await?;
         self.coding_authority()?
             .key
-            .coding_repository_current(c, &l.task.plan.project_id, v, &ctx, now)
+            .coding_repository_current(c, &t.plan.project_id, v, &ctx, now)
             .await?;
         Ok((ctx, source, v))
     }

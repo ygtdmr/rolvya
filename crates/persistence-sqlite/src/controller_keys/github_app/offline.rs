@@ -354,6 +354,36 @@ impl OfflineGitHub {
             .get(&format!("refs/heads/{BRANCH}"))?;
         GitSha::parse(sha.as_str()).ok()
     }
+    /// The simulated repository's source, as a planner would read it.
+    pub(crate) fn source(&self, p: &ProjectId) -> Option<(PinnedSource, String)> {
+        let (id, location) = repository(p).ok()?;
+        let commit = self.head(p)?;
+        let s = self.state();
+        let object = s
+            .repositories
+            .get(&location)?
+            .objects
+            .get(commit.as_str())?;
+        let tree = GitSha::parse(object.body["tree"]["sha"].as_str()?).ok()?;
+        let files = FILES
+            .iter()
+            .map(|(path, text)| SourceFile {
+                path: (*path).into(),
+                mode: "100644".into(),
+                sha: model::object("blob", text.as_bytes()),
+                bytes: text.as_bytes().to_vec(),
+            })
+            .collect();
+        Some((
+            PinnedSource {
+                repository: id,
+                commit,
+                tree,
+                files,
+            },
+            location,
+        ))
+    }
     /// App JWT: known App, valid signature and times. One App serves every
     /// simulated repository, so the signing key selects what it may see.
     fn app(s: &State, jwt: &str, now: i64) -> Result<Vec<String>, StatusCode> {

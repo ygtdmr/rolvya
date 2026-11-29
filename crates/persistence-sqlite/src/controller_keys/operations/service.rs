@@ -82,7 +82,7 @@ impl ControllerService {
     pub async fn prepare_offline(config: DeploymentConfig) -> Result<Self, OperationError> {
         use crate::controller_keys::provider_accounts::ProviderRegistry;
         use crate::controller_keys::worker_auth::offline::OfflineFleet;
-        use crate::offline::{OfflinePlanner, OfflineRuntime, OfflineWorkerPolicy};
+        use crate::offline::{OfflineGit, OfflinePlanner, OfflineRuntime, OfflineWorkerPolicy};
         if !config.is_offline_validation() {
             return Err(OperationError::InvalidConfiguration);
         }
@@ -111,9 +111,19 @@ impl ControllerService {
             .ok_or(OperationError::InvalidConfiguration)?;
         let root =
             rustls::pki_types::CertificateDer::from(files::private_file(root, 16384)?.to_vec());
+        let git = std::sync::Arc::new(
+            OfflineGit::open(
+                &operator.bootstrap,
+                registry.clone(),
+                operator.store.clone(),
+            )
+            .await
+            .map_err(|_| OperationError::RecoveryRequired)?,
+        );
         let fleet = OfflineFleet::open(
             &operator.bootstrap,
             std::sync::Arc::new(OfflineWorkerPolicy::new(registry.clone())),
+            git.clone(),
             offline_tls_identity(&operator.config)?,
             root,
             host,
@@ -122,7 +132,7 @@ impl ControllerService {
         .map_err(|_| OperationError::RecoveryRequired)?;
         let supervisor = RuntimeSupervisor::new(
             operator.store.clone(),
-            OfflineRuntime::new(registry.clone(), fleet.adapter()),
+            OfflineRuntime::new(registry.clone(), fleet.adapter(), &git),
             crate::admission::SystemClock,
             RuntimeConfig {
                 idle: Duration::from_secs(1),
@@ -141,7 +151,7 @@ impl ControllerService {
             identity,
             assets,
             Some(launcher(supervisor)),
-            Some(std::sync::Arc::new(OfflinePlanner)),
+            Some(std::sync::Arc::new(OfflinePlanner::new(git))),
         )
         .await?;
         HumanBrowserServer::install_provider_registry(&mut service.server, registry)

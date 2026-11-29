@@ -83,6 +83,8 @@ async fn secure_aws_process_fixture() {
     });
     let server = Arc::new(HttpsWorkerServer {
         coding: None,
+        #[cfg(feature = "offline-validation")]
+        plans: None,
         security,
         transport,
         identity: cert.server(),

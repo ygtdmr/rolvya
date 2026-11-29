@@ -457,6 +457,8 @@ impl<P: SyntheticExecutionAuthority + 'static> Fixture<P> {
         (
             Arc::new(HttpsWorkerServer {
                 coding: None,
+                #[cfg(feature = "offline-validation")]
+                plans: None,
                 secure_fargate: None,
                 provider_proxy: None,
                 security,
@@ -788,6 +790,8 @@ impl CodingNetwork {
         security.transport = transport.clone();
         let server = Arc::new(HttpsWorkerServer {
             coding: Some(Arc::new(co)),
+            #[cfg(feature = "offline-validation")]
+            plans: None,
             security,
             transport,
             identity: cert.server(),
