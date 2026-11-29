@@ -2,7 +2,11 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## RC-04 offline-validation refusal correction (2026-11-29; branch, not merged)
+## RC-04 launch adapter selection and AWS account consent — PR 2a (2026-11-29; branch, not merged)
+
+Branch `codex/rc-04-offline-fargate`, for [#48](https://github.com/ygtdmr/rolvya/issues/48). Owner-selected: the offline Fargate simulator will exercise the real Fargate code through narrow feature-only seams, split into 2a and 2b. 2a lets the control loop use a per-project `LaunchAdapter`, adds Owner consent REST for AWS account enrollment, and adds recorded-outcome reads for the AWS and provider ceremonies. No launch gate is opened and there is no migration. Local Docker gate: `ci.py rust` exit 0, 1,061 unique tests passed (1,062 executions; 1 new), excluding 1 nested subprocess run and the 26-test migration re-run. Not run locally: frontend, CodeQL, packaged release stages. Spend: zero. See [offline-validation profile](../development/offline-validation-profile.md).
+
+## RC-04 offline-validation refusal correction (2026-11-29; merged in PR #69 at `5f70120`)
 
 Branch `codex/rc-04-offline-refusal-fix` corrects #68. Its claim that `ControllerService::prepare` refuses an offline configuration was false: the test passed only because the fixture certificate is untrusted. `prepare` now refuses the marker, the tests require the exact error in both directions, and the release stage has a positive control. Unimplemented claims in the [offline-validation profile](../development/offline-validation-profile.md) are corrected. The packaged stages run only in CI. Local Docker gate: `ci.py rust` exit 0, 1,060 unique tests passed (1,061 executions; no tests added, assertions strengthened), excluding 1 nested subprocess run and the 26-test migration re-run.
 

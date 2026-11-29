@@ -20,6 +20,8 @@ pub(in crate::controller_keys::human_auth) enum PanelActionKind {
     PlanActivation,
     /// RC-04: Owner consent to an exact prepared provider connection change.
     ProviderConnection,
+    /// RC-04: Owner consent to an exact staged AWS account enrollment.
+    AwsInfrastructure,
 }
 impl PanelActionKind {
     pub(in crate::controller_keys::human_auth) fn admits(self, a: &OwnerAction) -> bool {
@@ -27,6 +29,7 @@ impl PanelActionKind {
             Self::Budget => matches!(a.payload, Payload::Budget { .. }),
             Self::PlanActivation => matches!(a.payload, Payload::PlanActivation { .. }),
             Self::ProviderConnection => matches!(a.payload, Payload::ProviderConnection { .. }),
+            Self::AwsInfrastructure => matches!(a.payload, Payload::AwsInfrastructure { .. }),
         }
     }
 }

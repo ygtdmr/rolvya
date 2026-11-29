@@ -11,6 +11,7 @@ mod assets;
 mod budget;
 mod context;
 mod events;
+mod infrastructure;
 mod plan;
 mod provider;
 mod routes;

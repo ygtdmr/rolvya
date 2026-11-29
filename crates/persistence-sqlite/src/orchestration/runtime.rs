@@ -33,9 +33,17 @@ impl RuntimeMode {
     }
 }
 
+/// One project's execution authority and the launch adapter it dispatches
+/// through. The adapter performs effects; it grants no authority.
+pub struct ProjectExecution<A, L> {
+    pub authority: Arc<A>,
+    pub adapter: Arc<L>,
+}
+
 /// Per-project execution authority source for the supervisor.
 pub trait RuntimeAuthority: Send + Sync + 'static {
     type Authority: SyntheticExecutionAuthority + 'static;
+    type Adapter: LaunchAdapter + 'static;
     fn mode(&self) -> RuntimeMode;
     /// `None` keeps the project closed for this tick. `scheduler` is the
     /// project's recorded scheduling principal (`projects.owner_actor`), read
@@ -45,7 +53,7 @@ pub trait RuntimeAuthority: Send + Sync + 'static {
         &self,
         project: &ProjectId,
         scheduler: &PrincipalId,
-    ) -> Option<Arc<Self::Authority>>;
+    ) -> Option<ProjectExecution<Self::Authority, Self::Adapter>>;
 }
 
 /// Uninhabited authority: proves at the type level that [`ClosedRuntime`] can
@@ -76,6 +84,18 @@ impl WorkerAuthority for NoAuthority {
         match *self {}
     }
 }
+impl LaunchAdapter for NoAuthority {
+    async fn inspect(&self, _: &LaunchCommand) -> Result<ProviderObservation, WorkerError> {
+        match *self {}
+    }
+    async fn launch(
+        &self,
+        _: &LaunchAuthorization,
+        _: &impl Clock,
+    ) -> Result<LaunchResult, WorkerError> {
+        match *self {}
+    }
+}
 impl SyntheticExecutionAuthority for NoAuthority {
     fn actor(&self) -> PrincipalId {
         match *self {}
@@ -97,10 +117,15 @@ impl SyntheticExecutionAuthority for NoAuthority {
 pub struct ClosedRuntime;
 impl RuntimeAuthority for ClosedRuntime {
     type Authority = NoAuthority;
+    type Adapter = NoAuthority;
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Closed
     }
-    fn for_project(&self, _: &ProjectId, _: &PrincipalId) -> Option<Arc<NoAuthority>> {
+    fn for_project(
+        &self,
+        _: &ProjectId,
+        _: &PrincipalId,
+    ) -> Option<ProjectExecution<NoAuthority, NoAuthority>> {
         None
     }
 }
@@ -358,17 +383,19 @@ async fn tick<R: RuntimeAuthority, C: RuntimeClock>(
     for (project, scheduler) in projects {
         let project = ProjectId::new(project).map_err(|_| StoreError::Integrity)?;
         let scheduler = PrincipalId::new(scheduler).map_err(|_| StoreError::Integrity)?;
-        let Some(authority) = runtime.for_project(&project, &scheduler) else {
+        let Some(execution) = runtime.for_project(&project, &scheduler) else {
             report.closed += 1;
             continue;
         };
         report.executed += 1;
         let pass = async {
-            let authority = authority.as_ref();
+            let authority = execution.authority.as_ref();
             let coordinator =
                 SyntheticCoordinator::open(store.clone(), &project, authority, Limits::default())
                     .await?;
-            coordinator.pass(authority, clock, config.pass).await
+            coordinator
+                .pass_with_adapter(authority, execution.adapter.as_ref(), clock, config.pass)
+                .await
         };
         match pass.await {
             Ok(pass) => {

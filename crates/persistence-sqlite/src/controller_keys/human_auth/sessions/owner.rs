@@ -135,6 +135,24 @@ impl OwnerAction {
             _ => None,
         }
     }
+    /// Exact staged AWS account proposal (RC-04 browser consent).
+    pub fn aws_infrastructure(proposal: &str, digest: &str) -> Result<Self, AuthError> {
+        let action = Self {
+            payload: Payload::AwsInfrastructure {
+                proposal: proposal.to_owned(),
+                digest: digest.to_owned(),
+            },
+        };
+        action.validate()?;
+        Ok(action)
+    }
+    /// The staged proposal id and digest of an AWS account action.
+    pub fn infrastructure_proposal(&self) -> Option<(&str, &str)> {
+        match &self.payload {
+            Payload::AwsInfrastructure { proposal, digest } => Some((proposal, digest)),
+            _ => None,
+        }
+    }
     /// Exact plan identity and canonical fingerprint the Owner reviewed.
     pub fn plan_activation(
         plan_id: &rolvya_domain::ids::PlanId,

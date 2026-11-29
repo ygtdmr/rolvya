@@ -12,12 +12,13 @@ use crate::controller_keys::{
 use crate::finance::{FinancialCommand, FinancialRequest, OwnerProof};
 use crate::orchestration::{
     planning::{PlanningAuthority, synthetic::SyntheticPlanner},
-    runtime::{RuntimeAuthority, RuntimeConfig, RuntimeMode, RuntimeSupervisor},
+    runtime::{ProjectExecution, RuntimeAuthority, RuntimeConfig, RuntimeMode, RuntimeSupervisor},
 };
 use crate::resilience::{
     common,
     synthetic::{Authority, Finance, e, money},
 };
+use crate::worker_control::SyntheticProvider;
 use reqwest::Method;
 use rolvya_domain::ids::ProjectId;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -29,14 +30,23 @@ const BASE: &str = "/api/control/v1/projects/project-p";
 struct Journey {
     project: ProjectId,
     authority: Arc<Authority>,
+    adapter: Arc<SyntheticProvider>,
 }
 impl RuntimeAuthority for Journey {
     type Authority = Authority;
+    type Adapter = SyntheticProvider;
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Synthetic
     }
-    fn for_project(&self, project: &ProjectId, _: &crate::PrincipalId) -> Option<Arc<Authority>> {
-        (*project == self.project).then(|| self.authority.clone())
+    fn for_project(
+        &self,
+        project: &ProjectId,
+        _: &crate::PrincipalId,
+    ) -> Option<ProjectExecution<Authority, SyntheticProvider>> {
+        (*project == self.project).then(|| ProjectExecution {
+            authority: self.authority.clone(),
+            adapter: self.adapter.clone(),
+        })
     }
 }
 
@@ -146,6 +156,7 @@ async fn installed_owner_login_bind_plan_review_activate_and_loop_handoff() {
         Journey {
             project: project.clone(),
             authority: Arc::new(Authority::default()),
+            adapter: Arc::new(SyntheticProvider::new(store.clone())),
         },
         crate::admission::SystemClock,
         RuntimeConfig {

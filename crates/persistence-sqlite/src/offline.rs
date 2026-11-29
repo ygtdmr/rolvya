@@ -10,7 +10,7 @@
 //! acceptance predicates). The production assignment and provider paths have no
 //! policy accepting them.
 use crate::{
-    PrincipalId,
+    PlanStore, PrincipalId,
     admission::*,
     controller_keys::provider_accounts::{
         ProviderRegistry,
@@ -21,8 +21,9 @@ use crate::{
         ARTIFACT_CRITERION, GROUP_CRITERION, INPUTS_CRITERION, OrchestrationError,
         SyntheticAssignment, SyntheticExecutionAuthority,
         planning::{PlanFuture, PlanningAuthority, PlanningMode, PlanningRequest},
-        runtime::{RuntimeAuthority, RuntimeMode},
+        runtime::{ProjectExecution, RuntimeAuthority, RuntimeMode},
     },
+    worker_control::SyntheticProvider,
     worker_simulation::{FakeBehavior, PeerEvidence, WorkerAuthority, WorkerOperation},
 };
 use rolvya_domain::{
@@ -244,21 +245,33 @@ impl SyntheticExecutionAuthority for OfflineAuthority {
 /// verified offline provider connection and the production gates.
 pub struct OfflineRuntime {
     registry: Arc<ProviderRegistry>,
+    adapter: Arc<SyntheticProvider>,
 }
 impl OfflineRuntime {
-    pub fn new(registry: Arc<ProviderRegistry>) -> Self {
-        Self { registry }
+    pub fn new(registry: Arc<ProviderRegistry>, store: PlanStore) -> Self {
+        Self {
+            registry,
+            adapter: Arc::new(SyntheticProvider::new(store)),
+        }
     }
 }
 impl RuntimeAuthority for OfflineRuntime {
     type Authority = OfflineAuthority;
+    type Adapter = SyntheticProvider;
     fn mode(&self) -> RuntimeMode {
         RuntimeMode::Synthetic
     }
-    fn for_project(&self, _: &ProjectId, scheduler: &PrincipalId) -> Option<Arc<OfflineAuthority>> {
-        Some(Arc::new(OfflineAuthority {
-            scheduler: scheduler.clone(),
-            registry: self.registry.clone(),
-        }))
+    fn for_project(
+        &self,
+        _: &ProjectId,
+        scheduler: &PrincipalId,
+    ) -> Option<ProjectExecution<OfflineAuthority, SyntheticProvider>> {
+        Some(ProjectExecution {
+            authority: Arc::new(OfflineAuthority {
+                scheduler: scheduler.clone(),
+                registry: self.registry.clone(),
+            }),
+            adapter: self.adapter.clone(),
+        })
     }
 }
