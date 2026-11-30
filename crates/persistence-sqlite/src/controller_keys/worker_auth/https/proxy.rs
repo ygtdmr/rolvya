@@ -1,5 +1,6 @@
 //! Attempt-scoped model protocol, never a general HTTP forwarding API.
 use super::{agent::StepReceipt, wire::ErrorCode};
+use crate::BeginImmediate as _;
 use rolvya_domain::worker::Digest;
 use serde::{Deserialize, Serialize};
 
@@ -465,7 +466,7 @@ impl super::server::HttpsWorkerServer {
             .security
             .store
             .pool
-            .begin_with("BEGIN IMMEDIATE")
+            .begin_immediate()
             .await
             .map_err(|_| ErrorCode::TransientStorage)?;
         let now = self.security.now().map_err(|_| ErrorCode::Unavailable)?;
@@ -535,7 +536,7 @@ impl super::server::HttpsWorkerServer {
             .security
             .store
             .pool
-            .begin_with("BEGIN IMMEDIATE")
+            .begin_immediate()
             .await
             .map_err(|_| ErrorCode::TransientStorage)?;
         let transport = service
@@ -611,7 +612,7 @@ impl super::server::HttpsWorkerServer {
             .security
             .store
             .pool
-            .begin_with("BEGIN IMMEDIATE")
+            .begin_immediate()
             .await
             .map_err(|_| ErrorCode::TransientStorage)?;
         permit.current_in(&mut tx, &self.security.key, true).await?;

@@ -1,6 +1,7 @@
 //! Existing S2-04 is the sole credential issuer. This module supplies scoped
 //! protected-delivery and possession evidence, never a public verifier override.
 use super::{super::*, protected, store::AdministrativeOperation, *};
+use crate::BeginImmediate as _;
 use crate::{
     admission::{LeaseRef, SchedulerPolicy},
     controller_keys::ControllerBootstrap,
@@ -108,12 +109,7 @@ pub(super) async fn broker_publish<D: RestrictedDistribution>(
 ) -> Result<(), AwsIdentityError> {
     gate.current(p, identity.now()?)?;
     let now = identity.now()?;
-    let mut tx = identity
-        .guard
-        .store
-        .pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await?;
+    let mut tx = identity.guard.store.pool.begin_immediate().await?;
     let request = RequestId::new(format!("secret-{}", material.challenge.id.as_str()))
         .map_err(|_| AwsIdentityError::Integrity)?;
     let scope = credential_use::VerifiedInfrastructureUse::authorize(
@@ -150,12 +146,7 @@ pub(super) async fn broker_publish_verifier<D: RestrictedDistribution>(
     + Send,
 ) -> Result<(), AwsIdentityError> {
     gate.current(p, identity.now()?)?;
-    let mut tx = identity
-        .guard
-        .store
-        .pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await?;
+    let mut tx = identity.guard.store.pool.begin_immediate().await?;
     let scope = credential_use::VerifiedInfrastructureUse::authorize(
         &mut tx,
         &identity.guard.key,
@@ -381,13 +372,7 @@ impl SecureFargateBootstrap {
         // Effective role exclusivity is checked before any secret can be generated.
         let verified = self.distribution.verify(p, now).await?;
         self.check_fact(p, &verified, now)?;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let end = self.now()?;
         if end < now || end >= p.expires_at {
             return Err(AwsIdentityError::ExpiredEvidence);
@@ -514,13 +499,7 @@ impl SecureFargateBootstrap {
         let now = self.now()?;
         let verification = self.distribution.verify(p, now).await?;
         self.check_fact(p, &verification, now)?;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let end = self.now()?;
         self.authority_in(&mut tx, p, request, end, CredentialScopeUse::Control)
             .await?;
@@ -755,7 +734,7 @@ impl SecureFargateBootstrap {
         context: &WorkerRequestContext,
     ) -> Result<PossessionChallenge, WorkerAuthError> {
         let now = self.now().map_err(denied)?;
-        let mut tx = security.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = security.store.pool.begin_immediate().await?;
         let current = security.current_credential(&mut tx, bearer, now).await?;
         let r = &current.enrollment;
         security.transport.verify(
@@ -1153,13 +1132,7 @@ impl SecureFargateBootstrap {
         self.check_fact(&p, &verified, self.now()?)?;
         // Persist each bounded attempt BEFORE the external effect. A post-effect
         // SQLite failure cannot erase this count or justify a fresh secret.
-        let mut intent = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut intent = self.identity.guard.store.pool.begin_immediate().await?;
         let before = self.now()?;
         let current = self.load_protected(&mut intent, id).await?;
         if current.revision != row.revision
@@ -1192,13 +1165,7 @@ impl SecureFargateBootstrap {
             secret: row.secret,
         };
         let outcome = self.distribution.publish(&p, &material).await;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let current = self.load_protected(&mut tx, id).await?;
         let end = self.now()?;
         if current.revision != reserved_revision

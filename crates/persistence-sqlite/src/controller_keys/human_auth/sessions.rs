@@ -1,5 +1,6 @@
 //! Revocable ordinary human sessions; never roles, Owner action or worker authority.
 use super::*;
+use crate::BeginImmediate as _;
 /// Integration probe only; never compiled into production authority APIs.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) struct SyntheticSessionProbe {
@@ -371,7 +372,7 @@ impl HumanAuth {
         op: Operation,
     ) -> Result<(Transaction<'a, Sqlite>, BrowserFacts, i64), AuthError> {
         self.browser(c, op, self.now()?)?;
-        let tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         let f = self.browser(c, op, now)?;
         Ok((tx, f, now))
@@ -426,7 +427,7 @@ impl HumanAuth {
     ) -> Result<(Transaction<'a, Sqlite>, SqliteRow, BrowserFacts, i64), AuthError> {
         let grant = t.delivery.as_ref().ok_or(AuthError::Denied)?;
         self.check_delivery(grant, c, self.now()?)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         let facts = self.check_delivery(grant, c, now)?;
         let row = self.token_row(&mut tx, &t.handle, now).await?;
@@ -536,7 +537,7 @@ impl HumanAuth {
     ) -> Result<(), AuthError> {
         let mut after = String::new();
         loop {
-            let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = self.store.pool.begin_immediate().await?;
             let users: Vec<String> = sqlx::query_scalar(
                 "SELECT user_id FROM human_users WHERE user_id>? ORDER BY user_id LIMIT 64",
             )

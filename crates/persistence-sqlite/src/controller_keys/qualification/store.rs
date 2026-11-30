@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
 use sqlx::{Row, SqliteConnection};
@@ -177,7 +178,7 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
             return Err(E::Scope);
         }
         let now = self.now()?;
-        let mut c = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut c = self.store.pool.begin_immediate().await?;
         self.current_installation(scope)?;
         self.insert(
             &mut c,
@@ -229,7 +230,7 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
             signature: Some(s.signature.clone()),
         };
         self.verify(&r, now)?;
-        let mut c = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut c = self.store.pool.begin_immediate().await?;
         self.current_installation(&s.statement.scope)?;
         if !super::super::operations::external_authority_available(&mut c).await? {
             return Err(E::Revoked);
@@ -436,7 +437,7 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
         request: &RequestId,
     ) -> Result<(), E> {
         let at = self.now()?;
-        let mut c = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut c = self.store.pool.begin_immediate().await?;
         let old=sqlx::query("SELECT request_id,recorded_at,record_mac FROM provider_qualification_revocations WHERE project_id=? AND evidence_request=?").bind(project.as_str()).bind(evidence.as_str()).fetch_optional(&mut *c).await?;
         if let Some(old) = old {
             let old_at: i64 = old.try_get("recorded_at")?;

@@ -1,5 +1,56 @@
 use super::*;
 
+/// Drops `future` after `polls` polls unless it finished earlier.
+async fn poll_then_drop<F: std::future::Future>(future: F, mut polls: usize) {
+    let mut future = Box::pin(future);
+    std::future::poll_fn(move |cx| {
+        if future.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(());
+        }
+        polls -= 1;
+        if polls == 0 {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_begin_immediate_releases_its_writer_at_every_suspension_point() {
+    for polls in 1..=6 {
+        for round in 0..10 {
+            let directory = tempfile::tempdir().unwrap();
+            let pool = SqlitePoolOptions::new()
+                .max_connections(4)
+                .min_connections(1)
+                .connect_with(
+                    SqliteConnectOptions::new()
+                        .filename(directory.path().join("begin.sqlite"))
+                        .create_if_missing(true)
+                        .journal_mode(SqliteJournalMode::Wal)
+                        .busy_timeout(Duration::from_secs(2))
+                        .disable_statement_logging(),
+                )
+                .await
+                .unwrap();
+            poll_then_drop(pool.begin_immediate(), polls).await;
+            // Every connection must be able to become the writer afterwards.
+            for _ in 0..4 {
+                let begun = pool.begin_immediate().await;
+                assert!(
+                    begun.is_ok(),
+                    "cancel after poll {polls}, round {round}: {:?}",
+                    begun.err()
+                );
+                begun.unwrap().rollback().await.unwrap();
+            }
+            pool.close().await;
+        }
+    }
+}
+
 #[tokio::test]
 async fn close_drains_connection_returned_after_the_initial_idle_scan() {
     use std::{

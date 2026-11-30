@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerRevocation {
     pub enrollment: WorkerEnrollmentId,
@@ -24,7 +25,7 @@ impl WorkerSecurity {
         if !(1..i64::MAX).contains(&r.expected_security_epoch) {
             return Err(WorkerAuthError::InvalidInput);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let t = self.now()?;
         let record = self.enrollment(&mut tx, &r.enrollment).await?;
         self.revocation.verify(r, &record, t)?;

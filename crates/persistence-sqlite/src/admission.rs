@@ -523,7 +523,7 @@ impl PlanStore {
             return Err(AdmissionError::NotEligible);
         }
         let body = payload("admit", r)?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         if !crate::controller_keys::operations::external_authority_available(&mut tx).await? {
             return Err(AdmissionError::RetryBlocked);
         }
@@ -774,7 +774,7 @@ impl PlanStore {
         read.commit().await?;
         let plan = self.load(&r.lease.task.plan, policy, limits).await?;
         let task = task_in(&plan, &r.lease.task, &admission.fingerprint)?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         let t = at(clock)?;
         let owner = owner(&mut tx, &r.lease.task.plan.project_id).await?;
         recheck(&mut tx, &plan, task).await?;
@@ -921,7 +921,7 @@ impl PlanStore {
             return Err(AdmissionError::InvalidInput);
         }
         let plan = self.load(&r.task.plan, policy, limits).await?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         let seq = self
             .accept_task_in(&mut tx, &plan, r, policy, clock)
             .await?;
@@ -1046,7 +1046,7 @@ impl PlanStore {
         policy: &P,
         clock: &impl Clock,
     ) -> Result<u64, AdmissionError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         let t = at(clock)?;
         let owner = owner(&mut tx, &r.lease.task.plan.project_id).await?;
         let (next, replay) = fence_in(&mut tx, r, policy, t).await?;
@@ -1070,7 +1070,7 @@ impl PlanStore {
         policy: &P,
         clock: &impl Clock,
     ) -> Result<i64, AdmissionError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         let t = at(clock)?;
         let p = &r.lease.task.plan.project_id;
         let owner = owner(&mut tx, p).await?;

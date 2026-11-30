@@ -20,6 +20,10 @@ Keep the database on a **remote controlled persistent volume** accessible to the
 
 For a SQLite connection pool, enforce busy handling and foreign keys on **every connection**. **WAL is already approved under ADR 0014**; treat the main database plus `-wal` and `-shm` state as an operational unit. Avoid copying a running database file with a naive filesystem copy; use SQLite's supported online-backup or snapshot mechanisms with verified consistency.
 
+## Writer transactions and cancelled requests
+
+Production code starts every writer transaction with `BeginImmediate::begin_immediate` (`crates/persistence-sqlite/src/begin.rs`). SQLx 0.8.6 `begin_with` is not cancellation-safe: it awaits once more after SQLite has started the custom `BEGIN` and before a `Transaction` exists. A caller dropped there (a disconnected client or a request timeout) leaves the writer lock held on a pooled connection, and nothing rolls it back. In the HTTPS probe, later reads then alternated between `503` and, after the five-second busy timeout, `429`. The helper runs the begin in its own task, so an abandoned transaction is dropped and rolled back. `clippy.toml` rejects direct `begin_with` calls outside tests. Plain `pool.begin()` has no such extra await and stays in use for reads.
+
 ## Candidate production settings (must be benchmarked)
 
 | Area | Candidate / invariant | Verification required |

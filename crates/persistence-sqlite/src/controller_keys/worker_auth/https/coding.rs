@@ -1,5 +1,6 @@
 //! Existing TLS/credential authority composed with the coding evidence store.
 use super::{super::*, context::*, server::*, tls::SecretBytes, wire};
+use crate::BeginImmediate as _;
 use crate::orchestration::coding::execution::*;
 use crate::orchestration::{OrchestrationError, SyntheticCoordinator};
 use axum::{
@@ -93,7 +94,7 @@ impl HttpsWorkerServer {
             .security
             .store
             .pool
-            .begin_with("BEGIN IMMEDIATE")
+            .begin_immediate()
             .await
             .map_err(|_| wire::ErrorCode::TransientStorage)?;
         let now = self.security.now().map_err(auth_error)?;
@@ -290,7 +291,7 @@ impl HttpsWorkerServer {
             .security
             .store
             .pool
-            .begin_with("BEGIN IMMEDIATE")
+            .begin_immediate()
             .await
             .map_err(|_| wire::ErrorCode::TransientStorage)?;
         let now = self.security.now().map_err(auth_error)?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use worker_control::CredentialScopeUse;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +77,7 @@ impl WorkerSecurity {
             return Err(WorkerAuthError::Denied);
         }
         let secret = bearer()?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         let original = self.current_credential(&mut tx, credential, now).await?;
         if now < t || original.metadata != old.metadata || original.epoch != old.epoch {
@@ -169,7 +170,7 @@ impl WorkerSecurity {
             return Err(WorkerAuthError::Denied);
         }
         let secret = bearer()?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         if now < t || self.pending_challenge(&mut tx, &claim, now).await? != record {
             return Err(WorkerAuthError::Denied);

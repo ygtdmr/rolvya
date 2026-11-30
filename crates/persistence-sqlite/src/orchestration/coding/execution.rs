@@ -495,7 +495,7 @@ impl SyntheticCoordinator {
         policy: &impl SchedulerPolicy,
         now: i64,
     ) -> Result<VerifierExecution, OrchestrationError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let w = self.coding_work_in(&mut tx, l, now).await?;
         let raw = self.coding_raw(&mut tx, l).await?;
         let (r, _, ctx) = self.structural(&mut tx, l, &raw).await?;

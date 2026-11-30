@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 impl FargateExecution {
     pub(super) async fn load_optional(
         &self,
@@ -283,13 +284,7 @@ impl FargateExecution {
         clock: &impl Clock,
     ) -> Result<LaunchResult, E> {
         let l = cmd.lease();
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let r = self.load(&mut tx, &l).await?;
         let old = self.latest(&mut tx, &r).await?;
         if old.kind != "prepared" {
@@ -332,13 +327,7 @@ impl FargateExecution {
         sdk.validate_workload(&r).await?;
         // The task-definition lookup and credential consumption occur outside the writer.
         // Recheck mutable authority again immediately before the mutating SDK call.
-        let mut check = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut check = self.identity.guard.store.pool.begin_immediate().await?;
         self.authority(
             &mut check,
             &r,
@@ -349,13 +338,7 @@ impl FargateExecution {
         check.commit().await?;
         let result = sdk.launch(&r).await;
         self.checkpoint(Checkpoint::AfterEffect)?;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let end = clock.now().map_err(|_| E::ExpiredEvidence)?;
         let current = self.latest(&mut tx, &r).await?;
         if current.kind != "submitting" {
@@ -442,13 +425,7 @@ impl ExecutionAdapter for FargateExecution {
                 return Err(E::UnknownExecution);
             }
         }
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let r = self.load(&mut tx, l).await?;
         let old = self.latest(&mut tx, &r).await?;
         if old.revision != expected_revision {
@@ -502,13 +479,7 @@ impl ExecutionAdapter for FargateExecution {
             .await?;
         let result = sdk.stop(&r, &task, reason).await;
         self.checkpoint(Checkpoint::AfterStopEffect)?;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let latest = self.latest(&mut tx, &r).await?;
         let s = self
             .event(
@@ -534,13 +505,7 @@ impl ExecutionAdapter for FargateExecution {
         Ok(s)
     }
     async fn request_cleanup(&self, l: &LeaseRef) -> Result<ExecutionStatus, E> {
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let r = self.load(&mut tx, l).await?;
         let old = self.latest(&mut tx, &r).await?;
         if old.cleanup_requested {

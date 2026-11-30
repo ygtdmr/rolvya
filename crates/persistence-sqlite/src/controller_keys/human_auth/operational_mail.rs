@@ -1,6 +1,7 @@
 //! Implicit-TLS SMTP protocol and separately authenticated delivery receipts.
 //! SMTP acceptance never establishes delivery. No production qualification is installed.
 use super::*;
+use crate::BeginImmediate as _;
 use crate::controller_keys::operations::{OperationError, canonical, files, hex};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -143,7 +144,7 @@ impl OperationalEmail {
         ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public[..])
             .verify(&message, &signature)
             .map_err(|_| OperationError::Unauthorized)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let op = sqlx::query("SELECT * FROM controller_mail_operations WHERE operation_id=?")
             .bind(&s.operation_id)
             .fetch_optional(&mut *tx)
@@ -244,7 +245,7 @@ impl OperationalEmail {
         let commitment = hex(&self
             .key
             .coding_record_seal(b"ops/mail-message", body.as_bytes()));
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let issued = crate::controller_keys::operations::now()?;
         if sqlx::query("INSERT INTO controller_mail_operations VALUES(?,?,?,?,?,?)")
             .bind(&m.challenge)

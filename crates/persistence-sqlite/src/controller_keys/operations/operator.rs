@@ -3,6 +3,7 @@ use super::super::human_auth::{
 };
 use super::super::{InitializationRequest, LocalSetupAuthorization, ServiceIdentity, SetupState};
 use super::*;
+use crate::BeginImmediate as _;
 use crate::{ProjectId, RequestId};
 use base64::Engine;
 
@@ -323,7 +324,7 @@ impl HostOperator {
         digest.update(&*public);
         digest.update(&proof_bytes);
         let evidence_sha256 = hex(&digest.finalize());
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if let Some(previous)=sqlx::query("SELECT proof,verifier,evidence_sha256 FROM controller_operator_evidence WHERE request_id=?").bind(&r.id).fetch_optional(&mut *tx).await? {
             if previous.try_get::<String,_>("proof")?!=proof_text || previous.try_get::<Vec<u8>,_>("verifier")?!=*public || previous.try_get::<String,_>("evidence_sha256")?!=evidence_sha256 {return Err(OperationError::Conflict)}
         } else {
@@ -423,7 +424,7 @@ impl HostOperator {
             .map(|k| k.coding_record_seal(b"ops/operator-request", &body))
             .unwrap_or_else(|| Sha256::digest(&body).into());
         r.sha256 = hex(&tag);
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         one(
             sqlx::query("INSERT INTO controller_operator_requests VALUES(?,?,?,?,?,?,?)")
                 .bind(&r.id)
@@ -461,7 +462,7 @@ impl HostOperator {
         if let Some(c) = transaction {
             return event(c, id, kind, commitment).await;
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         event(&mut tx, id, kind, commitment).await?;
         tx.commit().await?;
         Ok(())

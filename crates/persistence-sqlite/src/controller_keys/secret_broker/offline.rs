@@ -9,6 +9,7 @@
 //! replacement, revocation, recovery export) stays unavailable. The secret value
 //! is still encrypted and audited by the production Broker code.
 use super::*;
+use crate::BeginImmediate as _;
 use crate::controller_keys::{
     github_app::offline as github, worker_auth::aws_fargate::offline as aws,
 };
@@ -80,7 +81,7 @@ impl SecretBroker {
         registry: &crate::controller_keys::provider_accounts::ProviderRegistry,
         project: &ProjectId,
     ) -> Result<crate::offline::ModelTransport, BrokerError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let (scope, version) = self.planner_reference(registry, &mut tx, project).await?;
         let envelope = store::load(&mut tx, &scope, version).await?;
         let value = crypto::open(&self.key, &envelope)?;

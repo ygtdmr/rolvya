@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // Fixtures hold writers deliberately.
 mod common;
 use common::*;
 use rolvya_persistence_sqlite::{StoreError, finance::*};

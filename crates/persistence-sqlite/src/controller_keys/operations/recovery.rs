@@ -2,6 +2,7 @@ use super::super::human_auth::HumanAuth;
 use super::backup::{BackupKey, inventory};
 use super::files::PrivateDirectory;
 use super::*;
+use crate::BeginImmediate as _;
 
 const KIT_DOMAIN: &[u8] = b"rolvya/emergency-kek-recovery/xchacha20poly1305/v1\0";
 #[derive(Serialize, Deserialize)]
@@ -164,7 +165,7 @@ impl HostOperator {
             return Err(OperationError::Integrity);
         }
         let store = PlanStore::open_existing(&staged).await?;
-        let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = store.pool.begin_immediate().await?;
         let identity: Vec<u8> = sqlx::query_scalar(
             "SELECT installation_id FROM controller_installation WHERE state='ready'",
         )
@@ -230,7 +231,7 @@ impl HostOperator {
         self.separate_kit_path(kit)?;
         let recovery = BackupKey::from_bytes(recovery_secret)?;
         let recovered = decode_kit(&recovery, &files::private_file(kit, 4096)?)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let row = sqlx::query("SELECT * FROM controller_restore_holds ORDER BY rowid DESC LIMIT 1")
             .fetch_optional(&mut *tx)
             .await?
@@ -285,7 +286,7 @@ impl HostOperator {
         auth.restrict_sessions_after_restore(&id)
             .await
             .map_err(|_| OperationError::RecoveryRequired)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         operator::event(
             &mut tx,
             &id,

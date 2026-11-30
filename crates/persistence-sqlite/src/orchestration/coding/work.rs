@@ -379,7 +379,7 @@ impl SyntheticCoordinator {
         &self,
         clock: &impl Clock,
     ) -> Result<(), OrchestrationError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let p = &self.plan_key().project_id;
         let now = admission::at(clock)?;
         let exists: bool = sqlx::query_scalar(

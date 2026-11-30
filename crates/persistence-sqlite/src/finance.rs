@@ -401,7 +401,7 @@ impl PlanStore {
         request: &FinancialRequest,
         authorization: &dyn FinancialAuthorization,
     ) -> Result<FinancialReceipt, FinanceError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         let receipt = apply_in(&mut tx, request, authorization).await?;
         tx.commit().await?;
         Ok(receipt)

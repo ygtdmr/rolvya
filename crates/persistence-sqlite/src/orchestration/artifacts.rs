@@ -461,7 +461,7 @@ impl SyntheticResultValidator<'_> {
             evidence: EvidenceRef::new(identity.as_str())?,
             manifest_sha256: sha.clone(),
         };
-        let mut tx = co.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = co.store.pool.begin_immediate().await?;
         let now = admission::at(clock)?;
         let old: Option<Vec<u8>> = sqlx::query_scalar(
             "SELECT manifest FROM synthetic_validations WHERE project_id=? AND validation_id=?",

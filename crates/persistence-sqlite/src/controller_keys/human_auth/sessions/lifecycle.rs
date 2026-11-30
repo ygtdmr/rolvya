@@ -603,7 +603,7 @@ impl HumanAuth {
         e: &IncidentEvidence,
     ) -> Result<(), AuthError> {
         let now = self.now()?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let r=sqlx::query("SELECT s.*,t.generation AS presented_generation FROM human_sessions s JOIN human_session_tokens t USING(session_id) WHERE t.lookup=?").bind(self.handle_lookup(h).as_slice()).fetch_optional(&mut *tx).await?.ok_or(AuthError::Denied)?;
         if !constant_eq(
             &self.family_binding(&r)?,

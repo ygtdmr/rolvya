@@ -2,7 +2,15 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## RC-04 simulated financial reconciliation — PR 5 (2026-11-29; branch, not merged)
+## Cancelled requests no longer leave the SQLite writer locked (2026-11-30; branch, not merged)
+
+Branch `codex/cancel-safe-begin`. Found while investigating three red browser runs. SQLx 0.8.6 `begin_with` can leave `BEGIN IMMEDIATE` open on a pooled connection when its caller is dropped, so one client disconnecting at the wrong moment could make later requests fail. In a probe (an authenticated Rust HTTPS client against the real server, one unfixed run), aborted event-stream requests made a later snapshot read fail with `429`, and all six follow-up reads failed (`503`/`429`). Recovery by restart, unauthenticated routes and worker HTTPS were not probed.
+
+All 119 `BEGIN IMMEDIATE` starts in non-test source files now use one cancellation-safe helper, and Clippy rejects a direct `begin_with` outside tests. Both new regression tests were red before the fix and passed 5 of 5 after it. No migration, dependency, API or authority change. Local Docker gate: `ci.py rust` exit 0, 1,083 unique tests passed (1,084 executions; 2 new), 1 ignored, excluding 1 nested subprocess run and the 26-test migration re-run. Not run locally: frontend and browser tests, CodeQL, packaged release stages, the container run without network. Spend: zero. See [SQLite operations](../operations/sqlite-operations.md#writer-transactions-and-cancelled-requests).
+
+Red browser runs: `46258750051` (WebKit `controller.spec.ts:250`), `46268956415` attempt 1 (WebKit `:511`) and the `607fe5f` push run `46300155485` (Chromium `:481`, Release candidate assessment skipped). All three ended on "Plan review unavailable" in flows that change the panel's project scope, which by source aborts its open requests. That this defect caused them is a strong inference, not proof: CI kept no HTTP statuses. Browser tests and their timeouts are unchanged.
+
+## RC-04 simulated financial reconciliation — PR 5 (2026-11-29; merged in PR #77 at `607fe5f`)
 
 Branch `codex/rc-04-offline-reconciliation`, for [#48](https://github.com/ygtdmr/rolvya/issues/48), Owner-approved. In the offline build only, an ended attempt whose simulated tasks are journaled as stopped is settled by a simulated invoice through the production ledger, and its provider capacity is released by the production kernel. Every missing, running, unknown or uncertain state keeps the hold. Production reconciliation stays unavailable, no real money exists, and there is no migration. Local Docker gate on the final Rust tree: `ci.py rust` exit 0, 1,081 unique tests passed (1,082 executions; 2 new), 1 ignored, excluding 1 nested subprocess run and the 26-test migration re-run. The container run without network passed 3 of 3. Not run locally: frontend, CodeQL, packaged release stages. Spend: zero. See [offline-validation profile](../development/offline-validation-profile.md).
 

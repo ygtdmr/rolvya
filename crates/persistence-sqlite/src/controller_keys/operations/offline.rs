@@ -3,6 +3,7 @@
 //! on the controller host (stdin); it never transits a browser. The Owner then
 //! consents to the exact connection through the panel exact-action ceremony.
 use super::*;
+use crate::BeginImmediate as _;
 use crate::controller_keys::github_app::{RepositoryBinding, offline as github};
 use crate::controller_keys::provider_accounts::{
     ConnectionDraft, ConnectionId, CredentialReference,
@@ -83,7 +84,7 @@ impl HostOperator {
         };
         // Both or neither. The ledger refuses a legacy ceiling once a human is
         // enrolled, so this runs only before the first enrollment.
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         sqlx::query("INSERT INTO projects(project_id,owner_actor) VALUES(?,?)")
             .bind(project.as_str())
             .bind(owner.as_str())

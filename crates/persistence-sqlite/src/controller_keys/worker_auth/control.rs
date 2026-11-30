@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use crate::worker_simulation::{decode_worker_message, encode_worker_message};
 use worker_control::CredentialScopeUse;
 struct Permit<'a> {
@@ -135,7 +136,7 @@ impl WorkerSecurity {
                 CredentialScopeUse::Control
             }
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         let current = self.current_credential(&mut tx, credential, now).await?;
         let record = &current.enrollment;
@@ -255,7 +256,7 @@ impl WorkerSecurity {
         context: &WorkerRequestContext,
         op: WorkerOperation,
     ) -> Result<(), WorkerAuthError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         let current = match self.current_credential(&mut tx, credential, now).await {
             Ok(c) => c,

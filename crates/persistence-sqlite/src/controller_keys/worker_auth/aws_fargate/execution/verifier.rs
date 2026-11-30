@@ -1,6 +1,7 @@
 //! Independent Fargate verification composes the existing AWS journal and R09
 //! authority. No public activation or caller-installed identity verifier exists.
 use super::*;
+use crate::BeginImmediate as _;
 use crate::orchestration::{
     SyntheticCoordinator,
     coding::{
@@ -313,13 +314,7 @@ impl FargateExecution {
         self.activation(&request, clock.now().map_err(|_| E::ExpiredEvidence)?)?;
         read.commit().await?;
         let submitted = self.submit(&cmd, clock).await;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let request = self.load(&mut tx, l).await?;
         let current = self.latest(&mut tx, &request).await?;
         if current.unknown_exposure {
@@ -563,13 +558,7 @@ impl FargateExecution {
             )
             .await?;
         let assessment = sdk.inspect_verifier(&r, &p.execution.task, started).await?;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let now = self.identity.now()?;
         fact.check(&p, now)?;
         self.distribution.current(&p, now)?;
@@ -674,13 +663,7 @@ impl FargateExecution {
         let payload = VerifierCredential::payload(&g, &r.digest()?, &pkcs)?;
         tx.commit().await?;
         self.distribution.publish_verifier(&p, payload).await?;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let end = self.identity.now()?;
         fact.check(&p, end)?;
         self.distribution.current(&p, end)?;

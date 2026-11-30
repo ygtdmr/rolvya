@@ -1,5 +1,7 @@
 //! SQLx/SQLite plan, budget, admission and durable synthetic worker authority.
 #![forbid(unsafe_code)]
+// Fixtures hold writers deliberately; production code must use `BeginImmediate`.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 use rolvya_domain::{
     ids::ProjectId,
     plan::{PlanContent, PlanKey, TaskKind},
@@ -13,6 +15,8 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
 };
 use std::{collections::BTreeSet, fmt, fs::OpenOptions, path::Path, time::Duration};
+
+pub(crate) use begin::BeginImmediate;
 
 const MAX_CANONICAL_BYTES: usize = 64 * 1024 * 1024;
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -115,6 +119,7 @@ identity!(PrincipalId);
 identity!(RequestId);
 
 pub mod admission;
+mod begin;
 pub mod controller_keys;
 pub use controller_keys::{human_auth, secret_broker};
 pub mod finance;
@@ -393,7 +398,7 @@ impl PlanStore {
         authorization: &impl PlanAuthorization,
     ) -> Result<Revision, StoreError> {
         let revision = Revision::from_validated(plan);
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         authorize(
             &mut tx,
             actor,
@@ -454,7 +459,7 @@ impl PlanStore {
         policy: &impl AssignmentPolicy,
         limits: Limits,
     ) -> Result<ActivationReceipt, StoreError> {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.pool.begin_immediate().await?;
         authorize(
             &mut tx,
             actor,

@@ -562,6 +562,42 @@ async fn stream_capacity_covers_disconnected_producer_during_real_sqlite_content
         "disconnected SQL work escaped its stream capacity"
     );
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disconnected_requests_never_leave_a_transaction_that_blocks_later_reads() {
+    let r = Running::new(false).await;
+    let mut b = Browser::new(&r);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    let path = "/api/control/v1/projects/project-a/snapshot";
+    let (status, snapshot) = b.call(reqwest::Method::GET, path, None, None).await;
+    assert_eq!(status, 200);
+    let cookies = b
+        .cookies
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    // The panel aborts its event stream whenever its project scope changes. Sweep
+    // the disconnect across the whole request, including the open of its transaction.
+    for round in 0..120u64 {
+        let request = r
+            .http
+            .get(format!(
+                "{}/api/control/v1/projects/project-a/events",
+                r.base
+            ))
+            .header("sec-fetch-site", "same-origin")
+            .header("cookie", &cookies)
+            .header("last-event-id", snapshot["eventCursor"].as_str().unwrap())
+            .send();
+        let _ = tokio::time::timeout(Duration::from_micros(200 + round * 137), request).await;
+        assert_eq!(
+            b.call(reqwest::Method::GET, path, None, None).await.0,
+            200,
+            "a disconnected request blocked the next read in round {round}"
+        );
+    }
+    r.close().await;
+}
 #[tokio::test]
 async fn foreground_interaction_intents_are_single_use_and_background_reads_never_extend_idle() {
     let r = Running::new(false).await;
