@@ -1055,6 +1055,57 @@ async fn concurrent_recovery_consumption_has_one_effect() {
     );
 }
 #[tokio::test]
+async fn key_rotation_keeps_factors_usable_and_denies_the_older_key() {
+    let f = Fixture::new().await;
+    let (e, _) = f.factor().await;
+    f.a.advance(30);
+    let p = f.pending(3).await;
+    let before: (i64, Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT key_version,wrapped_dek,ciphertext FROM human_factors")
+            .fetch_one(&f.a.store.pool)
+            .await
+            .unwrap();
+    let bootstrap = f.a.bootstrap().await;
+    assert_eq!(
+        crate::controller_keys::operations::tests::rotate_fixture(&bootstrap).await,
+        1
+    );
+    let after: (i64, Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT key_version,wrapped_dek,ciphertext FROM human_factors")
+            .fetch_one(&f.a.store.pool)
+            .await
+            .unwrap();
+    assert_eq!((before.0, after.0), (1, 2));
+    assert_ne!(before.1, after.1);
+    assert_eq!(before.2, after.2);
+    let c = f.context(Operation::CompleteFactor, 3, None, true);
+    let code = code(&e.seed, f.a.now());
+    // The running process still holds version 1 and fails closed.
+    assert!(
+        f.a.auth
+            .complete_totp_login(&p, &code, &c, &device())
+            .await
+            .is_err()
+    );
+    f.reopened()
+        .await
+        .complete_totp_login(
+            &p,
+            &code,
+            &f.context(Operation::CompleteFactor, 3, None, true),
+            &device(),
+        )
+        .await
+        .unwrap();
+    for sql in [
+        "UPDATE human_factors SET wrapped_dek=randomblob(48),wrap_nonce=randomblob(24)",
+        "UPDATE human_factors SET key_version=1",
+        "UPDATE human_factors SET ciphertext=randomblob(48)",
+    ] {
+        assert!(sqlx::query(sql).execute(&f.a.store.pool).await.is_err());
+    }
+}
+#[tokio::test]
 async fn factor_seed_tampering_and_metadata_scope_substitution_fail_authentication() {
     for column in [
         "ciphertext",

@@ -650,9 +650,9 @@ impl SecureFargateBootstrap {
                 .identity
                 .guard
                 .mac(b"aws-protected-challenge", &[text.as_bytes()]),
-        ) || row.try_get::<&[u8], _>("key_id")? != self.identity.guard.key.metadata.key.0
+        ) || row.try_get::<&[u8], _>("key_id")? != self.identity.guard.key.wrapping().key.0
             || row.try_get::<i64, _>("key_version")?
-                != self.identity.guard.key.metadata.key_version as i64
+                != self.identity.guard.key.wrapping().key_version as i64
         {
             return Err(AwsIdentityError::Integrity);
         }
@@ -846,7 +846,7 @@ impl SecureFargateBootstrap {
             .mac(b"aws-protected-challenge", &[text.as_bytes()]);
         let b = &challenge.execution.binding;
         if sqlx::query("INSERT INTO aws_protected_challenges(challenge_id,project_id,attempt_id,enrollment_id,operation,previous_credential,generation,request_id,secret_version,record,record_mac,key_id,key_version,data_nonce,wrap_nonce,wrapped_dek,ciphertext,created_at,expires_at,state,revision,consumed_credential) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',1,NULL)")
-            .bind(challenge.id.as_str()).bind(b.task.plan.project_id.as_str()).bind(b.attempt_id.as_str()).bind(record.id.as_str()).bind(if challenge.operation==PossessionOperation::Bootstrap{"bootstrap"}else{"renew"}).bind(challenge.credential.as_ref().map(|v|v.as_str())).bind(challenge.generation).bind(request.as_str()).bind(&challenge.secret_version).bind(text).bind(tag.as_slice()).bind(self.identity.guard.key.metadata.key.0.as_slice()).bind(self.identity.guard.key.metadata.key_version as i64).bind(envelope.dn.as_slice()).bind(envelope.wn.as_slice()).bind(envelope.wrapped).bind(envelope.ciphertext).bind(challenge.issued_at).bind(challenge.expires_at).execute(&mut *c).await?.rows_affected()!=1{return Err(AwsIdentityError::Storage);}
+            .bind(challenge.id.as_str()).bind(b.task.plan.project_id.as_str()).bind(b.attempt_id.as_str()).bind(record.id.as_str()).bind(if challenge.operation==PossessionOperation::Bootstrap{"bootstrap"}else{"renew"}).bind(challenge.credential.as_ref().map(|v|v.as_str())).bind(challenge.generation).bind(request.as_str()).bind(&challenge.secret_version).bind(text).bind(tag.as_slice()).bind(self.identity.guard.key.wrapping().key.0.as_slice()).bind(self.identity.guard.key.wrapping().key_version as i64).bind(envelope.dn.as_slice()).bind(envelope.wn.as_slice()).bind(envelope.wrapped).bind(envelope.ciphertext).bind(challenge.issued_at).bind(challenge.expires_at).execute(&mut *c).await?.rows_affected()!=1{return Err(AwsIdentityError::Storage);}
         self.audit(c, &challenge.id, request, "prepared", challenge.issued_at)
             .await
     }

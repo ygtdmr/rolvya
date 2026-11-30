@@ -284,13 +284,14 @@ impl FargateExecution {
             pkcs.ok_or(E::KeyUnavailable)?,
         )?;
         one(
-            sqlx::query("INSERT INTO aws_verifier_bootstrap VALUES(?,?,'verifier',?,?,?,?)")
+            sqlx::query("INSERT INTO aws_verifier_bootstrap VALUES(?,?,'verifier',?,?,?,?,?)")
                 .bind(r.binding.task.plan.project_id.as_str())
                 .bind(r.binding.attempt_id.as_str())
                 .bind(sealed.dn.as_slice())
                 .bind(sealed.wn.as_slice())
                 .bind(sealed.wrapped)
                 .bind(sealed.ciphertext)
+                .bind(self.identity.guard.key.wrapping().key_version as i64)
                 .execute(c)
                 .await?
                 .rows_affected(),
@@ -608,8 +609,8 @@ impl FargateExecution {
                 .await?
                 .rows_affected(),
         )?;
-        let secret=sqlx::query("SELECT data_nonce,wrap_nonce,wrapped,ciphertext FROM aws_verifier_bootstrap WHERE project_id=? AND attempt_id=?")
-            .bind(l.task.plan.project_id.as_str()).bind(l.attempt_id.as_str()).fetch_one(&mut *tx).await?;
+        let secret=sqlx::query("SELECT data_nonce,wrap_nonce,wrapped,ciphertext FROM aws_verifier_bootstrap WHERE project_id=? AND attempt_id=? AND wrap_key_version=?")
+            .bind(l.task.plan.project_id.as_str()).bind(l.attempt_id.as_str()).bind(self.identity.guard.key.wrapping().key_version as i64).fetch_one(&mut *tx).await?;
         let envelope = super::super::protected::Envelope {
             dn: secret
                 .try_get::<Vec<u8>, _>(0)?

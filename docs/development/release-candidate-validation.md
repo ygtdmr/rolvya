@@ -1,5 +1,5 @@
 ---
-status: Implemented build tooling and installed offline journey; offline qualification remains blocked by RC-07 to RC-09
+status: Implemented build tooling and installed offline journey; offline qualification remains blocked by RC-07 and RC-09
 ---
 
 # Release candidate validation
@@ -26,7 +26,7 @@ cargo build --release --locked -p rolvya-release --features journey --target-dir
 /absolute/acceptance-target/release/rolvya-release installed-journey "$PWD" /absolute/new/candidate EXPECTED_MANIFEST_SHA256
 ```
 
-`require-offline` always fails: the mandatory scope of RC-07, RC-08 and RC-09 is incomplete. The prefix fixture requires a dedicated non-root build-host identity and genuinely protected filesystem metadata. It never accepts a test success flag or changes host ownership guards.
+`require-offline` always fails: the mandatory scope of RC-07 and RC-09 is incomplete. The prefix fixture requires a dedicated non-root build-host identity and genuinely protected filesystem metadata. It never accepts a test success flag or changes host ownership guards.
 
 `SOURCE.json` records source/lock/toolchain/target/build inputs. `MANIFEST.json` commits every payload file, size and mode. `MANIFEST.sha256` is detached integrity metadata and is explicitly outside the manifest's payload to avoid circular hashing. Obtain the expected manifest digest through a trusted channel; hashes alone do not authenticate a publisher or protect a fully compromised build host. The archive is deterministic USTAR/gzip with commit time, sorted names, fixed ownership and verified payload bytes. Verification never extracts untrusted archive paths.
 
@@ -70,11 +70,11 @@ The release job runs after existing repository, secret, Rust and frontend gates,
 | Restore/reconciliation | Actual encrypted prefix restore retains a permanent hold; external state is never assumed rolled back. |
 | Email delivery | Synthetic signed delivery fixtures are not genuine operational delivery or an identity issuer. |
 | TLS/PKI | Production server requires public PKI and qualified persistent storage. Private CA constructors remain test-only; overlay/tmpfs is not certified controller storage. |
-| Off-host recovery | Local fixture destinations do not prove independent off-host custody or retained-key rotation. |
+| Off-host recovery | Local fixture destinations do not prove independent off-host custody. |
 | Dependency advisories | Dependabot #1 (`aws-smithy-json`) is patched; `rsa` is a lock-only reviewed exception; bundled SQLite RUSTSEC-2026-0459 is a Proposed exception pending Owner security review and an upstream SQLx release. CI does not yet run `cargo audit`. See [dependency advisories](dependency-advisories.md). |
 | CI/CodeQL | Only exact-head completed analyses count; skipped/missing jobs do not pass. |
 | Artifact reproducibility | Independent clean-target rebuild and complete byte comparison are required, not two cache hits. |
 | Browser/accessibility | Four-file CSP/PWA/browser gates remain; final icons, physical devices and manual screen-reader certification are outstanding. |
-| Production operations | The project activity archive with signed checkpoints exists over local storage only (RC-06); storage migration and retained-version KEK rotation are missing implementation; routine protected smoke requires Owner re-verification. |
+| Production operations | The project activity archive with signed checkpoints exists over local storage only (RC-06), and the KEK rotates with retained versions (RC-08); storage migration is missing implementation; routine protected smoke requires Owner re-verification. |
 
-Next dependency: RC-07 to RC-09 before a full offline RC. Every offline domain check still requires evidence from the distributed binary, which the offline journey cannot supply by design, so RC-09 needs an explicit Owner decision about that gate. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.
+Next dependency: RC-07 and RC-09 before a full offline RC. Every offline domain check still requires evidence from the distributed binary, which the offline journey cannot supply by design, so RC-09 needs an explicit Owner decision about that gate. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.

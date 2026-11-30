@@ -44,7 +44,7 @@ Freeze new affected privileged admissions; revoke/rotate exposed identities; iso
 
 ## Open decisions
 
-**Encryption storage (SQLite) and automatic controller-host key-file loading are approved (ADRs 0044–0045)**. Still open: exact OS file provisioning/permissions hardening, independent key recovery and rotation, crypto library, tenant isolation, worker sandbox/container restrictions, incident response contacts and provider-specific scopes.
+**Encryption storage (SQLite) and automatic controller-host key-file loading are approved (ADRs 0044–0045)**. [Key rotation](key-rotation.md) is implemented (RC-08). Still open: exact OS file provisioning/permissions hardening, independent key recovery, crypto library, tenant isolation, worker sandbox/container restrictions, incident response contacts and provider-specific scopes.
 
 Related: [security](../architecture/security.md), [Git integration](../architecture/integration-github.md), [deployment](deployment.md), [worker lifecycle](worker-lifecycle.md).
 

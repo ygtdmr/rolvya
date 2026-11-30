@@ -231,8 +231,9 @@ impl HostOperator {
             version: 1,
             id: id.clone(),
             installation: key.coding_installation(),
-            key_id: hex(&key.metadata.key.0),
-            key_version: key.metadata.key_version,
+            // The kit needed for this point must hold this key-encryption key.
+            key_id: hex(&key.wrapping().key.0),
+            key_version: key.wrapping().key_version,
             schema,
             created_at: t,
             class,

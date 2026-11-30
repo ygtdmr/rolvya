@@ -21,6 +21,7 @@ pub mod human_auth;
 pub mod operations;
 pub mod provider_accounts;
 pub mod qualification;
+pub(in crate::controller_keys) mod rewrap;
 pub mod secret_broker;
 pub mod worker_auth;
 
@@ -93,13 +94,39 @@ pub struct KeyMetadata {
 /// use rolvya_persistence_sqlite::controller_keys::ControllerKey;
 /// fn export(key: &ControllerKey) { let _ = &key.material; }
 /// ```
+///
+/// `metadata` and `material` are version 1: the installation identity, the HMAC
+/// integrity root and the content origin of every envelope. They are never rotated.
+/// `kek` is the active key-encryption key once a rotation was activated; until then
+/// version 1 also wraps the data keys.
 pub struct ControllerKey {
+    metadata: KeyMetadata,
+    material: Zeroizing<[u8; 32]>,
+    kek: Option<WrappingKey>,
+}
+/// One rotated key-encryption key. It wraps data keys and has no other use.
+struct WrappingKey {
     metadata: KeyMetadata,
     material: Zeroizing<[u8; 32]>,
 }
 impl ControllerKey {
     pub fn metadata(&self) -> &KeyMetadata {
         &self.metadata
+    }
+    /// The key version that currently wraps data keys.
+    pub(crate) fn wrapping(&self) -> &KeyMetadata {
+        self.kek.as_ref().map_or(&self.metadata, |k| &k.metadata)
+    }
+    fn wrapping_material(&self) -> &[u8; 32] {
+        self.kek.as_ref().map_or(&self.material, |k| &k.material)
+    }
+    /// The same root with another key-encryption key.
+    fn with_kek(&self, kek: WrappingKey) -> Self {
+        Self {
+            metadata: self.metadata.clone(),
+            material: self.material.clone(),
+            kek: Some(kek),
+        }
     }
     pub(crate) fn coding_installation(&self) -> String {
         self.metadata
@@ -132,6 +159,7 @@ impl fmt::Debug for ControllerKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ControllerKey")
             .field("metadata", &self.metadata)
+            .field("wrapping", self.wrapping())
             .finish_non_exhaustive()
     }
 }
@@ -366,7 +394,7 @@ impl ControllerBootstrap {
                 }
                 _ => return Err(BootstrapError::RecoveryRequired),
             }
-            let key = decode(&*self.directory.read(|b| self.boundary(b))?)?;
+            let mut key = decode(&*self.directory.read(KEY_VERSION, |b| self.boundary(b))?)?;
             if key.metadata.installation.0.as_slice()
                 != row.try_get::<Vec<u8>, _>("installation_id")?
                 || key.metadata.key.0.as_slice() != row.try_get::<Vec<u8>, _>("key_id")?
@@ -378,14 +406,65 @@ impl ControllerBootstrap {
             {
                 return Err(BootstrapError::InstallationMismatch);
             }
-            let mut verifier = mac(&key)?;
-            verifier.update(&header(&key.metadata));
-            verifier
-                .verify_slice(&row.try_get::<Vec<u8>, _>("verifier")?)
-                .map_err(|_| BootstrapError::InstallationMismatch)?;
+            verify(
+                &key.metadata,
+                &key.material,
+                &row.try_get::<Vec<u8>, _>("verifier")?,
+            )?;
+            let active: Option<i64> = sqlx::query_scalar(
+                "SELECT key_version FROM controller_kek_versions WHERE state='active'",
+            )
+            .fetch_optional(&self.store.pool)
+            .await?;
+            if let Some(version) = active {
+                let mut c = self.store.pool.acquire().await?;
+                key.kek = Some(self.kek_in(&mut c, &key, version).await?);
+            }
             self.directory.validate()?;
             Ok(key)
         }
+    }
+    /// Reads one rotated key file and checks it against its recorded identity.
+    #[cfg(target_os = "linux")]
+    async fn kek_in(
+        &self,
+        c: &mut sqlx::SqliteConnection,
+        root: &ControllerKey,
+        version: i64,
+    ) -> Result<WrappingKey, BootstrapError> {
+        let row = sqlx::query(
+            "SELECT key_id,verifier FROM controller_kek_versions WHERE key_version=? AND key_id IS NOT NULL",
+        )
+        .bind(version)
+        .fetch_optional(c)
+        .await?
+        .ok_or(BootstrapError::DatabaseStateMismatch)?;
+        let version = u64::try_from(version).map_err(|_| BootstrapError::UnsupportedVersion)?;
+        let kek = self.kek_file(root, version)?;
+        if kek.metadata.key.0.as_slice() != row.try_get::<Vec<u8>, _>("key_id")? {
+            return Err(BootstrapError::InstallationMismatch);
+        }
+        verify(
+            &kek.metadata,
+            &kek.material,
+            &row.try_get::<Vec<u8>, _>("verifier")?,
+        )?;
+        Ok(kek)
+    }
+    /// Reads one rotated key file whose identity is not recorded yet.
+    #[cfg(target_os = "linux")]
+    fn kek_file(&self, root: &ControllerKey, version: u64) -> Result<WrappingKey, BootstrapError> {
+        let kek = decode_version(
+            &*self.directory.read(version, |b| self.boundary(b))?,
+            version,
+        )?;
+        if kek.metadata.installation != root.metadata.installation
+            || kek.metadata.key == root.metadata.key
+            || kek.material == root.material
+        {
+            return Err(BootstrapError::InstallationMismatch);
+        }
+        Ok(kek)
     }
     pub async fn initialize(
         &self,
@@ -454,20 +533,21 @@ impl ControllerBootstrap {
                     format_version: FORMAT,
                     key_version: KEY_VERSION,
                 },
+                kek: None,
             };
             self.boundary(Boundary::KeyGenerated)?;
             if !authority.permits(request) {
                 return Err(BootstrapError::NotAuthorized);
             }
-            directory.publish(&encode(&key), |b| self.boundary(b))?;
+            directory.publish(KEY_VERSION, &encode(&key), |b| self.boundary(b))?;
             self.boundary(Boundary::Published)?;
             directory.validate()?;
             if !authority.permits(request) {
                 return Err(BootstrapError::NotAuthorized);
             }
-            let mut verifier = mac(&key)?;
-            verifier.update(&header(&key.metadata));
-            let verifier = verifier.finalize().into_bytes();
+            let verifier = verifier(&key.metadata, &key.material)?
+                .finalize()
+                .into_bytes();
             let mut tx = self.store.pool.begin_immediate().await?;
             let changed = sqlx::query("UPDATE controller_installation SET state='ready',installation_id=?,key_id=?,format_version=?,key_version=?,verifier=? WHERE singleton=1 AND state='pending' AND request_id=?")
                 .bind(key.metadata.installation.0.as_slice()).bind(key.metadata.key.0.as_slice())
@@ -594,12 +674,23 @@ fn header(metadata: &KeyMetadata) -> [u8; HEADER] {
     b
 }
 fn encode(key: &ControllerKey) -> Zeroizing<[u8; FILE_BYTES]> {
+    encode_parts(&key.metadata, &key.material)
+}
+fn encode_parts(metadata: &KeyMetadata, material: &[u8; 32]) -> Zeroizing<[u8; FILE_BYTES]> {
     let mut b = Zeroizing::new([0u8; FILE_BYTES]);
-    b[..HEADER].copy_from_slice(&header(&key.metadata));
-    b[HEADER..].copy_from_slice(key.material.as_ref());
+    b[..HEADER].copy_from_slice(&header(metadata));
+    b[HEADER..].copy_from_slice(material);
     b
 }
 fn decode(bytes: &[u8; FILE_BYTES]) -> Result<ControllerKey, BootstrapError> {
+    let WrappingKey { metadata, material } = decode_version(bytes, KEY_VERSION)?;
+    Ok(ControllerKey {
+        metadata,
+        material,
+        kek: None,
+    })
+}
+fn decode_version(bytes: &[u8; FILE_BYTES], expected: u64) -> Result<WrappingKey, BootstrapError> {
     if &bytes[..8] != MAGIC {
         return Err(BootstrapError::InvalidKeyMaterial);
     }
@@ -613,12 +704,12 @@ fn decode(bytes: &[u8; FILE_BYTES]) -> Result<ControllerKey, BootstrapError> {
             .try_into()
             .map_err(|_| BootstrapError::InvalidKeyMaterial)?,
     );
-    if format != FORMAT || version != KEY_VERSION {
+    if format != FORMAT || version != expected {
         return Err(BootstrapError::UnsupportedVersion);
     }
     let mut material = Zeroizing::new([0u8; 32]);
     material.copy_from_slice(&bytes[HEADER..]);
-    Ok(ControllerKey {
+    Ok(WrappingKey {
         material,
         metadata: KeyMetadata {
             installation: InstallationIdentity(
@@ -636,9 +727,20 @@ fn decode(bytes: &[u8; FILE_BYTES]) -> Result<ControllerKey, BootstrapError> {
         },
     })
 }
-fn mac(key: &ControllerKey) -> Result<Hmac<Sha256>, BootstrapError> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key.material.as_ref())
-        .map_err(|_| BootstrapError::InvalidKeyMaterial)?;
+/// Nonsecret proof that a key file holds the recorded key.
+fn verifier(metadata: &KeyMetadata, material: &[u8; 32]) -> Result<Hmac<Sha256>, BootstrapError> {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(material).map_err(|_| BootstrapError::InvalidKeyMaterial)?;
     mac.update(DOMAIN);
+    mac.update(&header(metadata));
     Ok(mac)
+}
+fn verify(
+    metadata: &KeyMetadata,
+    material: &[u8; 32],
+    recorded: &[u8],
+) -> Result<(), BootstrapError> {
+    verifier(metadata, material)?
+        .verify_slice(recorded)
+        .map_err(|_| BootstrapError::InstallationMismatch)
 }

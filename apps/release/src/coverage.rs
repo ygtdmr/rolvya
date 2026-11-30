@@ -49,8 +49,10 @@ pub(crate) fn journey(id: &str) -> &'static [&'static str] {
         "activity-archived-signed-and-owner-readable",
         "altered-activity-evidence-detected",
     ];
+    const ROTATION: &[&str] = &["key-rotated-and-older-backup-restored"];
     match id {
         "PR-024" | "AC-071" => AUDIT,
+        "PR-036" | "AC-177" => ROTATION,
         "PR-001" => PLAN,
         "PR-002" | "AC-002" => RETRY,
         "PR-004" | "AC-004" => PARALLEL,
@@ -144,7 +146,7 @@ fn mapping(n: usize) -> (&'static str, &'static str, &'static str, &'static str)
             "partially_implemented",
             "crates/persistence-sqlite/src/controller_keys.rs",
             "crates/persistence-sqlite/tests/secret_broker.rs",
-            "Protected key/Broker/backup recovery exists; general KEK rotation with retained historical backups and independent off-host custody remains incomplete.",
+            "Protected key, Broker, backup recovery and crash-safe KEK rotation with retained versions exist; the HMAC integrity root is not rotated, the human security review is not recorded here, and independent off-host custody is not established.",
         ),
         _ => unreachable!("closed requirement catalogue"),
     }
@@ -224,8 +226,10 @@ fn rows(root: &Path, file: &str, prefix: &str, count: usize) -> Result<Vec<Row>>
                 limitation = "Lawful expiry, storage target selection, storage migration and its specified retry evidence are not implemented; a local activity archive or a task retry fixture does not provide them.";
             }
             if n == 177 {
-                classification = "missing_implementation";
-                limitation = "General KEK rotation and retained-version recovery has no complete operational implementation/test.";
+                source = "crates/persistence-sqlite/src/controller_keys/operations/rotation.rs";
+                test_source =
+                    "crates/persistence-sqlite/src/controller_keys/operations/tests/rotation.rs";
+                limitation = "Rotation, retained versions and restore of older snapshots are tested with local fixtures and a local kit; a real independently held off-host kit and operator drill are not. The HMAC integrity root (version 1) is not rotated.";
             }
             if n == 151 {
                 classification = "partially_implemented";
@@ -288,8 +292,8 @@ mod tests {
             .unwrap();
         let value = generate(root).unwrap();
         assert_eq!(value["rows"].as_array().unwrap().len(), 221);
-        // Expiry, storage migration and key rotation are not exercised.
-        for id in ["AC-070", "AC-076", "AC-112", "AC-177"] {
+        // Expiry and storage migration are not exercised.
+        for id in ["AC-070", "AC-076", "AC-112"] {
             assert!(journey(id).is_empty());
         }
         let mapped = value["rows"]
@@ -298,7 +302,7 @@ mod tests {
             .iter()
             .filter(|r| !r["installedJourneyStages"].as_array().unwrap().is_empty())
             .count();
-        assert_eq!(mapped, 25);
+        assert_eq!(mapped, 27);
         #[cfg(feature = "journey")]
         {
             // Every named stage exists, and no stage is missing from the mapping.

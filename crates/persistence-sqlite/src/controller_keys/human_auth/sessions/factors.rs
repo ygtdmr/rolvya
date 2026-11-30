@@ -1,7 +1,11 @@
 //! Purpose-specific human-factor encryption. No provider connection or worker grant.
 use super::proof::Proof;
 use super::*;
-use crate::controller_keys::secret_broker::crypto::{decrypt, encrypt};
+use crate::controller_keys::{
+    ControllerKey,
+    rewrap::{PAGE, RewrapError},
+    secret_broker::crypto::{decrypt, encrypt, rewrap_dek},
+};
 use sha2::Digest;
 use totp_rs::{Algorithm, TOTP};
 pub struct TotpCode(pub(super) Zeroizing<String>);
@@ -91,32 +95,133 @@ struct FactorEnvelope {
     wrapped: Vec<u8>,
     ciphertext: Vec<u8>,
 }
-impl HumanAuth {
-    fn factor_aad(&self, user: &str, id: &str, version: i64) -> Vec<u8> {
-        let mut a = Vec::with_capacity(160);
-        a.extend_from_slice(b"rolvya/human-factor/content/v1\0");
-        for b in [
-            &self.key.metadata.installation.0[..],
-            &self.key.metadata.key.0[..],
-            &self.key.metadata.format_version.to_be_bytes()[..],
-            &self.key.metadata.key_version.to_be_bytes()[..],
-            user.as_bytes(),
-            id.as_bytes(),
-            &version.to_be_bytes()[..],
-            b"authenticator-totp-seed",
-        ] {
-            a.extend_from_slice(&(b.len() as u32).to_be_bytes());
-            a.extend_from_slice(b);
+fn factor_aad(key: &ControllerKey, user: &str, id: &str, version: i64) -> Vec<u8> {
+    let mut a = Vec::with_capacity(160);
+    a.extend_from_slice(b"rolvya/human-factor/content/v1\0");
+    for b in [
+        &key.metadata.installation.0[..],
+        &key.metadata.key.0[..],
+        &key.metadata.format_version.to_be_bytes()[..],
+        &key.metadata.key_version.to_be_bytes()[..],
+        user.as_bytes(),
+        id.as_bytes(),
+        &version.to_be_bytes()[..],
+        b"authenticator-totp-seed",
+    ] {
+        a.extend_from_slice(&(b.len() as u32).to_be_bytes());
+        a.extend_from_slice(b);
+    }
+    a
+}
+fn factor_wrap_aad(aad: &[u8], dn: &[u8], ciphertext: &[u8]) -> Vec<u8> {
+    let mut a = aad.to_vec();
+    a.extend_from_slice(b"\0rolvya/human-factor/dek-wrap/v1\0");
+    a.extend_from_slice(dn);
+    a.extend_from_slice(&sha2::Sha256::digest(ciphertext));
+    a
+}
+fn factor_seed(
+    k: &ControllerKey,
+    r: &SqliteRow,
+    user: &str,
+) -> Result<Zeroizing<Vec<u8>>, AuthError> {
+    let dn: Vec<u8> = r.try_get("data_nonce")?;
+    let wn: Vec<u8> = r.try_get("wrap_nonce")?;
+    let dn: [u8; 24] = dn.try_into().map_err(|_| AuthError::Denied)?;
+    let wn: [u8; 24] = wn.try_into().map_err(|_| AuthError::Denied)?;
+    let wrapped: Vec<u8> = r.try_get("wrapped_dek")?;
+    let ciphertext: Vec<u8> = r.try_get("ciphertext")?;
+    if r.try_get::<&str, _>("user_id")? != user
+        || r.try_get::<i64, _>("envelope_version")? != 1
+        || r.try_get::<Vec<u8>, _>("key_id")? != k.wrapping().key.0
+        || r.try_get::<i64, _>("key_version")? != k.wrapping().key_version as i64
+        || dn == wn
+        || wrapped.len() != 48
+        || ciphertext.len() != 48
+    {
+        return Err(AuthError::Denied);
+    }
+    let aad = factor_aad(k, user, r.try_get("factor_id")?, r.try_get("version")?);
+    let dek = decrypt(
+        k.wrapping_material(),
+        &wn,
+        &factor_wrap_aad(&aad, &dn, &ciphertext),
+        &wrapped,
+    )
+    .map_err(|_| AuthError::Denied)?;
+    let key: &[u8; 32] = dek.as_slice().try_into().map_err(|_| AuthError::Denied)?;
+    let seed = decrypt(key, &dn, &aad, &ciphertext).map_err(|_| AuthError::Denied)?;
+    if seed.len() != 32 {
+        return Err(AuthError::Denied);
+    }
+    Ok(seed)
+}
+/// Every factor, whatever its state. Grants nothing and changes no factor state.
+pub(in crate::controller_keys) async fn rewrap_records(
+    c: &mut sqlx::SqliteConnection,
+    current: &ControllerKey,
+    next: Option<&ControllerKey>,
+) -> Result<u64, RewrapError> {
+    let (mut done, mut last) = (0, i64::MIN);
+    loop {
+        let rows = sqlx::query(
+            "SELECT rowid AS position,* FROM human_factors WHERE rowid>? ORDER BY rowid LIMIT ?",
+        )
+        .bind(last)
+        .bind(PAGE)
+        .fetch_all(&mut *c)
+        .await?;
+        if rows.is_empty() {
+            return Ok(done);
         }
-        a
+        for r in rows {
+            last = r.try_get("position")?;
+            let user: String = r.try_get("user_id")?;
+            drop(factor_seed(current, &r, &user).map_err(|_| RewrapError)?);
+            if let Some(next) = next {
+                let nonce = |name: &str| -> Result<[u8; 24], RewrapError> {
+                    r.try_get::<Vec<u8>, _>(name)?
+                        .try_into()
+                        .map_err(|_| RewrapError)
+                };
+                let (dn, wn) = (nonce("data_nonce")?, nonce("wrap_nonce")?);
+                let aad = factor_wrap_aad(
+                    &factor_aad(
+                        current,
+                        &user,
+                        r.try_get("factor_id")?,
+                        r.try_get("version")?,
+                    ),
+                    &dn,
+                    r.try_get("ciphertext")?,
+                );
+                let (wn, wrapped) =
+                    rewrap_dek(current, next, (&dn, &wn), &aad, r.try_get("wrapped_dek")?)
+                        .map_err(|_| RewrapError)?;
+                if sqlx::query("UPDATE human_factors SET key_id=?,key_version=?,wrap_nonce=?,wrapped_dek=? WHERE rowid=?")
+                    .bind(next.wrapping().key.0.as_slice())
+                    .bind(next.wrapping().key_version as i64)
+                    .bind(wn.as_slice())
+                    .bind(wrapped)
+                    .bind(last)
+                    .execute(&mut *c)
+                    .await?
+                    .rows_affected()
+                    != 1
+                {
+                    return Err(RewrapError);
+                }
+                let stored = sqlx::query("SELECT * FROM human_factors WHERE rowid=?")
+                    .bind(last)
+                    .fetch_one(&mut *c)
+                    .await?;
+                drop(factor_seed(next, &stored, &user).map_err(|_| RewrapError)?);
+            }
+            done += 1;
+        }
     }
-    fn factor_wrap_aad(&self, aad: &[u8], dn: &[u8], ciphertext: &[u8]) -> Vec<u8> {
-        let mut a = aad.to_vec();
-        a.extend_from_slice(b"\0rolvya/human-factor/dek-wrap/v1\0");
-        a.extend_from_slice(dn);
-        a.extend_from_slice(&sha2::Sha256::digest(ciphertext));
-        a
-    }
+}
+impl HumanAuth {
     fn seal_factor(
         &self,
         user: &str,
@@ -133,12 +238,12 @@ impl HumanAuth {
         if dn == wn {
             return Err(AuthError::Randomness);
         }
-        let aad = self.factor_aad(user, id, version);
+        let aad = factor_aad(&self.key, user, id, version);
         let ciphertext = encrypt(&dek, &dn, &aad, seed).map_err(|_| AuthError::Denied)?;
         let wrapped = encrypt(
-            &self.key.material,
+            self.key.wrapping_material(),
             &wn,
-            &self.factor_wrap_aad(&aad, &dn, &ciphertext),
+            &factor_wrap_aad(&aad, &dn, &ciphertext),
             &dek[..],
         )
         .map_err(|_| AuthError::Denied)?;
@@ -154,36 +259,7 @@ impl HumanAuth {
         r: &SqliteRow,
         user: &str,
     ) -> Result<Zeroizing<Vec<u8>>, AuthError> {
-        let dn: Vec<u8> = r.try_get("data_nonce")?;
-        let wn: Vec<u8> = r.try_get("wrap_nonce")?;
-        let dn: [u8; 24] = dn.try_into().map_err(|_| AuthError::Denied)?;
-        let wn: [u8; 24] = wn.try_into().map_err(|_| AuthError::Denied)?;
-        let wrapped: Vec<u8> = r.try_get("wrapped_dek")?;
-        let ciphertext: Vec<u8> = r.try_get("ciphertext")?;
-        if r.try_get::<&str, _>("user_id")? != user
-            || r.try_get::<i64, _>("envelope_version")? != 1
-            || r.try_get::<Vec<u8>, _>("key_id")? != self.key.metadata.key.0
-            || r.try_get::<i64, _>("key_version")? != self.key.metadata.key_version as i64
-            || dn == wn
-            || wrapped.len() != 48
-            || ciphertext.len() != 48
-        {
-            return Err(AuthError::Denied);
-        }
-        let aad = self.factor_aad(user, r.try_get("factor_id")?, r.try_get("version")?);
-        let dek = decrypt(
-            &self.key.material,
-            &wn,
-            &self.factor_wrap_aad(&aad, &dn, &ciphertext),
-            &wrapped,
-        )
-        .map_err(|_| AuthError::Denied)?;
-        let key: &[u8; 32] = dek.as_slice().try_into().map_err(|_| AuthError::Denied)?;
-        let seed = decrypt(key, &dn, &aad, &ciphertext).map_err(|_| AuthError::Denied)?;
-        if seed.len() != 32 {
-            return Err(AuthError::Denied);
-        }
-        Ok(seed)
+        factor_seed(&self.key, r, user)
     }
     pub async fn begin_totp_enrollment(
         &self,
@@ -239,8 +315,8 @@ impl HumanAuth {
         .bind(p.epoch)
         .bind(now)
         .bind(now + 600)
-        .bind(self.key.metadata.key.0.as_slice())
-        .bind(self.key.metadata.key_version as i64)
+        .bind(self.key.wrapping().key.0.as_slice())
+        .bind(self.key.wrapping().key_version as i64)
         .bind(envelope.dn.as_slice())
         .bind(envelope.wn.as_slice())
         .bind(envelope.wrapped)

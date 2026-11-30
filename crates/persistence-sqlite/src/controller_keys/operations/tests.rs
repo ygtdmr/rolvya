@@ -6,6 +6,8 @@ mod driver;
 #[cfg(feature = "offline-validation")]
 mod offline;
 mod plan;
+mod rotation;
+pub(in crate::controller_keys) use rotation::rotate_fixture;
 mod tls;
 pub(in crate::controller_keys) use driver::operational_browser_driver;
 async fn archived_point(f: &Fixture, class: BackupClass, days: i64) -> (String, String) {

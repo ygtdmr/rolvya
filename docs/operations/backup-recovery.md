@@ -68,7 +68,7 @@ A storage target cutover affects new writes only. Interrupted or budget-paused m
 - **Remote Git history changed:** compare provider commit/ref SHAs, stop silent branch overwrite.
 - **Region/provider outage:** alternative region/provider is an open deployment choice and may incur transfer charges requiring budget authority.
 
-**Approved key recovery architecture:** [ADR 0046](../decisions/0046-off-host-encrypted-master-key-recovery.md) requires an **encrypted off-controller-host emergency recovery kit**, stored apart from ordinary SQLite backups, with a separately held recovery secret. Emergency-only use is distinct from ordinary automated key unlock (ADR 0045). G1-10 implements XChaCha20-Poly1305 emergency wrapping with an independent 256-bit random recovery secret and isolated restore tests. Actual off-host custody, external reconciliation and general rotation remain unqualified; see the [installation guide](controller-installation.md).
+**Approved key recovery architecture:** [ADR 0046](../decisions/0046-off-host-encrypted-master-key-recovery.md) requires an **encrypted off-controller-host emergency recovery kit**, stored apart from ordinary SQLite backups, with a separately held recovery secret. Emergency-only use is distinct from ordinary automated key unlock (ADR 0045). G1-10 implements XChaCha20-Poly1305 emergency wrapping with an independent 256-bit random recovery secret and isolated restore tests. RC-08 adds [key rotation](key-rotation.md) with retained versions. Actual off-host custody and external reconciliation remain unqualified; see the [installation guide](controller-installation.md).
 
 ## Restore testing
 
@@ -82,6 +82,6 @@ Before declaring recovery successful, produce: incident ID, triggering symptoms,
 
 ## Open decisions
 
-Remaining deployment qualifications include authorized off-host storage, general key rotation across retained points, object-storage versioning, warm standby, approved RPO/RTO, restore test frequency, legal retention and secondary-region costs. G1-10 implements the bounded local snapshot/encryption/kit/restore foundation; no live recovery service is claimed.
+Remaining deployment qualifications include authorized off-host storage, object-storage versioning, warm standby, approved RPO/RTO, restore test frequency, legal retention and secondary-region costs. G1-10 implements the bounded local snapshot/encryption/kit/restore foundation; no live recovery service is claimed.
 
 Related: [deployment](deployment.md), [runbooks](runbooks.md), [data model](../architecture/data-model.md), [failure recovery](../architecture/failure-recovery.md), [budget](../architecture/budget-costs.md), [secrets](secrets.md).

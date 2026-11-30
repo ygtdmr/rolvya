@@ -7,6 +7,7 @@ mod model;
 pub(crate) mod offline;
 mod possession;
 mod protected;
+pub(in crate::controller_keys) use protected::{rewrap_challenges, rewrap_verifiers};
 mod secure;
 pub(super) use secure::PossessionIdentity;
 pub use secure::{DeliveredPossession, SecureFargateBootstrap};

@@ -18,42 +18,73 @@ mod store;
 #[cfg(test)]
 pub(in crate::controller_keys) mod tests;
 pub const MAX_SECRET_BYTES: usize = 65536;
-/// Restriction-only emergency restore validation. No plaintext leaves this module,
-/// no credential is used externally, and no grant/connection state is changed.
-pub(in crate::controller_keys) async fn verify_recovered_records(
-    store: &PlanStore,
-    key: &ControllerKey,
-) -> Result<(), BrokerError> {
+/// Opens every stored version, including revoked and superseded ones, and moves its
+/// data key to the KEK of `next`. No plaintext leaves this module, no credential is
+/// used externally, and no grant or connection state is changed.
+pub(in crate::controller_keys) async fn rewrap_records(
+    c: &mut sqlx::SqliteConnection,
+    current: &ControllerKey,
+    next: Option<&ControllerKey>,
+) -> Result<u64, super::rewrap::RewrapError> {
+    use super::rewrap::{PAGE, RewrapError};
     use sqlx::Row;
-    let mut c = store.pool.acquire().await?;
-    let rows=sqlx::query("SELECT v.project_id,v.connection_id,v.record_id,v.purpose,v.version,c.account_id,c.provider,c.mode FROM secret_versions v JOIN secret_connections c USING(project_id,connection_id) ORDER BY v.project_id,v.connection_id,v.record_id,v.version LIMIT 4097").fetch_all(&mut *c).await?;
-    if rows.len() > 4096 {
-        return Err(BrokerError::TooLarge);
+    let integrity = |_: BrokerError| RewrapError;
+    let (mut done, mut last) = (0, i64::MIN);
+    loop {
+        let rows=sqlx::query("SELECT v.rowid AS position,v.project_id,v.connection_id,v.record_id,v.purpose,v.version,c.account_id,c.provider,c.mode FROM secret_versions v JOIN secret_connections c USING(project_id,connection_id) WHERE v.rowid>? ORDER BY v.rowid LIMIT ?").bind(last).bind(PAGE).fetch_all(&mut *c).await?;
+        if rows.is_empty() {
+            return Ok(done);
+        }
+        for r in rows {
+            last = r.try_get("position")?;
+            let scope = row_scope(&r).map_err(integrity)?;
+            let version = SecretVersion::new(
+                u64::try_from(r.try_get::<i64, _>("version")?).map_err(|_| RewrapError)?,
+            )
+            .map_err(integrity)?;
+            let envelope = store::load(c, &scope, version).await.map_err(integrity)?;
+            drop(crypto::open(current, &envelope).map_err(integrity)?);
+            if let Some(next) = next {
+                let nonce = *os_random::<24>().map_err(integrity)?;
+                let e = crypto::rewrap(current, next, &envelope, nonce).map_err(integrity)?;
+                if sqlx::query("UPDATE secret_versions SET wrap_key_id=?,wrap_key_version=?,wrap_nonce=?,wrapped_dek=? WHERE rowid=?")
+                    .bind(e.wrapping.key.0.as_slice())
+                    .bind(e.wrapping.key_version as i64)
+                    .bind(e.wrap_nonce.as_slice())
+                    .bind(&e.wrapped)
+                    .bind(last)
+                    .execute(&mut *c)
+                    .await?
+                    .rows_affected()
+                    != 1
+                {
+                    return Err(RewrapError);
+                }
+                let stored = store::load(c, &scope, version).await.map_err(integrity)?;
+                drop(crypto::open(next, &stored).map_err(integrity)?);
+            }
+            done += 1;
+        }
     }
-    for r in rows {
-        let scope = RecordScope {
-            connection: ConnectionScope {
-                project: ProjectId::new(r.try_get::<String, _>("project_id")?)
-                    .map_err(|_| BrokerError::Integrity)?,
-                connection: ConnectionId::new(r.try_get::<String, _>("connection_id")?)?,
-                account: AccountId::new(r.try_get::<String, _>("account_id")?)?,
-                provider: ProviderId::new(r.try_get::<String, _>("provider")?)?,
-                mode: match r.try_get::<&str, _>("mode")? {
-                    "api_key" => ProviderMode::ApiKey,
-                    "cli_subscription" => ProviderMode::CliSubscription,
-                    _ => return Err(BrokerError::Integrity),
-                },
+}
+fn row_scope(r: &sqlx::sqlite::SqliteRow) -> Result<RecordScope, BrokerError> {
+    use sqlx::Row;
+    Ok(RecordScope {
+        connection: ConnectionScope {
+            project: ProjectId::new(r.try_get::<String, _>("project_id")?)
+                .map_err(|_| BrokerError::Integrity)?,
+            connection: ConnectionId::new(r.try_get::<String, _>("connection_id")?)?,
+            account: AccountId::new(r.try_get::<String, _>("account_id")?)?,
+            provider: ProviderId::new(r.try_get::<String, _>("provider")?)?,
+            mode: match r.try_get::<&str, _>("mode")? {
+                "api_key" => ProviderMode::ApiKey,
+                "cli_subscription" => ProviderMode::CliSubscription,
+                _ => return Err(BrokerError::Integrity),
             },
-            record: RecordId::new(r.try_get::<String, _>("record_id")?)?,
-            purpose: SecretPurpose::new(r.try_get::<String, _>("purpose")?)?,
-        };
-        let version = SecretVersion::new(
-            u64::try_from(r.try_get::<i64, _>("version")?).map_err(|_| BrokerError::Integrity)?,
-        )?;
-        let envelope = store::load(&mut c, &scope, version).await?;
-        drop(crypto::open(key, &envelope)?);
-    }
-    Ok(())
+        },
+        record: RecordId::new(r.try_get::<String, _>("record_id")?)?,
+        purpose: SecretPurpose::new(r.try_get::<String, _>("purpose")?)?,
+    })
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrokerError {

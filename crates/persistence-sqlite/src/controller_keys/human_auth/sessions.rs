@@ -37,7 +37,7 @@ impl SyntheticSessionProbe {
             .is_err()
     }
 }
-mod factors;
+pub(in crate::controller_keys) mod factors;
 pub mod https;
 mod lifecycle;
 pub mod owner;
