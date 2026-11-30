@@ -6,6 +6,7 @@ use super::{
     store::*,
     *,
 };
+use crate::BeginImmediate as _;
 use crate::admission::Clock;
 use crate::controller_keys::{ControllerBootstrap, ControllerKey, secret_broker::aws_consumer};
 use crate::{RequestId, finance::EvidenceRef};
@@ -136,7 +137,7 @@ impl InfrastructureAuthority for ReviewedInfrastructure {
                 return Err(E::ScopeMismatch);
             }
             let now = self.clock.now().map_err(|_| E::ExpiredEvidence)?;
-            let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = self.store.pool.begin_immediate().await?;
             let use_scope = VerifiedInfrastructureUse::authorize(
                 &mut tx,
                 &self.key,
@@ -217,7 +218,7 @@ impl FargateIdentity {
         request: &RequestId,
     ) -> Result<ControllerVerificationReceipt, E> {
         let now = self.now()?;
-        let mut tx = self.guard.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.guard.store.pool.begin_immediate().await?;
         let approved =
             consent::current(&mut tx, &self.guard.key, &r.project, &r.account_ref, now).await?;
         if approved.enrollment != *r {
@@ -244,7 +245,7 @@ impl FargateIdentity {
         #[cfg(not(any(test, feature = "offline-validation")))]
         let clients = sdk::SdkClients::new(&r.workload, loaded.credentials)?;
         clients.verify_controller(&r.workload).await?;
-        let mut tx = self.guard.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.guard.store.pool.begin_immediate().await?;
         let end = self.now()?;
         if end < now
             || end >= loaded.expires_at

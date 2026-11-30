@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use crypto::Envelope;
 use sqlx::{Row, Sqlite, SqliteConnection, Transaction};
 use subtle::ConstantTimeEq;
@@ -150,7 +151,7 @@ impl SecretBroker {
             version,
             commitment: &commitment,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if let Err(e) = self.authorize(&mut tx, &ctx).await {
             tx.commit().await?;
             return Err(e);
@@ -237,7 +238,7 @@ impl SecretBroker {
             version,
             commitment: &commitment,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if let Err(e) = self.authorize(&mut tx, &ctx).await {
             tx.commit().await?;
             return Err(e);
@@ -294,7 +295,7 @@ impl SecretBroker {
         }
         if let Err(e) = self.human.check(&ctx) {
             tx.rollback().await?;
-            let tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let tx = self.store.pool.begin_immediate().await?;
             return self.denied(tx, &ctx, e).await;
         }
         let event = self
@@ -348,7 +349,7 @@ impl SecretBroker {
             version: expected_revision,
             commitment: &commitment,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if let Err(e) = self.authorize(&mut tx, &ctx).await {
             tx.commit().await?;
             return Err(e);
@@ -424,7 +425,7 @@ impl SecretBroker {
             version: SecretVersion(1),
             commitment: &commitment,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if let Err(e) = self.authorize(&mut tx, &ctx).await {
             tx.commit().await?;
             return Err(e);
@@ -465,7 +466,7 @@ impl SecretBroker {
             version,
             commitment: &commitment,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if let Err(e) = self.authorize(&mut tx, &ctx).await {
             tx.commit().await?;
             return Err(e);
@@ -546,7 +547,7 @@ impl SecretBroker {
             version: r.version,
             commitment: &commitment,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         if let Err(e) = self.use_authority(&mut tx, r, now).await {
             return self.denied(tx, &ctx, e).await;
@@ -608,7 +609,7 @@ impl SecretBroker {
             // Roll back the provisional accepted event and replay receipt before
             // durably recording denial in a separate, short transaction.
             tx.rollback().await?;
-            let tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let tx = self.store.pool.begin_immediate().await?;
             return self.denied(tx, &ctx, e).await;
         }
         tx.commit().await?;
@@ -937,7 +938,7 @@ impl SecretBroker {
         {
             return Err(BrokerError::Forbidden);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.use_authority(&mut tx, r, self.now()?).await?;
         let envelope = load(&mut tx, &r.scope, r.version).await?;
         let value = crypto::open(&self.key, &envelope)?;

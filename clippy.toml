@@ -1,0 +1,6 @@
+# A cancelled begin leaves the writer lock held on a pooled connection (SQLx 0.8.6).
+disallowed-methods = [
+  { path = "sqlx::Pool::begin_with", reason = "not cancellation-safe; use BeginImmediate::begin_immediate" },
+  { path = "sqlx::Pool::try_begin_with", reason = "not cancellation-safe; use BeginImmediate::begin_immediate" },
+  { path = "sqlx::Connection::begin_with", reason = "not cancellation-safe; use BeginImmediate::begin_immediate" },
+]

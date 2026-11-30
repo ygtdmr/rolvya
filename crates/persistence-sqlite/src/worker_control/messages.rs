@@ -43,7 +43,7 @@ impl DurableWorkerController {
         clock: &impl Clock,
         _limits: Limits,
     ) -> Result<ControllerMessage, WorkerError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let message = decode_worker_message(bytes)?;
         if credential_managed(&mut tx, &message.binding).await? {
             return Err(WorkerError::Unauthorized);

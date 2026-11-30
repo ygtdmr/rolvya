@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use rolvya_domain::ids::ProjectId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebhookOutcome {
@@ -31,7 +32,7 @@ impl GitHubRemote {
             return Err(GitError::Denied);
         }
         let tag = http::unhex(tag)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let b = consent::load(&mut tx, &self.key, p).await?;
         super::super::secret_broker::github_consumer::verify_webhook(
             &mut tx,

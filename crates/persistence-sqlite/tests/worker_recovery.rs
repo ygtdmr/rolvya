@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // Fixtures hold writers deliberately.
 mod common;
 use common::*;
 use rolvya_domain::{ids::*, money::*, plan::*, worker::*};

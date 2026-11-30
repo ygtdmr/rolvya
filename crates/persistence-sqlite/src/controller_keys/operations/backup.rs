@@ -1,5 +1,6 @@
 use super::files::{MAX_BACKUP_BYTES, PrivateDirectory};
 use super::*;
+use crate::BeginImmediate as _;
 use chacha20poly1305::{
     KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
@@ -260,7 +261,7 @@ impl HostOperator {
             return Err(OperationError::Integrity);
         }
         let digest = hex(&Sha256::digest(&readback));
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         one(
             sqlx::query("INSERT INTO controller_backup_points VALUES(?,?,?,?,?,?)")
                 .bind(&id)

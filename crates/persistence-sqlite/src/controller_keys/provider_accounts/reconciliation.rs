@@ -75,7 +75,7 @@ impl ProviderRegistry {
         };
         check.validate()?;
         let grant = self.reconciliation.verify(&check, start).await?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let t = clock.now().map_err(|_| RegistryError::Unavailable)?;
         if t < start
             || t >= grant.expires_at

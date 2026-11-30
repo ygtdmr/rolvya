@@ -94,7 +94,7 @@ impl SyntheticProvider {
         if state == ProviderState::Absent {
             return Err(WorkerError::InvalidState);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let n=sqlx::query("UPDATE synthetic_operations SET state=?,unknown_exposure=?,revision=revision+1,evidence_id=? WHERE project_id=? AND attempt_id=? AND revision=?")
             .bind(state.name()).bind(unknown_exposure).bind(evidence.as_str()).bind(key.project.as_str()).bind(key.attempt.as_str()).bind(i64::try_from(expected_revision).map_err(|_|WorkerError::ResourceLimit)?).execute(&mut *tx).await?.rows_affected();
         if n != 1 {
@@ -152,7 +152,7 @@ impl LaunchAdapter for SyntheticProvider {
         clock: &impl Clock,
     ) -> Result<LaunchResult, WorkerError> {
         let cmd = authorization.command();
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let old = observation(&mut tx, cmd).await?;
         if old.state != ProviderState::Absent {
             tx.commit().await?;

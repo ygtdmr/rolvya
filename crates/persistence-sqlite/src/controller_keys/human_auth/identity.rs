@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 impl HumanAuth {
     async fn enrollment_recovery_current(
         &self,
@@ -68,7 +69,7 @@ impl HumanAuth {
         if first && evidence != EmailEvidence::IndependentlyVerified {
             return Err(AuthError::Denied);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.enrollment_recovery_current(&mut tx).await?;
         if let Some(old) = sqlx::query("SELECT * FROM human_enroll_requests WHERE request_id=?")
             .bind(r.administration.request_id.as_str())
@@ -121,7 +122,7 @@ impl HumanAuth {
             Some(p) => Some(self.passwords.hash(p).await?),
             None => None,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.enrollment_recovery_current(&mut tx).await?;
         if self.authority.check(&AdminContext {
             now: self.now()?,
@@ -269,7 +270,7 @@ impl HumanAuth {
         };
         self.authority.check(&c)?;
         let phc = self.passwords.hash(new_password).await?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let row=sqlx::query("SELECT u.state,u.factor_required,coalesce(p.version,0) AS version FROM human_users u LEFT JOIN human_passwords p USING(user_id) WHERE user_id=?").bind(&user.0).fetch_optional(&mut *tx).await?.ok_or(AuthError::Denied)?;
         if row.get::<&str, _>("state") != "active" || row.get::<i64, _>("factor_required") != 0 {
             return Err(AuthError::Denied);
@@ -322,7 +323,7 @@ impl HumanAuth {
         if self.authority.check(&c)? != EmailEvidence::IndependentlyVerified {
             return Err(AuthError::Denied);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let changed=sqlx::query("UPDATE human_emails SET address=?,version=version+1,verified=1 WHERE user_id=? AND version=? AND EXISTS(SELECT 1 FROM human_users WHERE user_id=? AND state='active' AND factor_required=0)").bind(&email.0).bind(&user.0).bind(expected).bind(&user.0).execute(&mut *tx).await?;
         if changed.rows_affected() != 1 {
             return Err(AuthError::StaleVersion);
@@ -372,7 +373,7 @@ impl HumanAuth {
             now: self.now()?,
         };
         self.authority.check(&c)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let r=sqlx::query("SELECT e.*,u.state,u.factor_required FROM human_emails e JOIN human_users u USING(user_id) WHERE user_id=?").bind(&user.0).fetch_optional(&mut *tx).await?.ok_or(AuthError::Denied)?;
         let p = policy(&mut tx).await?.1;
         if r.get::<i64, _>("version") != expected {
@@ -454,7 +455,7 @@ impl HumanAuth {
         if !p.local_method && !self.mail_ready() {
             return Err(AuthError::InvalidPolicy);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if policy(&mut tx).await?.0 != expected {
             return Err(AuthError::StaleVersion);
         }
@@ -504,7 +505,7 @@ impl HumanAuth {
             now: self.now()?,
         };
         self.authority.check(&c)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if sqlx::query(
             "UPDATE human_users SET state=?,security_epoch=security_epoch+1 WHERE user_id=?",
         )
@@ -547,7 +548,7 @@ impl HumanAuth {
             now: self.now()?,
         };
         self.authority.check(&c)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let n=sqlx::query("DELETE FROM human_attempts WHERE attempt_id IN (SELECT attempt_id FROM human_attempts WHERE started_at<=? ORDER BY started_at LIMIT ?)").bind(c.now.saturating_sub(900)).bind(limit).execute(&mut *tx).await?.rows_affected();
         audit(&mut tx, None, &a.request_id, "maintenance", self.now()?).await?;
         self.authority.check(&AdminContext {

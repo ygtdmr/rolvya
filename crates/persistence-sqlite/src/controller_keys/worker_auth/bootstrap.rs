@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use worker_control::CredentialScopeUse;
 impl WorkerSecurity {
     pub async fn prepare_bootstrap(
@@ -33,7 +34,7 @@ impl WorkerSecurity {
         let challenge = BootstrapChallengeId::parse(new_id()?)?;
         let enrollment = WorkerEnrollmentId::parse(new_id()?)?;
         let secret = BootstrapSecret(bearer()?);
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = self.now()?;
         if now < t
             || self

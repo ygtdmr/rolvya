@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 impl HumanAuth {
     /// Generic local receipt only. Dispatch is separate so SMTP timing never makes
     /// this response distinguish enrolled and unknown recipients.
@@ -26,7 +27,7 @@ impl HumanAuth {
                 b"primary-authentication",
             ],
         );
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let p = policy(&mut tx).await?;
         if r.purpose == ChallengePurpose::Login && !p.1.verified_email {
             return Err(AuthError::Unavailable);
@@ -170,7 +171,7 @@ impl HumanAuth {
         if !self.mail_ready() {
             return Err(AuthError::Unavailable);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let row = sqlx::query("SELECT * FROM human_challenges WHERE challenge_id=?")
             .bind(&message.challenge)
             .fetch_optional(&mut *tx)
@@ -227,7 +228,7 @@ impl HumanAuth {
         } else {
             ("uncertain", "mail_uncertain", MailDispatch::NotConfirmed)
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         sqlx::query(
             "UPDATE human_challenges SET state=? WHERE challenge_id=? AND state='dispatching'",
         )
@@ -265,7 +266,7 @@ impl HumanAuth {
         if !self.mail_ready() {
             return Err(AuthError::Unavailable);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let Some(row) = sqlx::query("SELECT * FROM human_challenges WHERE challenge_id=?")
             .bind(&receipt.reference)
             .fetch_optional(&mut *tx)

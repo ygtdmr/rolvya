@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use crate::{admission::LeaseRef, orchestration::SyntheticCoordinator};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rolvya_domain::ids::ProjectId;
@@ -118,7 +119,7 @@ impl GitHubRemote {
     ) -> Result<http::Token, GitError> {
         self.http.active()?;
         let now = self.now()?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let jwt =
             super::super::secret_broker::github_consumer::jwt(&mut tx, &self.key, b, now).await?;
         one(sqlx::query("INSERT INTO git_credential_uses(project_id,binding_version,purpose,recorded_at) VALUES(?,?,?,?)").bind(b.binding.project.as_str()).bind(b.version).bind(purpose).bind(now).execute(&mut *tx).await?.rows_affected())?;
@@ -240,7 +241,7 @@ impl GitHubRemote {
             .http
             .source(&token, &b.binding, &context.base_commit)
             .await?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let current =
             consent::current(&mut tx, &self.key, &task.plan.project_id, self.now()?).await?;
         if current.version != b.version {
@@ -310,7 +311,7 @@ impl GitHubRemote {
         i.commit = model::object("commit", commit_bytes(&i)?.as_bytes());
         let text = encode(&i)?;
         self.checkpoint("intent-before");
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.check_in(&mut tx, co, &i).await?;
         if let Some(old) = load_in(&mut tx, &self.key, p, &i.operation).await? {
             if old.change != i.change
@@ -457,7 +458,7 @@ impl GitHubRemote {
         reference: Option<&str>,
         number: Option<i64>,
     ) -> Result<(), GitError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         event(
             &mut tx,
             &self.key,
@@ -622,7 +623,7 @@ impl GitHubRemote {
         let i = self.load(p, op).await?.ok_or(GitError::Denied)?;
         let b = self.current_binding(p, i.binding_version).await?;
         let t = self.token(&b, "pull_request").await?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.check_in(&mut tx, co, &i).await?;
         let old = events(&mut tx, &self.key, p, op).await?;
         let attempted = old.iter().any(|e| e.kind == "pr_submitting");
@@ -661,7 +662,7 @@ impl GitHubRemote {
         if attempted {
             return Err(GitError::UnknownOutcome);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.check_in(&mut tx, co, &i).await?;
         if events(&mut tx, &self.key, p, op)
             .await?
@@ -757,7 +758,7 @@ impl RemoteGit for GitHubRemote {
             return self.reconcile(co, p, op).await;
         }
         self.checkpoint("submit-before");
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.check_in(&mut tx, co, &i).await?;
         if events(&mut tx, &self.key, p, op)
             .await?
@@ -829,7 +830,7 @@ impl RemoteGit for GitHubRemote {
             return Err(GitError::Integrity);
         }
         self.checkpoint("receipt-before");
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if let Err(e) = self.check_in(&mut tx, co, &i).await {
             event(
                 &mut tx,

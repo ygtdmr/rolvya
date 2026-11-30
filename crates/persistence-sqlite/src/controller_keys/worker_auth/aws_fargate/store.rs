@@ -2,6 +2,7 @@ use super::{
     super::{WorkerAuthError, WorkerSecurity},
     AwsIdentityError as E, *,
 };
+use crate::BeginImmediate as _;
 use crate::{
     RequestId,
     admission::SchedulerPolicy,
@@ -189,7 +190,7 @@ impl FargateIdentity {
             return Err(E::InvalidInput);
         }
         validate_credential(&r.workload, &r.credential)?;
-        let mut tx = self.guard.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.guard.store.pool.begin_immediate().await?;
         let now = self.now()?;
         if r.valid_until <= now {
             return Err(E::ExpiredEvidence);
@@ -296,7 +297,7 @@ impl FargateIdentity {
         {
             return Err(E::ScopeMismatch);
         }
-        let mut tx = self.guard.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.guard.store.pool.begin_immediate().await?;
         let now = self.now()?;
         let actor = self
             .authority
@@ -478,7 +479,7 @@ impl FargateIdentity {
         #[cfg(not(any(test, feature = "offline-validation")))]
         let clients = sdk::SdkClients::new(&expected.workload, loaded.credentials)?;
         let assessment = clients.inspect(expected, self.now()?).await;
-        let mut tx = self.guard.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.guard.store.pool.begin_immediate().await?;
         let end = self.now()?;
         let current = self
             .account(&mut tx, &account.project, &account.account_ref)

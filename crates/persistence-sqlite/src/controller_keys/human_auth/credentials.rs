@@ -1,4 +1,5 @@
 use super::*;
+use crate::BeginImmediate as _;
 use argon2::{
     Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
     password_hash::SaltString,
@@ -152,7 +153,7 @@ impl HumanAuth {
         let peer = self
             .transport
             .verify(client, TransportOperation::Password, now)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let login_policy = policy(&mut tx).await?;
         if !login_policy.1.local_method {
             return Ok(AuthenticationOutcome::Denied);
@@ -182,7 +183,7 @@ impl HumanAuth {
             .passwords
             .verify(password, record.as_ref().map(|r| r.2.as_str()))
             .await?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let end = self.now()?;
         let current=sqlx::query("SELECT u.security_epoch,u.factor_required,e.version AS email_version,p.version,p.phc,p.binding FROM human_users u JOIN human_emails e USING(user_id) JOIN human_passwords p USING(user_id) WHERE u.user_id=? AND u.state='active' AND e.verified=1 AND e.address=?")
             .bind(record.as_ref().map(|r|r.0.as_str()).unwrap_or("")).bind(&email.0).fetch_optional(&mut *tx).await?;

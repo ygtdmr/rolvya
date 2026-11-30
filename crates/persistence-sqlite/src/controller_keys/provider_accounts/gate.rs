@@ -450,7 +450,7 @@ pub(crate) async fn record_blocked(
         RegistryError::Eligibility(x) => x,
         _ => EligibilityReason::AwaitingProviderVerification,
     };
-    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = store.pool.begin_immediate().await?;
     let old:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_security_events WHERE project_id=? AND connection_id=? AND request_id=? AND kind='blocked')").bind(r.task.plan.project_id.as_str()).bind(id.as_str()).bind(&request).fetch_one(&mut *tx).await?;
     if !old {
         store::audit(

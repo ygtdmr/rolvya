@@ -345,7 +345,7 @@ impl SyntheticCoordinator {
             assignment,
             inputs,
         };
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         admission::live(&mut tx, l, admission::at(clock)?).await?;
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM synthetic_jobs WHERE project_id=? AND attempt_id=?)",

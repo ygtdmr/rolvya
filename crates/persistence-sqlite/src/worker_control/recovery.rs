@@ -113,7 +113,7 @@ impl OutboxDispatcher {
         policy: &P,
         clock: &impl Clock,
     ) -> Result<u64, WorkerError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let t = admission::at(clock)?;
         let next = recover_in(&mut tx, r, cause, policy, t).await?;
         let owner = admission::owner(&mut tx, &r.lease.task.plan.project_id).await?;
@@ -144,7 +144,7 @@ impl DurableWorkerController {
         if !(1..=100).contains(&limit) {
             return Err(WorkerError::ResourceLimit);
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let t = admission::at(clock)?;
         if !authority.permits(project, t) {
             return Err(WorkerError::Unauthorized);

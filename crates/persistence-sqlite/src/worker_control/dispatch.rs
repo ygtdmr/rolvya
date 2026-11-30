@@ -23,7 +23,7 @@ impl OutboxDispatcher {
         let plan = self.store.load(&l.task.plan, policy, limits).await?;
         let task = admission::task_in(&plan, &l.task, &r.fingerprint)?;
         let assignment = task.execution.as_ref().ok_or(AdmissionError::NotEligible)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         if !crate::controller_keys::operations::external_authority_available(&mut tx).await? {
             return Err(WorkerError::Unauthorized);
         }
@@ -269,7 +269,7 @@ impl OutboxDispatcher {
                 .record_observation(l, &observation, policy, clock, limits)
                 .await;
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let t = admission::at(clock)?;
         let (_, state, revision) = command(&mut tx, l).await?;
         if state != DispatchState::Claimed {
@@ -309,7 +309,7 @@ impl OutboxDispatcher {
                     .await
             }
             Ok(LaunchResult::Indeterminate) | Err(_) => {
-                let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+                let mut tx = self.store.pool.begin_immediate().await?;
                 let (_, state, revision) = command(&mut tx, l).await?;
                 if state == DispatchState::Launching {
                     let e = audit(
@@ -353,7 +353,7 @@ impl OutboxDispatcher {
         clock: &impl Clock,
         _limits: Limits,
     ) -> Result<DispatchState, WorkerError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let t = admission::at(clock)?;
         let (cmd, state, revision) = command(&mut tx, l).await?;
         if o.key != cmd.operation_key() || o.command_digest.as_str() != cmd.digest()? {

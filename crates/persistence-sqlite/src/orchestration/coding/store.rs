@@ -264,7 +264,7 @@ impl SyntheticCoordinator {
         raw: &[u8],
         clock: &impl Clock,
     ) -> Result<CodingState, OrchestrationError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         admission::live(&mut tx, l, admission::at(clock)?).await?;
         let (result, _, _) = self.structural(&mut tx, l, raw).await?;
         let digest = Digest::new(hash(raw))?;
@@ -371,7 +371,7 @@ impl SyntheticCoordinator {
         clock: &impl Clock,
     ) -> Result<CodingState, OrchestrationError> {
         self.coding_authority()?.verify_runner(report)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         admission::live(&mut tx, l, admission::at(clock)?).await?;
         let raw = self.coding_raw(&mut tx, l).await?;
         let (result, _, context) = self.structural(&mut tx, l, &raw).await?;
@@ -475,7 +475,7 @@ impl SyntheticCoordinator {
         policy: &impl SchedulerPolicy,
         clock: &impl Clock,
     ) -> Result<CodingState, OrchestrationError> {
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let (result, _, evidence) = self.checked(&mut tx, l).await?;
         self.verify_many(
             &mut tx,
@@ -791,7 +791,7 @@ impl SyntheticCoordinator {
         if l.task.plan != *self.plan_key() || self.coding.is_none() {
             return Ok(());
         }
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let now = admission::at(clock)?;
         if admission::live(&mut tx, l, now).await.is_err() {
             return Ok(());

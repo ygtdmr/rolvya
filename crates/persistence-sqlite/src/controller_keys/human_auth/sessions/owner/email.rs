@@ -192,7 +192,7 @@ impl HumanAuth {
         mail: PreparedOwnerEmail,
     ) -> Result<MailDispatch, AuthError> {
         let message = mail.message.as_ref().ok_or(AuthError::Unavailable)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         let (r, a) = self.owner_mail_current(&mut tx, &mail, self.now()?).await?;
         if r.try_get::<&str, _>("state")? != "queued"
             || !constant_eq(
@@ -208,7 +208,7 @@ impl HumanAuth {
         self.check_delivery(&mail.grant, &mail.grant.context, self.now()?)?;
         let observed = self.mail.send(message).await;
         self.checkpoint(Checkpoint::AfterMailSend)?;
-        let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.store.pool.begin_immediate().await?;
         self.owner_mail_current(&mut tx, &mail, self.now()?).await?;
         let (state, result) = match observed {
             DeliveryObservation::Delivered if self.delivery.delivered(&mail.id.0, self.now()?) => {

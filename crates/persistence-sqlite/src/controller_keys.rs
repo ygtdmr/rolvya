@@ -1,5 +1,6 @@
 //! Guarded Linux controller-host bootstrap. No network, credential onboarding or recovery API.
 //! Only an explicit trusted local setup policy may initialize; loading never generates keys.
+use crate::BeginImmediate as _;
 use crate::{PlanStore, RequestId, StoreError};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -406,7 +407,7 @@ impl ControllerBootstrap {
             let directory = self.directory.reopen()?;
             let _lock = directory.lock()?;
             self.boundary(Boundary::OwnershipAcquired)?;
-            let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = self.store.pool.begin_immediate().await?;
             let state: String =
                 sqlx::query_scalar("SELECT state FROM controller_installation WHERE singleton=1")
                     .fetch_one(&mut *tx)
@@ -466,7 +467,7 @@ impl ControllerBootstrap {
             let mut verifier = mac(&key)?;
             verifier.update(&header(&key.metadata));
             let verifier = verifier.finalize().into_bytes();
-            let mut tx = self.store.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = self.store.pool.begin_immediate().await?;
             let changed = sqlx::query("UPDATE controller_installation SET state='ready',installation_id=?,key_id=?,format_version=?,key_version=?,verifier=? WHERE singleton=1 AND state='pending' AND request_id=?")
                 .bind(key.metadata.installation.0.as_slice()).bind(key.metadata.key.0.as_slice())
                 .bind(i64::from(FORMAT)).bind(1i64).bind(verifier.as_slice())

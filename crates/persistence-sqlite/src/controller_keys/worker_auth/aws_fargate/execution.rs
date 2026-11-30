@@ -20,6 +20,7 @@ pub(in crate::controller_keys) use qualification::FixtureModelAuthority;
 pub(in crate::controller_keys) use qualification::require_model_operation_in;
 pub mod verifier;
 use super::{AwsIdentityError as E, store::AccountRecord, *};
+use crate::BeginImmediate as _;
 use crate::controller_keys::ControllerBootstrap;
 use crate::{
     RequestId,
@@ -92,12 +93,7 @@ impl FargateExecution {
     }
     async fn from_identity(identity: Arc<FargateIdentity>) -> Result<Self, E> {
         let boot = super::super::new_id().map_err(super::store::auth_error)?;
-        let mut tx = identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = identity.guard.store.pool.begin_immediate().await?;
         let now = identity.now()?;
         let installation = identity.guard.controller().installation;
         let mac = identity.guard.mac(
@@ -162,13 +158,7 @@ impl FargateExecution {
         bootstrap: &BootstrapAllocation,
         exposure: &ExposureEnvelope,
     ) -> Result<LaunchRequest, E> {
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let now = self.identity.now()?;
         let (cmd, _, _) = worker_control::command(&mut tx, lease)
             .await
@@ -375,13 +365,7 @@ impl FargateExecution {
             ));
         }
         let now = self.identity.now()?;
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let request = RequestId::new(format!(
             "aws-control-{}",
             super::super::new_id().map_err(super::store::auth_error)?
@@ -463,13 +447,7 @@ impl FargateExecution {
         } else {
             EcsLifecycle::Unknown
         };
-        let mut tx = self
-            .identity
-            .guard
-            .store
-            .pool
-            .begin_with("BEGIN IMMEDIATE")
-            .await?;
+        let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let current = self.latest(&mut tx, &r).await?;
         if current.revision != old.revision {
             return Err(E::Conflict);

@@ -2,6 +2,7 @@
 //! final usage; the production ledger and capacity kernels decide what it closes.
 //! Missing, running, unknown or uncertain evidence leaves every hold in place.
 use super::*;
+use crate::BeginImmediate as _;
 use crate::{
     PlanStore, RequestId,
     finance::{
@@ -114,7 +115,7 @@ impl OfflineBilling {
 pub(crate) async fn settle(store: &PlanStore, invoice: &Invoice) -> Result<bool, FinanceError> {
     let l = &invoice.lease;
     let (project, attempt) = (&l.task.plan.project_id, &l.attempt_id);
-    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = store.pool.begin_immediate().await?;
     if !crate::controller_keys::operations::external_authority_available(&mut tx).await? {
         return Ok(false);
     }
