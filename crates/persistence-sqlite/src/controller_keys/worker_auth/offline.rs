@@ -12,7 +12,7 @@ use super::{
         DeliveredPossession, EcsLifecycle, ExpectedExecution, FargateIdentity, ProtectedDelivery,
         TaskArn,
         execution::{FargateExecution, verifier::VerifierCredential},
-        offline::{self as aws, OfflineAws},
+        offline::{self as aws, OfflineAws, Purpose},
     },
     https::{
         HttpsWorkerServer,
@@ -107,9 +107,12 @@ impl LaunchAdapter for OfflineFargate {
     ) -> Result<LaunchResult, WorkerError> {
         let cmd = auth.command();
         let lease = cmd.lease();
-        let account = aws::account_ref(&lease.task.task_id).map_err(closed)?;
+        // The account that admission reserved. The journal checks it again, and
+        // refuses a verifier account for a worker.
+        let account = cmd.account().clone();
+        let purpose = Purpose::of(&account, &lease.task.task_id).map_err(closed)?;
         let now = clock.now().map_err(closed)?;
-        self.world.register(&lease.task, false).map_err(closed)?;
+        self.world.register(&lease.task, purpose).map_err(closed)?;
         self.identity
             .offline_check(&lease.task.plan.project_id, &account)
             .await
@@ -118,7 +121,7 @@ impl LaunchAdapter for OfflineFargate {
             .prepare(
                 &lease,
                 &account,
-                &aws::allocation(&lease.task, false, now).map_err(closed)?,
+                &aws::allocation(&lease.task, purpose, now).map_err(closed)?,
                 &aws::exposure(cmd.reserved(), false, now).map_err(closed)?,
             )
             .await
@@ -273,6 +276,7 @@ struct SimulatedTask {
     attempt: String,
     material: DeliveredPossession,
     coding: bool,
+    behavior: FakeBehavior,
 }
 
 pub struct OfflineFleet {
@@ -560,7 +564,9 @@ impl OfflineFleet {
             .execution
             .offline_verifier(co, aws::verifier_configuration(task).map_err(closed)?)
             .map_err(closed)?;
-        f.world.register(&l.task, true).map_err(closed)?;
+        f.world
+            .register(&l.task, Purpose::Verifier)
+            .map_err(closed)?;
         f.identity
             .offline_check(project, &account)
             .await
@@ -572,7 +578,7 @@ impl OfflineFleet {
                 .prepare(
                     l,
                     &account,
-                    &aws::allocation(&l.task, true, now).map_err(closed)?,
+                    &aws::allocation(&l.task, Purpose::Verifier, now).map_err(closed)?,
                     &aws::exposure(coding.maximum, true, now).map_err(closed)?,
                 )
                 .await
@@ -658,6 +664,13 @@ impl OfflineFleet {
             attempt: lease.attempt_id.as_str().to_owned(),
             material,
             coding,
+            behavior: crate::offline::behavior(
+                &lease.task.task_id,
+                match Purpose::of(&request.account_ref, &lease.task.task_id).map_err(closed)? {
+                    Purpose::Retry => 2,
+                    _ => 1,
+                },
+            ),
         })
     }
 }
@@ -683,7 +696,7 @@ async fn run_task(
     let start = SystemClock.now().map_err(|_| ClientError::Protocol)?;
     let script = FakeWorker::new(assignment.binding, assignment.capabilities, assignment.seed)
         .and_then(|w| w.with_inputs(assignment.inputs))
-        .and_then(|w| w.script(FakeBehavior::Success, start))
+        .and_then(|w| w.script(task.behavior, start))
         .map_err(|_| ClientError::Protocol)?;
     for event in &script.events {
         let SimulatedInput::Message(bytes) = &event.input else {
@@ -776,7 +789,7 @@ pub(in crate::controller_keys) mod process_tests {
         let e = fixture::expected("task-a");
         let delivery = super::ProtectedDelivery {
             format: 1,
-            secret: super::aws::allocation(&e.binding.task, true, 0)
+            secret: super::aws::allocation(&e.binding.task, super::Purpose::Verifier, 0)
                 .unwrap()
                 .secret,
             version_id: "a".repeat(32),

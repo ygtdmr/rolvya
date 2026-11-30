@@ -178,7 +178,11 @@ impl Journey {
             .offline_aws_intake(&project, &crate::RequestId::new("intake-aws").unwrap())
             .await
             .unwrap();
-        assert_eq!(accounts.len(), 5, "three tasks and two verifiers");
+        assert_eq!(
+            accounts.len(),
+            6,
+            "three tasks, one retry and two verifiers"
+        );
         let (pkcs8, _) = crate::controller_keys::github_app::signing_key_fixture();
         let intake = |request: &str, key: &[u8]| {
             use base64::Engine as _;
@@ -483,6 +487,28 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
     j.consent_accounts("offline-aws-").await;
     // The installed loop admits, launches through the real Fargate journal, and
     // simulated tasks return results over the worker HTTPS listener.
+    // RC-05: the dependent leaf's first worker fails transiently. The attempt is
+    // fenced, its stopped task observed and its invoice settled, and its retry is
+    // recorded as eligible. Without consent to the retry's account it stays there.
+    assert_eq!(j.wait("SELECT count(*) FROM task_acceptances", 3).await, 3);
+    assert_eq!(j.wait("SELECT count(*) FROM attempt_recovery", 1).await, 1);
+    j.settled(3, 6).await;
+    tokio::time::sleep(Duration::from_secs(14)).await;
+    j.expect(&[
+        ("SELECT count(*) FROM attempt_recovery WHERE not_before>unixepoch()", 0),
+        ("SELECT count(*) FROM task_attempts", 3),
+        ("SELECT count(*) FROM task_acceptances", 3),
+        (
+            "SELECT count(*) FROM task_attempts a JOIN attempt_states s USING(project_id,attempt_id) WHERE a.task_id='task-c' AND s.state='fenced'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM worker_sessions WHERE state LIKE '%\"transient\"%'",
+            1,
+        ),
+    ])
+    .await;
+    j.consent_accounts("offline-retry-").await;
     let accepted = j.wait("SELECT count(*) FROM task_acceptances", 4).await;
     let events: Vec<(String, String)> = sqlx::query_as(
         "SELECT attempt_id,kind FROM aws_execution_events ORDER BY attempt_id,revision",
@@ -492,44 +518,62 @@ async fn offline_installed_journey_runs_the_plan_through_the_real_fargate_journa
     .unwrap();
     assert_eq!(accepted, 4, "three leaves and their group; {events:?}");
     j.expect(&[
-        ("SELECT count(*) FROM task_attempts", 3),
+        ("SELECT count(*) FROM task_attempts", 4),
         (
             "SELECT count(*) FROM aws_launch_requests WHERE purpose='coding'",
-            3,
+            4,
         ),
         (
             "SELECT count(*) FROM aws_execution_events WHERE kind='receipt'",
-            3,
+            4,
         ),
-        ("SELECT count(*) FROM aws_execution_bindings", 3),
-        ("SELECT count(*) FROM aws_attempt_roles", 3),
+        ("SELECT count(*) FROM aws_execution_bindings", 4),
+        ("SELECT count(*) FROM aws_attempt_roles", 4),
         (
             "SELECT count(*) FROM aws_protected_challenges WHERE state='consumed'",
-            3,
+            4,
         ),
-        ("SELECT count(*) FROM worker_credentials", 3),
+        ("SELECT count(*) FROM worker_credentials", 4),
         (
             "SELECT count(*) FROM aws_lifecycle_credential_uses WHERE operation='launch_execution'",
-            3,
+            4,
         ),
         (
             "SELECT count(*) FROM aws_credential_uses WHERE operation='protected_delivery'",
-            3,
+            4,
+        ),
+        // Each attempt, the retry included, has its own role and secret, and the
+        // retry was admitted only after the recorded delay.
+        (
+            "SELECT count(DISTINCT json_extract(record,'$.workload.task_role')) FROM aws_launch_requests",
+            4,
+        ),
+        (
+            "SELECT count(DISTINCT json_extract(record,'$.bootstrap.secret')) FROM aws_launch_requests",
+            4,
+        ),
+        (
+            "SELECT count(*) FROM task_attempts a JOIN attempt_recovery r ON r.project_id=a.project_id AND r.attempt_id<>a.attempt_id WHERE a.task_id='task-c' AND a.admitted_at>=r.not_before",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM aws_launch_requests WHERE account_ref='offline-retry-task-c'",
+            1,
         ),
         // The loop never played the worker: no synthetic event was delivered by it.
         (
             "SELECT count(*) FROM synthetic_worker_events WHERE delivery<>'pending'",
             0,
         ),
-        ("SELECT count(*) FROM provider_capacity_reservations", 3),
+        ("SELECT count(*) FROM provider_capacity_reservations", 4),
         (
             "SELECT count(*) FROM provider_qualification_evidence WHERE json_extract(record,'$.origin')<>'simulation'",
             0,
         ),
     ])
     .await;
-    // Simulated invoices of 2 settle the three holds of 7 and release the rest.
-    j.settled(3, 6).await;
+    // Simulated invoices of 2 settle the four holds of 7 and release the rest.
+    j.settled(4, 8).await;
     publish_through_simulated_github(&mut j).await;
     planner_authority_is_current_before_and_after_the_call(&j).await;
     j.finish().await;
@@ -622,6 +666,7 @@ async fn offline_installed_coding_work_is_pinned_delivered_and_never_self_accept
     .await;
     // Waiting for consent spent no attempt: a later consent still verifies.
     j.consent_accounts("offline-verifier-").await;
+    j.consent_accounts("offline-retry-").await;
     assert_eq!(j.wait("SELECT count(*) FROM task_acceptances", 4).await, 4);
     j.finish().await;
 }
@@ -724,7 +769,7 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
     let created = "SELECT count(*) FROM git_publication_events WHERE kind='pr_created'";
     assert_eq!(j.wait(created, 2).await, 2);
     j.expect(&[
-        ("SELECT count(*) FROM task_attempts", 3),
+        ("SELECT count(*) FROM task_attempts", 4),
         ("SELECT count(*) FROM coding_verifier_executions", 2),
         ("SELECT count(*) FROM coding_verifier_reports", 2),
         ("SELECT count(*) FROM coding_verifications", 2),
@@ -740,14 +785,14 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
         // Every launch has its own role and secret.
         (
             "SELECT count(DISTINCT json_extract(record,'$.workload.task_role')) FROM aws_launch_requests",
-            5,
+            6,
         ),
         (
             "SELECT count(DISTINCT json_extract(record,'$.bootstrap.secret')) FROM aws_launch_requests",
-            5,
+            6,
         ),
         // A verifier holds no worker credential.
-        ("SELECT count(*) FROM worker_credentials", 3),
+        ("SELECT count(*) FROM worker_credentials", 4),
         ("SELECT count(*) FROM git_publications", 2),
         (
             "SELECT count(*) FROM git_publications WHERE target_ref LIKE 'refs/heads/rolvya/%'",
@@ -784,8 +829,8 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
     }
     outputs.sort();
     // Worker and verifier share one reservation and one invoice of 3; the
-    // read-only leaf's is 2.
-    j.settled(3, 8).await;
+    // read-only leaf's failed attempt and its retry are 2 each.
+    j.settled(4, 10).await;
     // The journaled authority is re-read: the exact grant is current only inside
     // its inspection window, under current Owner consent to the verifier account.
     let op = HostOperator::open(j.config.clone()).await.unwrap();
@@ -856,6 +901,13 @@ async fn offline_installed_coding_work_is_independently_verified_accepted_and_pu
     };
     assert!(scope(&|_| {}).is_ok());
     assert!(scope(&|v| v["account_ref"] = "offline-aws-task-a".into()).is_err());
+    // A verifier account without a verifier, as a worker launch would be.
+    assert!(
+        scope(&|v| {
+            v.as_object_mut().unwrap().remove("verifier");
+        })
+        .is_err()
+    );
     assert!(scope(&|v| v["workload"]["memory_mib"] = 4096.into()).is_err());
     assert!(
         scope(&|v| {

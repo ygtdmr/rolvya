@@ -3,7 +3,7 @@
 //! qualification issuer are replaced; every record, MAC, budget, entitlement,
 //! consent, controller-check and lease decision is the production one.
 use super::{
-    super::offline::{OfflineAws, OfflineDistribution},
+    super::offline::{OfflineAws, OfflineDistribution, Purpose},
     *,
 };
 use crate::{
@@ -13,10 +13,11 @@ use crate::{
 
 /// The exact simulated account, workload and secret of this request's purpose.
 pub(in crate::controller_keys) fn simulated(r: &LaunchRequest) -> Result<(), E> {
-    let (task, verifier) = (&r.binding.task, r.verifier.is_some());
-    if r.account_ref != super::super::offline::purpose_account(&task.task_id, verifier)?
-        || r.workload != super::super::offline::purpose_workload(task, verifier)?
-        || r.bootstrap.secret != super::super::offline::purpose_secret(task, verifier)?
+    let task = &r.binding.task;
+    let purpose = Purpose::of(&r.account_ref, &task.task_id)?;
+    if (purpose == Purpose::Verifier) != r.verifier.is_some()
+        || r.workload != super::super::offline::purpose_workload(task, purpose)?
+        || r.bootstrap.secret != super::super::offline::purpose_secret(task, purpose)?
     {
         return Err(E::ScopeMismatch);
     }
@@ -30,8 +31,12 @@ pub(super) struct OfflineSeam {
 impl OfflineSeam {
     /// Replaces `LiveLaunchDisabled` for the exact simulated workload only.
     pub(super) fn current(&self, r: &LaunchRequest) -> Result<(), E> {
-        self.world
-            .known(&r.binding.task, r.verifier.is_some(), &r.workload)?;
+        let task = &r.binding.task;
+        self.world.known(
+            task,
+            Purpose::of(&r.account_ref, &task.task_id)?,
+            &r.workload,
+        )?;
         simulated(r)
     }
     pub(super) fn transport(&self) -> aws_smithy_runtime_api::client::http::SharedHttpClient {

@@ -50,11 +50,48 @@ const RUNTIME_SECONDS: u32 = 60;
 const BOOTSTRAP_SECONDS: i64 = 90;
 const VERIFIER_CONTAINER: &str = "verifier";
 const VERIFIER_PREFIX: &str = "offline-verifier-";
+const RETRY_PREFIX: &str = "offline-retry-";
+const WORKER_PREFIX: &str = "offline-aws-";
+
+/// What one enrollment is for. Each purpose has its own account reference, task
+/// role, secret and task definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::controller_keys) enum Purpose {
+    Worker,
+    /// The second attempt of a task that the kernel may retry.
+    Retry,
+    Verifier,
+}
+impl Purpose {
+    /// Derived from the exact account reference, never from a caller's claim.
+    pub(in crate::controller_keys) fn of(account: &EvidenceRef, task: &TaskId) -> Result<Self, E> {
+        [Self::Worker, Self::Retry, Self::Verifier]
+            .into_iter()
+            .find(|p| purpose_account(task, *p).is_ok_and(|a| a == *account))
+            .ok_or(E::ScopeMismatch)
+    }
+    fn parse(account: &str) -> Option<(Self, TaskId)> {
+        [
+            (Self::Worker, WORKER_PREFIX),
+            (Self::Retry, RETRY_PREFIX),
+            (Self::Verifier, VERIFIER_PREFIX),
+        ]
+        .into_iter()
+        .find_map(|(p, prefix)| Some((p, TaskId::new(account.strip_prefix(prefix)?).ok()?)))
+    }
+}
 
 /// One account enrollment per task: a task role and a bootstrap secret are
 /// exclusive to one attempt by schema, so an enrollment runs a single attempt.
 pub(crate) fn account_ref(task: &TaskId) -> Result<EvidenceRef, E> {
-    EvidenceRef::new(format!("offline-aws-{}", task.as_str())).map_err(|_| E::InvalidInput)
+    EvidenceRef::new(format!("{WORKER_PREFIX}{}", task.as_str())).map_err(|_| E::InvalidInput)
+}
+/// The retry's own enrollment. Refused for a task that is never retried.
+pub(crate) fn retry_account_ref(task: &TaskId) -> Result<EvidenceRef, E> {
+    if !crate::offline::retried(task) {
+        return Err(E::ScopeMismatch);
+    }
+    EvidenceRef::new(format!("{RETRY_PREFIX}{}", task.as_str())).map_err(|_| E::InvalidInput)
 }
 fn key(project: &ProjectId, task: &TaskId) -> String {
     super::super::hex(&Sha256::digest(
@@ -78,23 +115,44 @@ fn secret(task: &TaskRef, kind: &str) -> Result<SecretArn, E> {
 pub(crate) fn verifier_account_ref(task: &TaskId) -> Result<EvidenceRef, E> {
     EvidenceRef::new(format!("{VERIFIER_PREFIX}{}", task.as_str())).map_err(|_| E::InvalidInput)
 }
-pub(super) fn purpose_account(task: &TaskId, verifier: bool) -> Result<EvidenceRef, E> {
-    if verifier {
-        verifier_account_ref(task)
-    } else {
-        account_ref(task)
+pub(super) fn purpose_account(task: &TaskId, purpose: Purpose) -> Result<EvidenceRef, E> {
+    match purpose {
+        Purpose::Worker => account_ref(task),
+        Purpose::Retry => retry_account_ref(task),
+        Purpose::Verifier => verifier_account_ref(task),
     }
 }
-pub(super) fn purpose_secret(task: &TaskRef, verifier: bool) -> Result<SecretArn, E> {
-    secret(task, if verifier { "verifier" } else { "bootstrap" })
+pub(super) fn purpose_secret(task: &TaskRef, purpose: Purpose) -> Result<SecretArn, E> {
+    secret(
+        task,
+        match purpose {
+            Purpose::Worker => "bootstrap",
+            Purpose::Retry => "retry",
+            Purpose::Verifier => "verifier",
+        },
+    )
 }
-pub(super) fn purpose_workload(task: &TaskRef, verifier: bool) -> Result<FargateWorkload, E> {
-    let (project, id) = (&task.plan.project_id, &task.task_id);
-    if verifier {
-        verifier_workload(project, id)
-    } else {
-        workload(project, id)
+pub(super) fn purpose_workload(task: &TaskRef, purpose: Purpose) -> Result<FargateWorkload, E> {
+    workload_of(&task.plan.project_id, &task.task_id, purpose)
+}
+fn workload_of(project: &ProjectId, task: &TaskId, purpose: Purpose) -> Result<FargateWorkload, E> {
+    match purpose {
+        Purpose::Worker => workload(project, task),
+        Purpose::Retry => retry_workload(project, task),
+        Purpose::Verifier => verifier_workload(project, task),
     }
+}
+/// The worker's workload with its own task definition and role.
+fn retry_workload(project: &ProjectId, task: &TaskId) -> Result<FargateWorkload, E> {
+    retry_account_ref(task)?;
+    let k = key(project, task);
+    let mut w = workload(project, task)?;
+    w.task_definition = TaskDefinitionArn::parse(&format!(
+        "arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/offline-retry-{k}:1"
+    ))?;
+    w.task_role = RoleArn::parse(&format!("arn:aws:iam::{ACCOUNT}:role/offline/retry-{k}"))?;
+    w.validate()?;
+    Ok(w)
 }
 /// The measured executables of this host. Read, never executed, by the controller.
 pub(in crate::controller_keys::worker_auth) fn verifier_configuration(
@@ -200,6 +258,21 @@ pub(in crate::controller_keys) fn enrollment(
         valid_until,
     )
 }
+/// The second attempt's enrollment, for a task that the kernel may retry.
+pub(in crate::controller_keys) fn retry_enrollment(
+    project: &ProjectId,
+    task: &TaskId,
+    credential_version: i64,
+    valid_until: i64,
+) -> Result<AccountEnrollment, E> {
+    simulated_enrollment(
+        project,
+        retry_account_ref(task)?,
+        retry_workload(project, task)?,
+        credential_version,
+        valid_until,
+    )
+}
 /// The verifier's enrollment, for a task that has a verification policy.
 pub(in crate::controller_keys) fn verifier_enrollment(
     project: &ProjectId,
@@ -245,12 +318,12 @@ fn simulated_enrollment(
 }
 pub(in crate::controller_keys::worker_auth) fn allocation(
     task: &TaskRef,
-    verifier: bool,
+    purpose: Purpose,
     now: i64,
 ) -> Result<BootstrapAllocation, E> {
     Ok(BootstrapAllocation {
-        secret: purpose_secret(task, verifier)?,
-        task_role: purpose_workload(task, verifier)?.task_role,
+        secret: purpose_secret(task, purpose)?,
+        task_role: purpose_workload(task, purpose)?.task_role,
         expires_at: now + BOOTSTRAP_SECONDS,
     })
 }
@@ -332,10 +405,10 @@ impl OfflineAws {
     pub(super) fn known(
         &self,
         task: &TaskRef,
-        verifier: bool,
+        purpose: Purpose,
         w: &FargateWorkload,
     ) -> Result<(), E> {
-        if *w != purpose_workload(task, verifier)? {
+        if *w != purpose_workload(task, purpose)? {
             return Err(E::ScopeMismatch);
         }
         Ok(())
@@ -343,9 +416,9 @@ impl OfflineAws {
     pub(in crate::controller_keys::worker_auth) fn register(
         &self,
         task: &TaskRef,
-        verifier: bool,
+        purpose: Purpose,
     ) -> Result<(), E> {
-        let w = purpose_workload(task, verifier)?;
+        let w = purpose_workload(task, purpose)?;
         self.state()
             .definitions
             .insert(w.task_definition.as_str().into(), w);
@@ -685,9 +758,9 @@ impl RestrictedDistribution for OfflineDistribution {
     fn current(&self, p: &ProtectedDelivery, _: i64) -> Result<(), E> {
         let e = &p.execution;
         let task = &e.binding.task;
-        let verifier = e.account_ref == verifier_account_ref(&task.task_id)?;
-        self.world.known(task, verifier, &e.workload)?;
-        if p.secret != purpose_secret(task, verifier)? {
+        let purpose = Purpose::of(&e.account_ref, &task.task_id)?;
+        self.world.known(task, purpose, &e.workload)?;
+        if p.secret != purpose_secret(task, purpose)? {
             return Err(E::SecureDeliveryUnverified);
         }
         Ok(())
@@ -792,13 +865,7 @@ impl FargateIdentity {
                 .map_err(|_| E::Integrity)?;
             let account = EvidenceRef::new(row.try_get::<String, _>("account_ref")?)
                 .map_err(|_| E::Integrity)?;
-            let id = account.as_str();
-            let verifier = id.starts_with(VERIFIER_PREFIX);
-            let Some(task) = id
-                .strip_prefix(VERIFIER_PREFIX)
-                .or_else(|| id.strip_prefix("offline-aws-"))
-                .and_then(|t| TaskId::new(t).ok())
-            else {
+            let Some((purpose, task)) = Purpose::parse(account.as_str()) else {
                 continue;
             };
             let mut tx = self.guard.store.pool.begin().await?;
@@ -810,12 +877,7 @@ impl FargateIdentity {
             let enrolled = self.account_optional(&mut tx, &project, &account).await?;
             tx.commit().await?;
             let r = approved.enrollment;
-            let expected = if verifier {
-                verifier_workload(&project, &task)
-            } else {
-                workload(&project, &task)
-            };
-            if expected.ok().as_ref() != Some(&r.workload) {
+            if workload_of(&project, &task, purpose).ok().as_ref() != Some(&r.workload) {
                 continue;
             }
             let current = enrolled
@@ -852,7 +914,7 @@ mod tests {
         let execution = expected(task);
         ProtectedDelivery {
             format: 1,
-            secret: purpose_secret(&execution.binding.task, false).unwrap(),
+            secret: purpose_secret(&execution.binding.task, Purpose::Worker).unwrap(),
             version_id: "a".repeat(32),
             expires_at: execution.authorized_at + 90,
             execution,
@@ -885,7 +947,7 @@ mod tests {
         let target = "AmazonEC2ContainerServiceV20141113.RunTask";
         // Unregistered definition, real-looking key, and other services.
         assert!(c.answer(&request("offline-k", target, &body)).is_err());
-        world.register(&e.binding.task, false).unwrap();
+        world.register(&e.binding.task, Purpose::Worker).unwrap();
         assert!(
             c.answer(&request("AKIAIOSFODNN7EXAMPLE", target, &body))
                 .is_err()
@@ -935,44 +997,87 @@ mod tests {
     fn only_the_exact_simulated_workload_is_known() {
         let world = OfflineAws::default();
         let e = expected("task-a");
-        assert!(world.known(&e.binding.task, false, &e.workload).is_ok());
+        assert!(
+            world
+                .known(&e.binding.task, Purpose::Worker, &e.workload)
+                .is_ok()
+        );
         // Another task's role, and the protocol fixture's real-looking account.
         assert!(
             world
-                .known(&e.binding.task, false, &expected("task-b").workload)
+                .known(
+                    &e.binding.task,
+                    Purpose::Worker,
+                    &expected("task-b").workload
+                )
                 .is_err()
         );
         assert!(
             world
                 .known(
                     &e.binding.task,
-                    false,
+                    Purpose::Worker,
                     &fixture::expected("task-a").workload
                 )
                 .is_err()
         );
         let mut other = e.binding.task.clone();
         other.plan.project_id = ProjectId::new("another-project").unwrap();
-        assert!(world.known(&other, false, &e.workload).is_err());
+        assert!(world.known(&other, Purpose::Worker, &e.workload).is_err());
+    }
+    #[test]
+    fn only_the_retried_task_has_a_retry_scope_and_it_is_its_own() {
+        let e = expected("task-c");
+        let task = &e.binding.task;
+        let retry = purpose_workload(task, Purpose::Retry).unwrap();
+        assert_ne!(e.workload.task_role, retry.task_role);
+        assert_ne!(e.workload.task_definition, retry.task_definition);
+        assert_ne!(
+            purpose_secret(task, Purpose::Worker).unwrap(),
+            purpose_secret(task, Purpose::Retry).unwrap()
+        );
+        let world = OfflineAws::default();
+        assert!(world.known(task, Purpose::Retry, &retry).is_ok());
+        assert!(world.known(task, Purpose::Retry, &e.workload).is_err());
+        assert!(world.known(task, Purpose::Worker, &retry).is_err());
+        let purpose = |s: &str| Purpose::of(&EvidenceRef::new(s).unwrap(), &task.task_id).ok();
+        assert_eq!(purpose("offline-aws-task-c"), Some(Purpose::Worker));
+        assert_eq!(purpose("offline-retry-task-c"), Some(Purpose::Retry));
+        assert_eq!(purpose("offline-verifier-task-c"), Some(Purpose::Verifier));
+        for other in ["offline-retry-task-a", "offline-aws-task-a", "other-task-c"] {
+            assert_eq!(purpose(other), None, "{other}");
+        }
+        // The kernel never retries a coding leaf, so it has no second enrollment.
+        for task in ["task-a", "task-b"] {
+            let task = TaskId::new(task).unwrap();
+            assert!(retry_account_ref(&task).is_err());
+            assert!(retry_enrollment(&e.binding.task.plan.project_id, &task, 1, 100).is_err());
+            assert!(
+                Purpose::of(&EvidenceRef::new("offline-retry-task-a").unwrap(), &task).is_err()
+            );
+        }
     }
     #[test]
     fn a_verifier_has_its_own_scope_and_shares_one_reservation() {
         let e = expected("task-a");
         let task = &e.binding.task;
-        let (worker, verifier) = (&e.workload, purpose_workload(task, true).unwrap());
+        let (worker, verifier) = (
+            &e.workload,
+            purpose_workload(task, Purpose::Verifier).unwrap(),
+        );
         assert_ne!(worker.task_role, verifier.task_role);
         assert_ne!(worker.execution_role, verifier.execution_role);
         assert_ne!(worker.task_definition, verifier.task_definition);
         assert_ne!(worker.image, verifier.image);
         assert_ne!(
-            purpose_secret(task, false).unwrap(),
-            purpose_secret(task, true).unwrap()
+            purpose_secret(task, Purpose::Worker).unwrap(),
+            purpose_secret(task, Purpose::Verifier).unwrap()
         );
         // Neither purpose accepts the other's workload.
         let world = OfflineAws::default();
-        assert!(world.known(task, true, &verifier).is_ok());
-        assert!(world.known(task, true, worker).is_err());
-        assert!(world.known(task, false, &verifier).is_err());
+        assert!(world.known(task, Purpose::Verifier, &verifier).is_ok());
+        assert!(world.known(task, Purpose::Verifier, worker).is_err());
+        assert!(world.known(task, Purpose::Worker, &verifier).is_err());
         // A task without a verification policy has no verifier.
         let other = TaskId::new("task-c").unwrap();
         assert!(verifier_workload(&task.plan.project_id, &other).is_err());

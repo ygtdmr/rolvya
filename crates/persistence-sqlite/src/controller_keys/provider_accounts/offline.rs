@@ -67,8 +67,15 @@ impl EntitlementVerifier for OfflineVerifier {
                     .grant
                     .models
                     .iter()
-                    .flat_map(|model| crate::offline::TASKS.map(|task| (model, task)))
-                    .map(|(model, task)| ModelCapability {
+                    .flat_map(|model| {
+                        let workers = crate::offline::TASKS
+                            .into_iter()
+                            .map(|t| format!("offline-aws-{t}"));
+                        let retries =
+                            crate::offline::retried_tasks().map(|t| format!("offline-retry-{t}"));
+                        workers.chain(retries).map(move |account| (model, account))
+                    })
+                    .map(|(model, account)| ModelCapability {
                         model: model.clone(),
                         revision: "offline-v1".into(),
                         efforts: vec![Effort::Medium],
@@ -76,7 +83,7 @@ impl EntitlementVerifier for OfflineVerifier {
                         memory_mib: 512,
                         timeout_seconds: 3600,
                         infrastructure_provider: AWS_PROVIDER.into(),
-                        infrastructure_account: format!("offline-aws-{task}"),
+                        infrastructure_account: account,
                         pool: POOL.into(),
                         region: "offline-region".into(),
                         resource_class: "offline-class".into(),
