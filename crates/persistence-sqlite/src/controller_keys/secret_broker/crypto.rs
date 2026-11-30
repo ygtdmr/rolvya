@@ -39,9 +39,8 @@ fn key(out: &mut Vec<u8>, k: &KeyMetadata) {
     out.extend_from_slice(&k.key_version.to_be_bytes());
 }
 impl Envelope {
-    // Stable content-origin key metadata remains bound to the data. A future
-    // separately authorized wrapping revision can bind its own KEK without
-    // rewriting content AAD. This version only supports the current loaded KEK.
+    // Stable content-origin key metadata remains bound to the data. A rotation binds
+    // a newer KEK to the wrapped DEK and leaves the content and its AAD unchanged.
     pub(super) fn data_aad(&self) -> Vec<u8> {
         let mut a = Vec::with_capacity(640);
         a.extend_from_slice(b"rolvya/secret/content\0");
@@ -70,7 +69,7 @@ impl Envelope {
         {
             return Err(BrokerError::UnsupportedVersion);
         }
-        if self.origin != *k.metadata() || self.wrapping != *k.metadata() {
+        if self.origin != *k.metadata() || self.wrapping != *k.wrapping() {
             return Err(BrokerError::Integrity);
         }
         if self.ciphertext.len() < 16
@@ -131,14 +130,14 @@ pub(super) fn seal(
         envelope_version: 1,
         cipher: 1,
         origin: k.metadata().clone(),
-        wrapping: k.metadata().clone(),
+        wrapping: k.wrapping().clone(),
         data_nonce: dn,
         wrap_nonce: wn,
         wrapped: vec![],
         ciphertext: vec![],
     };
     e.ciphertext = encrypt(&dek, &dn, &e.data_aad(), &value.0)?;
-    e.wrapped = encrypt(&k.material, &wn, &e.wrap_aad(), dek.as_ref())?;
+    e.wrapped = encrypt(k.wrapping_material(), &wn, &e.wrap_aad(), dek.as_ref())?;
     Ok(e)
 }
 pub(super) fn open(k: &ControllerKey, e: &Envelope) -> Result<SecretValue, BrokerError> {
@@ -151,14 +150,64 @@ pub(super) fn open(k: &ControllerKey, e: &Envelope) -> Result<SecretValue, Broke
         &e.ciphertext,
     )?))
 }
+/// Wraps the same data key under the next KEK. Content, its nonce and its AAD are
+/// untouched, and the content must still authenticate before and after.
+pub(super) fn rewrap(
+    current: &ControllerKey,
+    next: &ControllerKey,
+    e: &Envelope,
+    nonce: [u8; 24],
+) -> Result<Envelope, BrokerError> {
+    drop(open(current, e)?);
+    if nonce == e.wrap_nonce || nonce == e.data_nonce {
+        return Err(BrokerError::Randomness);
+    }
+    let dek = unwrap(current, e)?;
+    let mut out = e.clone();
+    out.wrapping = next.wrapping().clone();
+    out.wrap_nonce = nonce;
+    out.wrapped = encrypt(
+        next.wrapping_material(),
+        &nonce,
+        &out.wrap_aad(),
+        dek.as_ref(),
+    )?;
+    drop(open(next, &out)?);
+    Ok(out)
+}
 pub(super) fn unwrap(k: &ControllerKey, e: &Envelope) -> Result<Zeroizing<[u8; 32]>, BrokerError> {
-    let raw = decrypt(&k.material, &e.wrap_nonce, &e.wrap_aad(), &e.wrapped)?;
+    let raw = decrypt(
+        k.wrapping_material(),
+        &e.wrap_nonce,
+        &e.wrap_aad(),
+        &e.wrapped,
+    )?;
     if raw.len() != 32 {
         return Err(BrokerError::Integrity);
     }
     let mut dek = Zeroizing::new([0u8; 32]);
     dek.copy_from_slice(&raw);
     Ok(dek)
+}
+/// The same step for records whose wrap AAD does not name the KEK.
+pub(in crate::controller_keys) fn rewrap_dek(
+    current: &ControllerKey,
+    next: &ControllerKey,
+    nonces: (&[u8; 24], &[u8; 24]),
+    aad: &[u8],
+    wrapped: &[u8],
+) -> Result<([u8; 24], Vec<u8>), BrokerError> {
+    let (data, wrap) = nonces;
+    let dek = decrypt(current.wrapping_material(), wrap, aad, wrapped)?;
+    let nonce = *os_random::<24>()?;
+    if nonce == *wrap || nonce == *data {
+        return Err(BrokerError::Randomness);
+    }
+    let out = encrypt(next.wrapping_material(), &nonce, aad, &dek)?;
+    if *decrypt(next.wrapping_material(), &nonce, aad, &out)? != *dek {
+        return Err(BrokerError::Integrity);
+    }
+    Ok((nonce, out))
 }
 pub(super) fn commitment(
     k: &ControllerKey,

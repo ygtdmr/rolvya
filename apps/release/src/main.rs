@@ -40,7 +40,7 @@ fn run() -> files::Result<()> {
             manifest::verify(p(1),&args[2])?;
             // No public report import, Boolean override, or synthetic grant. A journey
             // report does not change this: mandatory scope is still missing.
-            return Err("offline release acceptance blocked: mandatory scope evidence of RC-07, RC-08 and RC-09 incomplete; see COVERAGE.json and EVIDENCE.json".into());
+            return Err("offline release acceptance blocked: mandatory scope evidence of RC-07 and RC-09 incomplete; see COVERAGE.json and EVIDENCE.json".into());
         },
         _=>return Err("usage: rolvya-release seal SOURCE DIST | verify DIST MANIFEST_SHA256 | archive SOURCE DIST MANIFEST_SHA256 NEW_ARCHIVE | verify-archive DIST MANIFEST_SHA256 ARCHIVE | coverage SOURCE | installed-prefix DIST MANIFEST_SHA256 | installed-journey SOURCE DIST MANIFEST_SHA256 (feature journey) | require-offline DIST MANIFEST_SHA256".into()),
     }

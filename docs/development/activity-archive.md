@@ -1,6 +1,6 @@
 ---
 title: Activity Archive and Audit Checkpoints
-status: RC-06 implemented, not merged
+status: RC-06 implemented, merged in PR 80
 issue: https://github.com/ygtdmr/rolvya/issues/50
 ---
 

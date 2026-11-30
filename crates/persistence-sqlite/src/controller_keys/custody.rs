@@ -12,6 +12,17 @@ use std::{
 use zeroize::Zeroizing;
 pub(super) const KEY: &str = "controller.kek";
 const TEMPORARY: &str = ".controller.kek.pending";
+/// Version 1 keeps its original name; every later version has its own file.
+fn key_name(version: u64) -> String {
+    if version == super::KEY_VERSION {
+        KEY.to_owned()
+    } else {
+        format!("{KEY}.v{version}")
+    }
+}
+fn temporary_name(version: u64) -> String {
+    format!(".{}.pending", key_name(version))
+}
 const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -255,12 +266,14 @@ impl Directory {
     }
     pub(super) fn read(
         &self,
+        version: u64,
         boundary: impl Fn(Boundary) -> Result<(), Error>,
     ) -> Result<Zeroizing<[u8; FILE_BYTES]>, Error> {
+        let key = key_name(version);
         self.validate()?;
         let fd = fs::openat(
             &self.fd,
-            KEY,
+            key.as_str(),
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
@@ -292,7 +305,8 @@ impl Directory {
         }
         boundary(Boundary::ReadComplete)?;
         let after = fs::fstat(&file).map_err(io_error)?;
-        let named = fs::statat(&self.fd, KEY, AtFlags::SYMLINK_NOFOLLOW).map_err(io_error)?;
+        let named =
+            fs::statat(&self.fd, key.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io_error)?;
         check_key(&after, self.owner)?;
         if identity(&before) != identity(&named)
             || identity(&before) != identity(&after)
@@ -307,15 +321,32 @@ impl Directory {
         self.validate()?;
         Ok(bytes)
     }
+    /// Removes an unfinished publication. A temporary file was never the published
+    /// key, so nothing can be encrypted under it. The caller holds the custody lock.
+    pub(super) fn discard_unpublished(&self, version: u64) -> Result<(), Error> {
+        let temporary = temporary_name(version);
+        self.validate()?;
+        match fs::statat(&self.fd, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Err(rustix::io::Errno::NOENT) => return Ok(()),
+            Err(e) => return Err(io_error(e)),
+            Ok(stat) => check_key(&stat, self.owner)?,
+        }
+        fs::unlinkat(&self.fd, temporary.as_str(), AtFlags::empty()).map_err(io_error)?;
+        fs::fsync(&self.fd).map_err(io_error)?;
+        self.validate()
+    }
+    /// Exclusive: an existing key file is never replaced.
     pub(super) fn publish(
         &self,
+        version: u64,
         bytes: &[u8; FILE_BYTES],
         boundary: impl Fn(Boundary) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        let (key, temporary) = (key_name(version), temporary_name(version));
         self.validate()?;
         let fd = fs::openat(
             &self.fd,
-            TEMPORARY,
+            temporary.as_str(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::RUSR | Mode::WUSR,
         )
@@ -330,15 +361,23 @@ impl Directory {
         self.validate()?;
         let stat = fs::fstat(&file).map_err(io_error)?;
         check_key(&stat, self.owner)?;
-        let named = fs::statat(&self.fd, TEMPORARY, AtFlags::SYMLINK_NOFOLLOW).map_err(io_error)?;
+        let named = fs::statat(&self.fd, temporary.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(io_error)?;
         if identity(&stat) != identity(&named) || stat.st_size != FILE_BYTES as i64 {
             return Err(Error::UnsafePath);
         }
         boundary(Boundary::BeforePublication)?;
-        fs::renameat_with(&self.fd, TEMPORARY, &self.fd, KEY, RenameFlags::NOREPLACE)
-            .map_err(io_error)?;
+        fs::renameat_with(
+            &self.fd,
+            temporary.as_str(),
+            &self.fd,
+            key.as_str(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(io_error)?;
         fs::fsync(&self.fd).map_err(io_error)?;
-        let named = fs::statat(&self.fd, KEY, AtFlags::SYMLINK_NOFOLLOW).map_err(io_error)?;
+        let named =
+            fs::statat(&self.fd, key.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io_error)?;
         if identity(&stat) != identity(&named) {
             return Err(Error::UnsafePath);
         }

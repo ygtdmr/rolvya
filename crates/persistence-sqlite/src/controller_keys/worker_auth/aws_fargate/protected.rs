@@ -4,9 +4,11 @@ use super::super::{BootstrapSecret, random};
 use super::{AwsIdentityError as E, PossessionChallenge};
 use crate::controller_keys::{
     ControllerKey,
-    secret_broker::crypto::{decrypt, encrypt},
+    rewrap::{PAGE, RewrapError},
+    secret_broker::crypto::{decrypt, encrypt, rewrap_dek},
 };
 use sha2::{Digest, Sha256};
+use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use zeroize::Zeroizing;
 pub(super) struct Envelope {
     pub dn: [u8; 24],
@@ -47,8 +49,13 @@ pub(super) fn seal(
     }
     let a = aad(k, c)?;
     let ciphertext = encrypt(&d, &dn, &a, s.0.0.as_bytes()).map_err(|_| E::Integrity)?;
-    let wrapped =
-        encrypt(&k.material, &wn, &wrap(&a, &dn, &ciphertext), &d[..]).map_err(|_| E::Integrity)?;
+    let wrapped = encrypt(
+        k.wrapping_material(),
+        &wn,
+        &wrap(&a, &dn, &ciphertext),
+        &d[..],
+    )
+    .map_err(|_| E::Integrity)?;
     Ok(Envelope {
         dn,
         wn,
@@ -66,7 +73,7 @@ pub(super) fn open(
     }
     let a = aad(k, c)?;
     let dek = decrypt(
-        &k.material,
+        k.wrapping_material(),
         &e.wn,
         &wrap(&a, &e.dn, &e.ciphertext),
         &e.wrapped,
@@ -93,8 +100,13 @@ pub(super) fn seal_verifier(k: &ControllerKey, request: &str, plain: &[u8]) -> R
     }
     let a = verifier_aad(k, request)?;
     let ciphertext = encrypt(&d, &dn, &a, plain).map_err(|_| E::Integrity)?;
-    let wrapped =
-        encrypt(&k.material, &wn, &wrap(&a, &dn, &ciphertext), &d[..]).map_err(|_| E::Integrity)?;
+    let wrapped = encrypt(
+        k.wrapping_material(),
+        &wn,
+        &wrap(&a, &dn, &ciphertext),
+        &d[..],
+    )
+    .map_err(|_| E::Integrity)?;
     Ok(Envelope {
         dn,
         wn,
@@ -112,7 +124,7 @@ pub(super) fn open_verifier(
     }
     let a = verifier_aad(k, request)?;
     let dek = decrypt(
-        &k.material,
+        k.wrapping_material(),
         &e.wn,
         &wrap(&a, &e.dn, &e.ciphertext),
         &e.wrapped,
@@ -140,4 +152,131 @@ fn verifier_aad(k: &ControllerKey, request: &str) -> Result<Vec<u8>, E> {
         a.extend_from_slice(v);
     }
     Ok(a)
+}
+
+fn envelope(r: &SqliteRow, wrapped: &str) -> Result<Envelope, RewrapError> {
+    let nonce = |name: &str| -> Result<[u8; 24], RewrapError> {
+        r.try_get::<Vec<u8>, _>(name)?
+            .try_into()
+            .map_err(|_| RewrapError)
+    };
+    Ok(Envelope {
+        dn: nonce("data_nonce")?,
+        wn: nonce("wrap_nonce")?,
+        wrapped: r.try_get(wrapped)?,
+        ciphertext: r.try_get("ciphertext")?,
+    })
+}
+fn rewrap(
+    current: &ControllerKey,
+    next: &ControllerKey,
+    aad: &[u8],
+    e: &Envelope,
+) -> Result<Envelope, RewrapError> {
+    let (wn, wrapped) = rewrap_dek(
+        current,
+        next,
+        (&e.dn, &e.wn),
+        &wrap(aad, &e.dn, &e.ciphertext),
+        &e.wrapped,
+    )
+    .map_err(|_| RewrapError)?;
+    Ok(Envelope {
+        dn: e.dn,
+        wn,
+        wrapped,
+        ciphertext: e.ciphertext.clone(),
+    })
+}
+/// Every retained proof, whatever its state. The record and its MAC do not change.
+pub(in crate::controller_keys) async fn rewrap_challenges(
+    c: &mut SqliteConnection,
+    current: &ControllerKey,
+    next: Option<&ControllerKey>,
+) -> Result<u64, RewrapError> {
+    let (mut done, mut last) = (0, i64::MIN);
+    loop {
+        let rows = sqlx::query("SELECT rowid AS position,record,key_id,key_version,data_nonce,wrap_nonce,wrapped_dek,ciphertext FROM aws_protected_challenges WHERE rowid>? ORDER BY rowid LIMIT ?")
+            .bind(last)
+            .bind(PAGE)
+            .fetch_all(&mut *c)
+            .await?;
+        if rows.is_empty() {
+            return Ok(done);
+        }
+        for r in rows {
+            last = r.try_get("position")?;
+            if r.try_get::<Vec<u8>, _>("key_id")? != current.wrapping().key.0
+                || r.try_get::<i64, _>("key_version")? != current.wrapping().key_version as i64
+            {
+                return Err(RewrapError);
+            }
+            let challenge: PossessionChallenge =
+                serde_json::from_str(r.try_get("record")?).map_err(|_| RewrapError)?;
+            let e = envelope(&r, "wrapped_dek")?;
+            drop(open(current, &challenge, &e).map_err(|_| RewrapError)?);
+            if let Some(next) = next {
+                let aad = aad(current, &challenge).map_err(|_| RewrapError)?;
+                let e = rewrap(current, next, &aad, &e)?;
+                drop(open(next, &challenge, &e).map_err(|_| RewrapError)?);
+                let n = sqlx::query("UPDATE aws_protected_challenges SET key_id=?,key_version=?,wrap_nonce=?,wrapped_dek=? WHERE rowid=?")
+                    .bind(next.wrapping().key.0.as_slice())
+                    .bind(next.wrapping().key_version as i64)
+                    .bind(e.wn.as_slice())
+                    .bind(e.wrapped)
+                    .bind(last)
+                    .execute(&mut *c)
+                    .await?
+                    .rows_affected();
+                if n != 1 {
+                    return Err(RewrapError);
+                }
+            }
+            done += 1;
+        }
+    }
+}
+/// Protected verifier copies. Their identity is the recorded launch request digest.
+pub(in crate::controller_keys) async fn rewrap_verifiers(
+    c: &mut SqliteConnection,
+    current: &ControllerKey,
+    next: Option<&ControllerKey>,
+) -> Result<u64, RewrapError> {
+    let (mut done, mut last) = (0, i64::MIN);
+    loop {
+        let rows = sqlx::query("SELECT b.rowid AS position,b.data_nonce,b.wrap_nonce,b.wrapped,b.ciphertext,b.wrap_key_version,l.request_digest FROM aws_verifier_bootstrap b JOIN aws_launch_requests l USING(project_id,attempt_id,purpose) WHERE b.rowid>? ORDER BY b.rowid LIMIT ?")
+            .bind(last)
+            .bind(PAGE)
+            .fetch_all(&mut *c)
+            .await?;
+        if rows.is_empty() {
+            return Ok(done);
+        }
+        for r in rows {
+            last = r.try_get("position")?;
+            if r.try_get::<i64, _>("wrap_key_version")? != current.wrapping().key_version as i64 {
+                return Err(RewrapError);
+            }
+            let request: String = r.try_get("request_digest")?;
+            let e = envelope(&r, "wrapped")?;
+            drop(open_verifier(current, &request, &e).map_err(|_| RewrapError)?);
+            if let Some(next) = next {
+                let aad = verifier_aad(current, &request).map_err(|_| RewrapError)?;
+                let e = rewrap(current, next, &aad, &e)?;
+                drop(open_verifier(next, &request, &e).map_err(|_| RewrapError)?);
+                let n = sqlx::query("UPDATE aws_verifier_bootstrap SET wrap_key_version=?,wrap_nonce=?,wrapped=? WHERE rowid=?")
+                    .bind(next.wrapping().key_version as i64)
+                    .bind(e.wn.as_slice())
+                    .bind(e.wrapped)
+                    .bind(last)
+                    .execute(&mut *c)
+                    .await?
+                    .rows_affected();
+                if n != 1 {
+                    return Err(RewrapError);
+                }
+            }
+            done += 1;
+        }
+    }
 }

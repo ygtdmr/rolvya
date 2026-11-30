@@ -923,6 +923,83 @@ async fn native_post_publication_sql_failure_cannot_erase_the_external_retry_bou
     assert_eq!(n.credentials().await, 0);
 }
 #[tokio::test]
+async fn key_rotation_keeps_a_pending_proof_usable_and_denies_the_older_key() {
+    let n = NativeFixture::new().await;
+    let c = n.prepare().await;
+    let material = n.material(&c).await;
+    let record = async || {
+        sqlx::query_as::<_, (i64, Vec<u8>, Vec<u8>, Vec<u8>, i64)>(
+            "SELECT key_version,wrapped_dek,record_mac,ciphertext,revision FROM aws_protected_challenges",
+        )
+        .fetch_one(&n.f.store.pool)
+        .await
+        .unwrap()
+    };
+    let before = record().await;
+    let moved = crate::controller_keys::operations::tests::rotate_fixture(&n.f.bootstrap).await;
+    assert!(moved >= 1);
+    let after = record().await;
+    assert_eq!((before.0, after.0), (1, 2));
+    assert_ne!(before.1, after.1);
+    assert_eq!(
+        (&before.2, &before.3, before.4),
+        (&after.2, &after.3, after.4)
+    );
+    for sql in [
+        "UPDATE aws_protected_challenges SET wrapped_dek=randomblob(48),wrap_nonce=randomblob(24)",
+        "UPDATE aws_protected_challenges SET key_version=1",
+    ] {
+        assert!(sqlx::query(sql).execute(&n.f.store.pool).await.is_err());
+    }
+    let (url, stop, join) = listen(n.server.clone()).await;
+    let mut client = n.f.cert.client(&url);
+    assert!(
+        material
+            .authenticate(&mut client, RequestId::new("stale-key").unwrap())
+            .await
+            .is_err()
+    );
+    assert_eq!(n.credentials().await, 0);
+    stop.send(()).unwrap();
+    join.await.unwrap();
+    // A restarted controller holds the active key and consumes the same proof once.
+    let registry = crate::controller_keys::provider_accounts::fixture_registry_for(
+        &n.f.bootstrap,
+        synthetic::T,
+        AWS_PROVIDER,
+        "aws-account-a",
+    )
+    .await;
+    let policy = Arc::new(registry.policy(super::aws::AwsAuthority::default()));
+    let (mut server, _) = n.f.server().await;
+    let (identity, _) = native::fixture::open(
+        &n.f.bootstrap,
+        policy.clone(),
+        n.f.clock.clone(),
+        &n.expected,
+        n.http.http(),
+    )
+    .await;
+    let service = secure_fixture::service(identity, n.world.clone());
+    let state = Arc::get_mut(&mut server).unwrap();
+    state.security.policy = policy;
+    state.security.identity = Arc::new(native::PossessionIdentity {
+        service: service.clone(),
+        transport: state.transport.clone(),
+    });
+    state.secure_fargate = Some(service);
+    let (url, stop, join) = listen(server).await;
+    let mut client = n.f.cert.client(&url);
+    n.material(&c)
+        .await
+        .authenticate(&mut client, RequestId::new("after-rotation").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(n.credentials().await, 1);
+    stop.send(()).unwrap();
+    join.await.unwrap();
+}
+#[tokio::test]
 async fn native_envelope_is_bound_to_actual_key_scope_and_independent_randomness() {
     let n = NativeFixture::new().await;
     let other = NativeFixture::new().await;

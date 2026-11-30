@@ -388,6 +388,31 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             println!("{}", op.retain_backups().await?);
             Ok(())
         }
+        // RC-08: approved steps of a key rotation. Stop the service first.
+        ("prepare-key-rotation", 3) => {
+            let step = match args[2].as_str() {
+                "stage" => RotationStep::Stage,
+                "activate" => RotationStep::Activate,
+                "abandon" => RotationStep::Abandon,
+                _ => return Err(OperationError::InvalidConfiguration),
+            };
+            println!(
+                "{}",
+                serde_json::to_string(&op.prepare_key_rotation(step).await?)
+                    .map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
+        }
+        ("rotate-key", 2) => {
+            let v: SetupInput = serde_json::from_slice(&input(4096)?)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            println!(
+                "{}",
+                serde_json::to_string(&op.rotate_key(&v.request, &v.sha256).await?)
+                    .map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
+        }
         ("export-kit", 3) => {
             op.export_recovery_kit(Path::new(&args[2]), &input(32)?)
                 .await

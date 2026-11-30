@@ -242,6 +242,57 @@ async fn received() -> (Fixture, LeaseRef, fv::fixture::Execution) {
     (f, leases[0].clone(), v)
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn key_rotation_moves_the_protected_verifier_copy_and_denies_the_older_key() {
+    use crate::controller_keys::operations::tests::rotate_fixture;
+    let (f, l, mut v) = received().await;
+    v.adapter
+        .launch_verifier(&l, f.clock.as_ref())
+        .await
+        .unwrap();
+    v.distribution(&l).await;
+    let copy = async || {
+        sqlx::query_as::<_, (i64, Vec<u8>, Vec<u8>)>(
+            "SELECT wrap_key_version,wrapped,ciphertext FROM aws_verifier_bootstrap",
+        )
+        .fetch_one(&f.store.pool)
+        .await
+        .unwrap()
+    };
+    let before = copy().await;
+    // The fixture also opens every moved record again through the production path.
+    for version in [2, 3] {
+        rotate_fixture(&f.bootstrap).await;
+        let after = copy().await;
+        assert_eq!(after.0, version);
+        assert_ne!(before.1, after.1);
+        assert_eq!(before.2, after.2);
+    }
+    assert!(v.adapter.authorize_verifier(&l).await.is_err());
+    assert_eq!(f.count("coding_verifier_executions").await, 0);
+    let custody = "immutable verifier custody";
+    for (sql, reason) in [
+        (
+            "UPDATE aws_verifier_bootstrap SET wrapped=randomblob(48),wrap_nonce=randomblob(24)",
+            custody,
+        ),
+        (
+            "UPDATE aws_verifier_bootstrap SET wrap_key_version=4,wrapped=randomblob(48),wrap_nonce=randomblob(24)",
+            custody,
+        ),
+        (
+            "UPDATE aws_verifier_bootstrap SET ciphertext=randomblob(length(ciphertext))",
+            custody,
+        ),
+        (
+            "INSERT INTO aws_verifier_bootstrap SELECT project_id,'other',purpose,data_nonce,wrap_nonce,wrapped,ciphertext,1 FROM aws_verifier_bootstrap",
+            "stale wrapping key",
+        ),
+    ] {
+        let error = sqlx::query(sql).execute(&f.store.pool).await.unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fargate_verifier_lost_launch_response_never_relaunches_or_releases_holds() {
     let (f, l, v) = received().await;
     let before = f.store.financial_snapshot(&f.project).await.unwrap();

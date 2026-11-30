@@ -37,6 +37,8 @@ The [separate technical crypto/bootstrap proposal](secret-broker-cryptography-bo
 
 ## Proposal B — safe versioned rotation
 
+Implemented for the KEK by RC-08; see [key rotation](../operations/key-rotation.md) for the approved choices and limits.
+
 1. Rotate on verified compromise/suspected exposure and planned maintenance under a documented future lifecycle policy; **do not automatically rotate on every startup** or set an arbitrary calendar interval without evidence.
 2. Require fresh Owner-authorized, auditable approval for a privileged rotation request; rate-limit and serialize rotation attempts. Use the **approved separately generated DEKs and root KEK** (ADR 0047) with versioned ciphertext to minimize bulk rewrites; exact cryptographic envelope layout remains open.
 3. Acquire/write new key material safely, preserve required decryptability of existing and archived encrypted records, use durable checkpoints/transactions and perform staged re-encryption/rewrapping with validation. Keep the prior protected key version only for the explicitly necessary restore/read window; do not silently destroy retained backups' required keys.

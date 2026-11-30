@@ -15,6 +15,7 @@ mod offline;
 pub(crate) mod operator;
 mod qualification;
 mod recovery;
+mod rotation;
 pub use qualification::{
     AccountInspection, ExposureInspection, QualificationInspection, QualificationRevocation,
 };
@@ -25,6 +26,7 @@ pub use backup::{
 pub use config::{ActivityConfig, DeploymentConfig};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};
 pub use recovery::RestoreReceipt;
+pub use rotation::{RotationReceipt, RotationStep};
 pub use service::asset_digest;
 pub use service::{ControllerService, Readiness};
 use sha2::{Digest, Sha256};

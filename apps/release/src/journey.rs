@@ -18,7 +18,7 @@ use std::{
 };
 
 /// Every stage of a complete run, in order. A run that ends early is a failure.
-pub const STAGES: [&str; 16] = [
+pub const STAGES: [&str; 17] = [
     "installation-from-empty-disk",
     "host-intakes",
     "password-login-and-binding",
@@ -35,6 +35,7 @@ pub const STAGES: [&str; 16] = [
     "activity-archived-signed-and-owner-readable",
     "orderly-stop-without-plaintext-credentials",
     "altered-activity-evidence-detected",
+    "key-rotated-and-older-backup-restored",
 ];
 
 /// What the run measured. No identifier, path, credential or output.
@@ -265,6 +266,9 @@ impl<'a> Installation<'a> {
             "activity",
             "checkpoints",
             "signing",
+            "kit",
+            "restored-data",
+            "restored-keys",
         ] {
             fs::DirBuilder::new()
                 .mode(0o700)
@@ -889,22 +893,9 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
     db.close().await;
     p.pass("activity-archived-signed-and-owner-readable")?;
     // Orderly stop, and no plaintext credential anywhere on the data disk.
-    let pid = service.0.id();
-    let peak = peak_rss_kib(pid);
+    let peak = peak_rss_kib(service.0.id());
     ensure!(peak > 0, "service memory unavailable");
-    let target = rustix::process::Pid::from_raw(pid as i32).ok_or("process")?;
-    rustix::process::kill_process(target, rustix::process::Signal::TERM).map_err(failed("stop"))?;
-    let mut log = String::new();
-    service
-        .0
-        .stdout
-        .take()
-        .ok_or("service output")?
-        .read_to_string(&mut log)
-        .map_err(failed("service output"))?;
-    let status = service.0.wait().map_err(failed("service exit"))?;
-    ensure!(status.success(), "{log}");
-    ensure!(log.contains("\"offline_validation_profile\""), "{log}");
+    stop(&mut service)?;
     for entry in fs::read_dir(i.root.path().join("data")).map_err(failed("data"))? {
         let path = entry.map_err(failed("data"))?.path();
         let bytes = fs::read(path).map_err(failed("data"))?;
@@ -949,5 +940,114 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
         host(b, &["verify-activity", c], b"")?;
     }
     p.pass("altered-activity-evidence-detected")?;
+    rotate_and_restore(&i).await?;
+    p.pass("key-rotated-and-older-backup-restored")?;
     Ok(peak)
+}
+/// Host commands only, with the service stopped: a key rotation that needs a verified
+/// kit, an ordinary start under the new key, and the restore of a backup made before
+/// the rotation with a kit made during it.
+async fn rotate_and_restore(i: &Installation<'_>) -> Outcome<()> {
+    let (b, c) = (i.binary, i.config.as_str());
+    let path = |s: &str| i.root.path().join(s);
+    let text = |p: &Path| p.to_str().unwrap_or_default().to_owned();
+    let rotate = |step: &str| -> Outcome<Value> {
+        let r: Value = serde_json::from_slice(&host(b, &["prepare-key-rotation", c, step], b"")?)
+            .map_err(failed("rotation"))?;
+        host_json(
+            b,
+            &["rotate-key", c],
+            &json!({"request":r["id"],"sha256":r["sha256"]}),
+        )
+    };
+    let backup: Value = serde_json::from_slice(&host(b, &["backup", c, "daily"], b"")?)
+        .map_err(failed("backup"))?;
+    let wrapped = async |version: i64| -> Outcome<i64> {
+        let db = i.database().await?;
+        let n = sqlx::query_scalar("SELECT count(*) FROM secret_versions WHERE wrap_key_version=?")
+            .bind(version)
+            .fetch_one(&db)
+            .await
+            .map_err(failed("query"));
+        db.close().await;
+        n
+    };
+    let records = wrapped(1).await?;
+    ensure!(records > 0, "no encrypted record");
+    rotate("stage")?;
+    ensure!(rotate("activate").is_err(), "activated without a kit");
+    let secret = path("signing/recovery.secret");
+    host(b, &["generate-secret", &text(&secret)], b"")?;
+    let secret = fs::read(secret).map_err(failed("secret"))?;
+    let kit = text(&path("kit/emergency.rvkit"));
+    host(b, &["export-kit", c, &kit], &secret)?;
+    let receipt = rotate("activate")?;
+    ensure!(
+        receipt["key_version"] == 2
+            && receipt["rewrapped"].as_i64() >= Some(records)
+            && receipt["log_truncated"] == true,
+        "{receipt}"
+    );
+    ensure!(
+        wrapped(1).await? == 0 && wrapped(2).await? == records,
+        "records not moved"
+    );
+    // An ordinary start reads the new key without any approval or recovery secret.
+    let mut service = i.serve()?;
+    i.login()
+        .await?
+        .get(&format!("{BASE}/activity-archive"))
+        .await?;
+    stop(&mut service)?;
+    let mut restored: Value =
+        serde_json::from_slice(&fs::read(&i.config).map_err(failed("configuration"))?)
+            .map_err(failed("configuration"))?;
+    restored["database"] = json!(path("restored-data/controller.sqlite"));
+    restored["custody"] = json!(path("restored-keys"));
+    let target = path("config/restored.json");
+    private(
+        &target,
+        &serde_json::to_vec(&restored).map_err(failed("configuration"))?,
+    )?;
+    let target = text(&target);
+    let id = backup["id"].as_str().ok_or("backup identifier")?;
+    host(
+        b,
+        &["restore-db", &target, &text(&path("backups")), id],
+        b"",
+    )?;
+    ensure!(
+        host(b, &["recover-key", &target, &kit], &[0; 32]).is_err(),
+        "recovered with another secret"
+    );
+    let recovered: Value =
+        serde_json::from_slice(&host(b, &["recover-key", &target, &kit], &secret)?)
+            .map_err(failed("recovery"))?;
+    ensure!(recovered["key_recovered"] == true, "{recovered}");
+    let readiness: Value = serde_json::from_slice(&host(b, &["readiness", &target], b"")?)
+        .map_err(failed("readiness"))?;
+    ensure!(
+        readiness["controller_key_loaded"] == true
+            && readiness["external_reconciliation_required"] == true
+            && readiness["billable_execution_allowed"] == false,
+        "{readiness}"
+    );
+    Ok(())
+}
+/// Orderly stop; the log must name the offline profile.
+fn stop(service: &mut Service) -> Outcome<()> {
+    let target = rustix::process::Pid::from_raw(service.0.id() as i32).ok_or("process")?;
+    rustix::process::kill_process(target, rustix::process::Signal::TERM).map_err(failed("stop"))?;
+    let mut log = String::new();
+    service
+        .0
+        .stdout
+        .take()
+        .ok_or("service output")?
+        .read_to_string(&mut log)
+        .map_err(failed("service output"))?;
+    let status = service.0.wait().map_err(failed("service exit"))?;
+    ensure!(status.success(), "{log}");
+    ensure!(log.contains("\"offline_validation_profile\""), "{log}");
+    Ok(())
 }

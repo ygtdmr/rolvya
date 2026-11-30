@@ -562,15 +562,7 @@ impl Fixture {
             .unwrap()
     }
     pub(super) async fn reopened(&self) -> HumanAuth {
-        let store = PlanStore::open(&self.path).await.unwrap();
-        let bootstrap = ControllerBootstrap::open(
-            store,
-            &self.keys,
-            super::super::ServiceIdentity::current(),
-            &[],
-        )
-        .await
-        .unwrap();
+        let bootstrap = self.bootstrap().await;
         let mut a = HumanAuth::open(&bootstrap).await.unwrap();
         a.passwords = PasswordEngine::synthetic();
         a.authority = self.authority.clone();
@@ -579,6 +571,16 @@ impl Fixture {
         a.delivery = self.mail.clone();
         a.clock = self.clock.clone();
         a
+    }
+    pub(super) async fn bootstrap(&self) -> ControllerBootstrap {
+        ControllerBootstrap::open(
+            PlanStore::open(&self.path).await.unwrap(),
+            &self.keys,
+            super::super::ServiceIdentity::current(),
+            &[],
+        )
+        .await
+        .unwrap()
     }
 }
 #[test]

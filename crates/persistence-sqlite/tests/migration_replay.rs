@@ -49,7 +49,7 @@ async fn migrations_replay_reopen_and_consistent_snapshot_restore() {
             .fetch_one(&raw)
             .await
             .unwrap(),
-        26
+        27
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT sqlite_version()")
@@ -123,7 +123,7 @@ async fn failed_migration_rolls_back_ddl_and_data() {
     let f = Fixture::new().await;
     let raw = f.raw().await;
     let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(scripts.path().join("0027_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
+    std::fs::write(scripts.path().join("0028_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
     // Replay real migrations, then verify failing v27 executes and rolls back atomically.
     std::fs::write(
         scripts.path().join("0001_plan_store.sql"),
@@ -257,10 +257,15 @@ async fn failed_migration_rolls_back_ddl_and_data() {
         include_str!("../migrations/0026_activity_archive.sql"),
     )
     .unwrap();
+    std::fs::write(
+        scripts.path().join("0027_kek_rotation.sql"),
+        include_str!("../migrations/0027_kek_rotation.sql"),
+    )
+    .unwrap();
     let migrator = Migrator::new(scripts.path()).await.unwrap();
     let error = migrator.run(&raw).await.unwrap_err();
     assert!(
-        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 27)),
+        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 28)),
         "must execute the injected next migration, not reject migration metadata"
     );
     assert_eq!(
@@ -427,7 +432,7 @@ async fn real_v1_upgrade_preserves_projects_and_failed_v2_leaves_v1_intact() {
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            26
+            27
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM financial_events")
@@ -2177,6 +2182,134 @@ async fn v22_operations_upgrade_is_forward_only_and_injected_failure_preserves_a
     }
 }
 
+/// Removes what 0027 added, so that it can be applied again on top of an older schema.
+const UNDO_KEK_ROTATION: &str = "DROP TRIGGER secret_version_kek; DROP TRIGGER human_factor_kek; DROP TRIGGER aws_protected_kek; DROP TRIGGER aws_verifier_bootstrap_kek; DROP TRIGGER aws_verifier_bootstrap_update; ALTER TABLE aws_verifier_bootstrap DROP COLUMN wrap_key_version; CREATE TRIGGER aws_verifier_bootstrap_update BEFORE UPDATE ON aws_verifier_bootstrap BEGIN SELECT RAISE(ABORT,'immutable verifier custody'); END; DROP TABLE controller_kek_versions; DELETE FROM _sqlx_migrations WHERE version=27;";
+#[tokio::test]
+async fn v26_kek_rotation_upgrade_preserves_host_records_and_rolls_back_failed_schema() {
+    for fail in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let scripts = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap()
+        {
+            let entry = entry.unwrap();
+            if entry.file_name().to_str().unwrap() < "0027" {
+                std::fs::copy(entry.path(), scripts.path().join(entry.file_name())).unwrap();
+            }
+        }
+        let raw = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.path().join("published-v26.sqlite"))
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let run = async || Migrator::new(scripts.path()).await.unwrap().run(&raw).await;
+        run().await.unwrap();
+        for (i, kind) in ["setup", "enrollment", "binding"].iter().enumerate() {
+            sqlx::query("INSERT INTO controller_operator_requests VALUES(?,?,'{\"a\":1}',randomblob(32),1000,?,?)")
+                .bind(format!("{i:064}"))
+                .bind(kind)
+                .bind(i as i64)
+                .bind(i as i64 + 600)
+                .execute(&raw)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO controller_operator_evidence VALUES(?,'{}',randomblob(32),?,7)",
+            )
+            .bind(format!("{i:064}"))
+            .bind("e".repeat(64))
+            .execute(&raw)
+            .await
+            .unwrap();
+            sqlx::query("INSERT INTO controller_operation_events(sequence,request_id,kind,commitment,recorded_at) VALUES(?,?,'backup_verified',randomblob(32),9)")
+                .bind(10 * (i as i64 + 1))
+                .bind(format!("event-{i}"))
+                .execute(&raw)
+                .await
+                .unwrap();
+        }
+        let dump = async || {
+            let mut rows = Vec::new();
+            for sql in [
+                "SELECT quote(request_id)||quote(kind)||quote(payload)||quote(commitment)||service_uid||created_at||expires_at FROM controller_operator_requests ORDER BY 1",
+                "SELECT quote(request_id)||quote(proof)||quote(verifier)||quote(evidence_sha256)||recorded_at FROM controller_operator_evidence ORDER BY 1",
+                "SELECT sequence||quote(request_id)||quote(kind)||quote(commitment)||recorded_at FROM controller_operation_events ORDER BY sequence",
+            ] {
+                rows.push(
+                    sqlx::query_scalar::<_, String>(sql)
+                        .fetch_all(&raw)
+                        .await
+                        .unwrap(),
+                );
+            }
+            rows
+        };
+        let before = dump().await;
+        let original = include_str!("../migrations/0027_kek_rotation.sql");
+        let script = scripts.path().join("0027_kek_rotation.sql");
+        if fail {
+            std::fs::write(&script, format!("{original}\nSELECT absent FROM missing;")).unwrap();
+            assert!(run().await.is_err());
+            assert_eq!(dump().await, before);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT (SELECT count(*) FROM _sqlx_migrations)*100+(SELECT count(*) FROM sqlite_schema WHERE name LIKE 'controller_kek%' OR name LIKE '%_rc08' OR name='secret_version_kek')")
+                    .fetch_one(&raw)
+                    .await
+                    .unwrap(),
+                2600
+            );
+        }
+        std::fs::write(&script, original).unwrap();
+        run().await.unwrap();
+        assert_eq!(dump().await, before);
+        assert!(
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&raw)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let ok = async |sql: &str| sqlx::query(sql).execute(&raw).await.is_ok();
+        // The sequence continues, the new kinds exist, and every old guard still holds.
+        assert!(ok("INSERT INTO controller_operation_events(request_id,kind,commitment,recorded_at) VALUES('next','key_rotation_started',zeroblob(32),1)").await);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT max(sequence) FROM controller_operation_events")
+                .fetch_one(&raw)
+                .await
+                .unwrap(),
+            31
+        );
+        for sql in [
+            "INSERT INTO controller_operation_events(request_id,kind,commitment,recorded_at) VALUES('next','unknown',zeroblob(32),1)",
+            "INSERT INTO controller_operation_events(request_id,kind,commitment,recorded_at) VALUES('event-0','backup_verified',zeroblob(32),1)",
+            "UPDATE controller_operation_events SET recorded_at=2",
+            "DELETE FROM controller_operation_events",
+            "UPDATE controller_operator_requests SET kind='key_rotation'",
+            "DELETE FROM controller_operator_requests",
+            "UPDATE controller_operator_evidence SET recorded_at=2",
+            "DELETE FROM controller_operator_evidence",
+            "INSERT INTO controller_operator_evidence VALUES('absent','{}',zeroblob(32),'x',1)",
+            // Without a ready installation no rotation can start.
+            "INSERT INTO controller_kek_versions(key_version,state) VALUES(2,'pending')",
+        ] {
+            assert!(!ok(sql).await, "{sql}");
+        }
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT \"table\" FROM pragma_foreign_key_list('controller_operator_evidence')"
+            )
+            .fetch_one(&raw)
+            .await
+            .unwrap(),
+            "controller_operator_requests"
+        );
+        raw.close().await;
+    }
+}
 #[tokio::test]
 async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_schema() {
     for fail in [false, true] {
@@ -2184,6 +2317,7 @@ async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_
         let receipt = f.activate().await.unwrap();
         f.store.close().await;
         let raw = f.raw().await;
+        sqlx::query(UNDO_KEK_ROTATION).execute(&raw).await.unwrap();
         // The new evidence tables are empty. Remove only v24 (and later v25, v26)
         // additions to make the exact published v23 schema with existing records.
         sqlx::query("DROP TABLE activity_checkpoints; DROP TABLE controller_runtime_heartbeat; DELETE FROM _sqlx_migrations WHERE version>=25; DROP TABLE provider_qualification_revocations; DROP TABLE provider_qualification_evidence; DELETE FROM _sqlx_migrations WHERE version=24;").execute(&raw).await.unwrap();
@@ -2215,7 +2349,7 @@ async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 23 } else { 26 }
+            if fail { 23 } else { 27 }
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tasks")
@@ -2273,6 +2407,7 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
         let receipt = f.activate().await.unwrap();
         f.store.close().await;
         let raw = f.raw().await;
+        sqlx::query(UNDO_KEK_ROTATION).execute(&raw).await.unwrap();
         // Recreate the exact published v24 schema with an activated plan.
         sqlx::query("DROP TABLE activity_checkpoints; DROP TABLE controller_runtime_heartbeat; DELETE FROM _sqlx_migrations WHERE version>=25;").execute(&raw).await.unwrap();
         let scripts = tempfile::tempdir().unwrap();
@@ -2308,7 +2443,7 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 24 } else { 26 }
+            if fail { 24 } else { 27 }
         );
         assert_eq!(
             heartbeat_tables().fetch_one(&raw).await.unwrap(),
@@ -2373,6 +2508,7 @@ async fn v25_activity_checkpoint_upgrade_preserves_plans_and_rolls_back_failed_s
         let receipt = f.activate().await.unwrap();
         f.store.close().await;
         let raw = f.raw().await;
+        sqlx::query(UNDO_KEK_ROTATION).execute(&raw).await.unwrap();
         // Recreate the exact published v25 schema with an activated plan.
         sqlx::query(
             "DROP TABLE activity_checkpoints; DELETE FROM _sqlx_migrations WHERE version=26;",
@@ -2401,11 +2537,11 @@ async fn v25_activity_checkpoint_upgrade_preserves_plans_and_rolls_back_failed_s
             .await
             .unwrap()
         };
-        assert_eq!(schema().await, if fail { (25, 0) } else { (26, 4) });
+        assert_eq!(schema().await, if fail { (25, 0) } else { (27, 4) });
         if fail {
             std::fs::write(&script, original).unwrap();
             run().await.unwrap();
-            assert_eq!(schema().await, (26, 4));
+            assert_eq!(schema().await, (27, 4));
         }
         let project = receipt.revision.key().project_id.as_str().to_owned();
         let digest = "a".repeat(64);
