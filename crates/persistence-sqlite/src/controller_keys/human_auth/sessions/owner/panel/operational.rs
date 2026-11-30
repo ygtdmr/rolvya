@@ -263,9 +263,26 @@ impl HumanAuth {
         after: i64,
         limit: u16,
     ) -> Result<PanelPage<PanelActivity>, AuthError> {
+        // Archived events leave the ordinary panel after 90 days; nothing is hidden
+        // that an Owner could not read from the configured archive.
+        let archived = if self.activity.is_some() {
+            crate::controller_keys::activity::covered(&mut *tx, &s.project, source)
+                .await
+                .map_err(|_| AuthError::Unavailable)?
+        } else {
+            0
+        };
+        let oldest = self
+            .now()?
+            .saturating_sub(crate::controller_keys::activity::ACTIVE_SECONDS);
         if source == "publication" {
             let rows = crate::controller_keys::github_app::panel_activity(
-                tx, &self.key, &s.project, after, limit,
+                tx,
+                &self.key,
+                &s.project,
+                after,
+                limit,
+                (archived, oldest),
             )
             .await
             .map_err(|_| AuthError::Unavailable)?;
@@ -318,11 +335,13 @@ impl HumanAuth {
         }
         // All identifiers above are fixed Rust literals, never browser SQL input.
         let query = format!(
-            "SELECT sequence,{event} AS event,strftime('%Y-%m-%dT%H:%M:%SZ',{at},'unixepoch') AS at FROM {table} WHERE project_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?"
+            "SELECT sequence,{event} AS event,strftime('%Y-%m-%dT%H:%M:%SZ',{at},'unixepoch') AS at FROM {table} WHERE project_id=? AND sequence<? AND NOT (sequence<=? AND coalesce({at}<?,0)) ORDER BY sequence DESC LIMIT ?"
         );
         let rows = sqlx::query(&query)
             .bind(s.project.as_str())
             .bind(after)
+            .bind(archived)
+            .bind(oldest)
             .bind(i64::from(limit) + 1)
             .fetch_all(&mut **tx)
             .await?;

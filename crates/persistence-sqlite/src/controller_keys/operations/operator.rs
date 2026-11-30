@@ -139,7 +139,15 @@ impl HostOperator {
                     .parent()
                     .ok_or(OperationError::InvalidConfiguration)?
                     .to_owned(),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                config
+                    .activity
+                    .iter()
+                    .flat_map(|a| [a.archive.clone(), a.checkpoints.clone()]),
+            )
+            .collect::<Vec<_>>(),
         )
         .await
         .map_err(|_| OperationError::RecoveryRequired)?;

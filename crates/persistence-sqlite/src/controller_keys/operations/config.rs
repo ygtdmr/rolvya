@@ -1,4 +1,14 @@
 use super::*;
+/// RC-06 activity archive. It names no private key: the signing seed is an argument
+/// of the host command that uses it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityConfig {
+    pub archive: PathBuf,
+    pub checkpoints: PathBuf,
+    pub public_key: PathBuf,
+    pub public_key_sha256: String,
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentConfig {
@@ -19,6 +29,9 @@ pub struct DeploymentConfig {
     pub tls_key: PathBuf,
     pub support_url: Option<String>,
     pub email: Option<super::super::human_auth::operational_mail::SmtpConfiguration>,
+    /// Absent: no activity is archived, and none is hidden from the panel.
+    #[serde(default)]
+    pub activity: Option<ActivityConfig>,
     /// RC-04 offline-validation marker. The field exists only in the offline
     /// build; the production parser rejects it as an unknown field.
     #[cfg(feature = "offline-validation")]
@@ -89,14 +102,7 @@ impl DeploymentConfig {
         if let Some(email) = &self.email {
             email.validate()?;
         }
-        let dirs = [
-            self.database.parent().ok_or(invalid)?,
-            self.custody.as_path(),
-            self.scratch.as_path(),
-            self.assets.as_path(),
-            self.backup_destination.as_path(),
-            self.backup_key.parent().ok_or(invalid)?,
-        ];
+        let dirs = self.protected_directories()?;
         let paths = dirs
             .iter()
             .copied()
@@ -127,6 +133,13 @@ impl DeploymentConfig {
                 return Err(invalid);
             }
         }
+        if let Some(a) = &self.activity
+            && (!digest(&a.public_key_sha256)
+                || !normalized(&a.public_key)
+                || dirs.iter().any(|d| a.public_key.starts_with(d)))
+        {
+            return Err(invalid);
+        }
         if let Some(email) = &self.email {
             for path in [&email.credential_file, &email.delivery_public_key] {
                 if !normalized(path) || dirs.iter().any(|d| path.starts_with(d)) {
@@ -135,6 +148,22 @@ impl DeploymentConfig {
             }
         }
         Ok(())
+    }
+    /// Directories that must be separate from each other and from every key file.
+    pub(super) fn protected_directories(&self) -> Result<Vec<&Path>, OperationError> {
+        let invalid = OperationError::InvalidConfiguration;
+        let mut dirs = vec![
+            self.database.parent().ok_or(invalid)?,
+            self.custody.as_path(),
+            self.scratch.as_path(),
+            self.assets.as_path(),
+            self.backup_destination.as_path(),
+            self.backup_key.parent().ok_or(invalid)?,
+        ];
+        if let Some(a) = &self.activity {
+            dirs.extend([a.archive.as_path(), a.checkpoints.as_path()]);
+        }
+        Ok(dirs)
     }
     pub fn load(path: &Path) -> Result<Self, OperationError> {
         let bytes = super::files::private_file(path, 16384)?;
@@ -160,6 +189,10 @@ impl DeploymentConfig {
                 .ok_or(OperationError::InvalidConfiguration)?,
         ] {
             super::files::PrivateDirectory::open(p)?;
+        }
+        if let Some(a) = &self.activity {
+            super::files::PrivateDirectory::open(&a.archive)?;
+            super::files::PrivateDirectory::open(&a.checkpoints)?;
         }
         super::files::public_directory(&self.assets)?;
         Ok(())

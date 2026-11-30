@@ -1242,9 +1242,10 @@ pub(in crate::controller_keys) async fn panel_activity(
     p: &ProjectId,
     after: i64,
     limit: u16,
+    (archived, oldest): (i64, i64),
 ) -> Result<Vec<(i64, String, i64)>, GitError> {
-    let rows = sqlx::query("SELECT rowid AS ordinal,operation_id,revision,kind,record,record_mac,recorded_at FROM git_publication_events WHERE project_id=? AND rowid<? ORDER BY rowid DESC LIMIT ?")
-        .bind(p.as_str()).bind(after).bind(i64::from(limit)+1).fetch_all(&mut *c).await?;
+    let rows = sqlx::query("SELECT rowid AS ordinal,operation_id,revision,kind,record,record_mac,recorded_at FROM git_publication_events WHERE project_id=? AND rowid<? AND NOT (rowid<=? AND recorded_at<?) ORDER BY rowid DESC LIMIT ?")
+        .bind(p.as_str()).bind(after).bind(archived).bind(oldest).bind(i64::from(limit)+1).fetch_all(&mut *c).await?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
         let op: &str = r.try_get("operation_id")?;

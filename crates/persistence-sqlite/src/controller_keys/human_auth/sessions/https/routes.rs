@@ -836,6 +836,9 @@ impl HumanBrowserServer {
                         Err(e) => Err(e),
                     };
                 }
+                if let Some(segment) = super::activity::parse(kind) {
+                    return self.activity_archive(handle, &p, segment?, context).await;
+                }
                 if kind == "events" {
                     return self.events(handle, p, cursor.as_deref(), guard).await;
                 }

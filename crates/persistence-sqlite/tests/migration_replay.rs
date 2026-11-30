@@ -49,7 +49,7 @@ async fn migrations_replay_reopen_and_consistent_snapshot_restore() {
             .fetch_one(&raw)
             .await
             .unwrap(),
-        25
+        26
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT sqlite_version()")
@@ -123,8 +123,8 @@ async fn failed_migration_rolls_back_ddl_and_data() {
     let f = Fixture::new().await;
     let raw = f.raw().await;
     let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(scripts.path().join("0026_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
-    // Replay real migrations, then verify failing v26 executes and rolls back atomically.
+    std::fs::write(scripts.path().join("0027_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
+    // Replay real migrations, then verify failing v27 executes and rolls back atomically.
     std::fs::write(
         scripts.path().join("0001_plan_store.sql"),
         include_str!("../migrations/0001_plan_store.sql"),
@@ -252,10 +252,15 @@ async fn failed_migration_rolls_back_ddl_and_data() {
         include_str!("../migrations/0025_controller_runtime.sql"),
     )
     .unwrap();
+    std::fs::write(
+        scripts.path().join("0026_activity_archive.sql"),
+        include_str!("../migrations/0026_activity_archive.sql"),
+    )
+    .unwrap();
     let migrator = Migrator::new(scripts.path()).await.unwrap();
     let error = migrator.run(&raw).await.unwrap_err();
     assert!(
-        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 26)),
+        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 27)),
         "must execute the injected next migration, not reject migration metadata"
     );
     assert_eq!(
@@ -422,7 +427,7 @@ async fn real_v1_upgrade_preserves_projects_and_failed_v2_leaves_v1_intact() {
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            25
+            26
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM financial_events")
@@ -2179,9 +2184,9 @@ async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_
         let receipt = f.activate().await.unwrap();
         f.store.close().await;
         let raw = f.raw().await;
-        // The new evidence tables are empty. Remove only v24 (and later v25)
+        // The new evidence tables are empty. Remove only v24 (and later v25, v26)
         // additions to make the exact published v23 schema with existing records.
-        sqlx::query("DROP TABLE controller_runtime_heartbeat; DELETE FROM _sqlx_migrations WHERE version=25; DROP TABLE provider_qualification_revocations; DROP TABLE provider_qualification_evidence; DELETE FROM _sqlx_migrations WHERE version=24;").execute(&raw).await.unwrap();
+        sqlx::query("DROP TABLE activity_checkpoints; DROP TABLE controller_runtime_heartbeat; DELETE FROM _sqlx_migrations WHERE version>=25; DROP TABLE provider_qualification_revocations; DROP TABLE provider_qualification_evidence; DELETE FROM _sqlx_migrations WHERE version=24;").execute(&raw).await.unwrap();
         let scripts = tempfile::tempdir().unwrap();
         for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap()
         {
@@ -2210,7 +2215,7 @@ async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 23 } else { 25 }
+            if fail { 23 } else { 26 }
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tasks")
@@ -2269,7 +2274,7 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
         f.store.close().await;
         let raw = f.raw().await;
         // Recreate the exact published v24 schema with an activated plan.
-        sqlx::query("DROP TABLE controller_runtime_heartbeat; DELETE FROM _sqlx_migrations WHERE version=25;").execute(&raw).await.unwrap();
+        sqlx::query("DROP TABLE activity_checkpoints; DROP TABLE controller_runtime_heartbeat; DELETE FROM _sqlx_migrations WHERE version>=25;").execute(&raw).await.unwrap();
         let scripts = tempfile::tempdir().unwrap();
         for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap()
         {
@@ -2303,7 +2308,7 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 24 } else { 25 }
+            if fail { 24 } else { 26 }
         );
         assert_eq!(
             heartbeat_tables().fetch_one(&raw).await.unwrap(),
@@ -2358,5 +2363,92 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
         assert!(!live.control_loop_running);
         assert_eq!(live.mode, None);
         reopened.check_integrity().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn v25_activity_checkpoint_upgrade_preserves_plans_and_rolls_back_failed_schema() {
+    for fail in [false, true] {
+        let f = Fixture::new().await;
+        let receipt = f.activate().await.unwrap();
+        f.store.close().await;
+        let raw = f.raw().await;
+        // Recreate the exact published v25 schema with an activated plan.
+        sqlx::query(
+            "DROP TABLE activity_checkpoints; DELETE FROM _sqlx_migrations WHERE version=26;",
+        )
+        .execute(&raw)
+        .await
+        .unwrap();
+        let scripts = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap()
+        {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), scripts.path().join(entry.file_name())).unwrap();
+        }
+        let original = include_str!("../migrations/0026_activity_archive.sql");
+        let script = scripts.path().join("0026_activity_archive.sql");
+        if fail {
+            std::fs::write(&script, format!("{original}\nSELECT absent FROM missing;")).unwrap();
+        }
+        let run = async || Migrator::new(scripts.path()).await.unwrap().run(&raw).await;
+        assert_eq!(run().await.is_err(), fail);
+        let schema = async || {
+            sqlx::query_as::<_, (i64, i64)>(
+                "SELECT (SELECT count(*) FROM _sqlx_migrations),(SELECT count(*) FROM sqlite_schema WHERE name LIKE 'activity_checkpoints%')",
+            )
+            .fetch_one(&raw)
+            .await
+            .unwrap()
+        };
+        assert_eq!(schema().await, if fail { (25, 0) } else { (26, 4) });
+        if fail {
+            std::fs::write(&script, original).unwrap();
+            run().await.unwrap();
+            assert_eq!(schema().await, (26, 4));
+        }
+        let project = receipt.revision.key().project_id.as_str().to_owned();
+        let digest = "a".repeat(64);
+        let insert = async |project: &str, number: i64, digest: &str, coverage: &str| {
+            sqlx::query("INSERT INTO activity_checkpoints VALUES(?,?,'initial',?,?,0)")
+                .bind(project)
+                .bind(number)
+                .bind(digest)
+                .bind(coverage)
+                .execute(&raw)
+                .await
+                .is_ok()
+        };
+        // Append-only record of signed evidence, never an authority.
+        assert!(!insert("absent", 1, &digest, "{}").await);
+        assert!(!insert(&project, 0, &digest, "{}").await);
+        assert!(!insert(&project, 1, "A", "{}").await);
+        assert!(!insert(&project, 1, &digest, "not json").await);
+        assert!(insert(&project, 2, &digest, "{}").await);
+        assert!(!insert(&project, 1, &digest, "{}").await, "older");
+        for change in [
+            "UPDATE activity_checkpoints SET epoch='other'",
+            "DELETE FROM activity_checkpoints",
+        ] {
+            assert!(sqlx::query(change).execute(&raw).await.is_err(), "{change}");
+        }
+        raw.close().await;
+        let store = PlanStore::open(&f.path).await.unwrap();
+        store.check_integrity().await.unwrap();
+        assert_eq!(
+            store
+                .activate(
+                    &f.revision,
+                    &request(),
+                    &owner(),
+                    &OwnerPolicy,
+                    &SyntheticPolicy,
+                    Limits::default()
+                )
+                .await
+                .unwrap(),
+            receipt
+        );
+        store.close().await;
     }
 }

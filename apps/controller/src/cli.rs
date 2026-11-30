@@ -100,6 +100,13 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
         println!("protection secret published to restricted file");
         return Ok(());
     }
+    if args.len() == 3 && command == "generate-activity-key" {
+        println!(
+            "{}",
+            HostOperator::generate_activity_key(Path::new(&args[1]), Path::new(&args[2]))?
+        );
+        return Ok(());
+    }
     // RC-04: the separate verifier process. It takes no configuration path.
     #[cfg(feature = "offline-validation")]
     if args.len() == 1 && command == "offline-verify" && profile == Profile::OfflineValidation {
@@ -355,6 +362,27 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
                     .map_err(|_| OperationError::Integrity)?
             );
             Ok(())
+        }
+        // RC-06: copies and signs new activity. The seed path is outside every
+        // configured directory and is read by this command only.
+        ("archive-activity", 3) => {
+            println!(
+                "{{\"checkpoints\":{}}}",
+                op.archive_activity(Path::new(&args[2])).await?
+            );
+            Ok(())
+        }
+        ("verify-activity", 2) => {
+            let report = op.verify_activity().await?;
+            println!(
+                "{}",
+                serde_json::to_string(&report).map_err(|_| OperationError::Integrity)?
+            );
+            if report.verified {
+                Ok(())
+            } else {
+                Err(OperationError::Integrity)
+            }
         }
         ("retention", 2) => {
             println!("{}", op.retain_backups().await?);

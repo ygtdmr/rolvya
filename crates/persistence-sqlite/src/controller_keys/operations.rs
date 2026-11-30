@@ -6,6 +6,7 @@ use std::{
     fmt,
     path::{Path, PathBuf},
 };
+mod activity;
 mod backup;
 mod config;
 pub(crate) mod files;
@@ -21,7 +22,7 @@ mod service;
 pub use backup::{
     BackupClass, BackupDestination, BackupManifest, BackupReceipt, FilesystemDestination,
 };
-pub use config::DeploymentConfig;
+pub use config::{ActivityConfig, DeploymentConfig};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};
 pub use recovery::RestoreReceipt;
 pub use service::asset_digest;

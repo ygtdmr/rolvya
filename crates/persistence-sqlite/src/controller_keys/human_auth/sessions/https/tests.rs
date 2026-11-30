@@ -598,6 +598,205 @@ async fn disconnected_requests_never_leave_a_transaction_that_blocks_later_reads
     }
     r.close().await;
 }
+/// RC-06: an Owner reads verified archived activity of their own project only, and
+/// archived events leave the ordinary panel after 90 days.
+#[tokio::test]
+async fn archived_activity_is_owner_only_project_scoped_and_never_shown_unverified() {
+    use crate::controller_keys::activity::{ActivityArchive, ActivitySigner, fixture::MemoryStore};
+    let get = reqwest::Method::GET;
+    let base = "/api/control/v1/projects/project-a/activity-archive";
+    let scheduler = "/api/control/v1/projects/project-a/activity/scheduler";
+    let mut seed = browser_seed(false).await;
+    // The fixture clock starts near zero.
+    let now = seed.clock.fetch_add(200 * 86_400, Ordering::SeqCst) + 200 * 86_400;
+    let old = now - 91 * 86_400;
+    for (n, at) in [(1, old), (2, old), (3, now - 89 * 86_400)] {
+        sqlx::query("INSERT INTO scheduler_events(project_id,request_id,kind,actor,recorded_at,payload) VALUES('project-a',?,'validate','x',?,'{}')")
+            .bind(format!("archive-{n}")).bind(at).execute(&seed.store.pool).await.unwrap();
+    }
+    // Not configured: nothing is archived, and nothing is hidden, whatever the
+    // database remembers of an earlier archive.
+    sqlx::query("INSERT INTO activity_checkpoints VALUES('project-a',1,'initial',?,'{\"scheduler\":1000}',0)")
+        .bind("a".repeat(64))
+        .execute(&seed.store.pool)
+        .await
+        .unwrap();
+    let r = Running::from_seed(seed, None).await;
+    let mut b = Browser::new(&r);
+    assert_eq!(b.call(get.clone(), base, None, None).await.0, 401);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    let (status, v) = b.call(get.clone(), base, None, None).await;
+    assert_eq!((status, v["error"].as_str()), (404, Some("not_archived")));
+    let visible = async |b: &mut Browser| {
+        let (status, v) = b.call(get.clone(), scheduler, None, None).await;
+        assert_eq!(status, 200);
+        v["items"].as_array().unwrap().len()
+    };
+    let all = visible(&mut b).await;
+    assert!(all >= 3);
+    r.close().await;
+
+    seed = browser_seed(false).await;
+    // The fixture clock starts near zero.
+    let now = seed.clock.fetch_add(200 * 86_400, Ordering::SeqCst) + 200 * 86_400;
+    let old = now - 91 * 86_400;
+    for (n, at) in [(1, old), (2, old), (3, now - 89 * 86_400)] {
+        sqlx::query("INSERT INTO scheduler_events(project_id,request_id,kind,actor,recorded_at,payload) VALUES('project-a',?,'validate','PRIVATE-actor',?,'{\"v\":\"PRIVATE-payload\"}')")
+            .bind(format!("archive-{n}")).bind(at).execute(&seed.store.pool).await.unwrap();
+    }
+    let signer = ActivitySigner::from_seed(&[9; 32]).unwrap();
+    let (objects, checkpoints) = (
+        Arc::new(MemoryStore::default()),
+        Arc::new(MemoryStore::default()),
+    );
+    let archive = Arc::new(ActivityArchive::new(
+        objects.clone(),
+        checkpoints.clone(),
+        signer.public(),
+        &seed.auth.key,
+    ));
+    seed.auth.activity = Some(archive.clone());
+    let store = seed.store.clone();
+    let project = seed.project.clone();
+    // Recent events are covered and stay visible; an uncovered old one does too.
+    archive
+        .archive(&store, &project, &signer, now)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO scheduler_events(project_id,request_id,kind,actor,recorded_at,payload) VALUES('project-a','archive-late','validate','x',?,'{}')")
+        .bind(old).execute(&store.pool).await.unwrap();
+    let r = Running::from_seed(seed, None).await;
+    let mut b = Browser::new(&r);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    assert_eq!(visible(&mut b).await, all + 1 - 2);
+    let (status, v) = b.call(get.clone(), base, None, None).await;
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["total"], 1);
+    assert!(
+        v["checkpoints"][0]["segments"]["routine"]["entries"]
+            .as_u64()
+            .unwrap()
+            >= 3
+    );
+    let routine = format!("{base}/1/routine");
+    let (status, v) = b.call(get.clone(), &routine, None, None).await;
+    assert_eq!(status, 200, "{v}");
+    assert!(
+        v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["at"] == old)
+    );
+    assert!(!v.to_string().contains("PRIVATE-"));
+    assert_eq!(
+        b.call(get.clone(), &format!("{base}/2/routine"), None, None)
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        b.call(get.clone(), &format!("{base}/01/routine"), None, None)
+            .await
+            .0,
+        400
+    );
+    // Reading changes nothing, and nothing can be written there.
+    let (_, session) = b.session().await;
+    for method in [reqwest::Method::POST, reqwest::Method::DELETE] {
+        let (status, _) = b
+            .call(
+                method,
+                &routine,
+                Some(serde_json::json!({})),
+                session["csrf"].as_str(),
+            )
+            .await;
+        assert!((400..500).contains(&status), "{status}");
+    }
+    // Another project of the same Owner has its own, empty chain.
+    let (status, v) = b
+        .call(
+            get.clone(),
+            "/api/control/v1/projects/project-b/activity-archive",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!((status, v["total"].as_u64()), (200, Some(0)));
+    let (status, _) = b
+        .call(
+            get.clone(),
+            "/api/control/v1/projects/project-z/activity-archive",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 403);
+    // A Viewer reads the panel, not the archive.
+    let mut viewer = Browser::new(&r);
+    assert_eq!(viewer.login(&r, true).await.0, 200);
+    assert_eq!(visible(&mut viewer).await, all + 1 - 2);
+    for path in [base, routine.as_str()] {
+        assert_eq!(viewer.call(get.clone(), path, None, None).await.0, 403);
+    }
+    // Evidence that does not verify is not shown at all.
+    let name = objects.0.lock().unwrap().keys().next().unwrap().clone();
+    let saved = objects.0.lock().unwrap().remove(&name).unwrap();
+    let (status, v) = b.call(get.clone(), &routine, None, None).await;
+    assert_eq!(
+        (status, v["error"].as_str()),
+        (409, Some("archive_unverified"))
+    );
+    objects.0.lock().unwrap().insert(name, saved);
+    assert_eq!(b.call(get.clone(), &routine, None, None).await.0, 200);
+    // Authority withdrawn while storage is being read.
+    let gate = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    *objects.1.lock().unwrap() = Some(gate.clone());
+    let mut slow = b.clone();
+    let path = routine.clone();
+    let request =
+        tokio::spawn(async move { slow.call(reqwest::Method::GET, &path, None, None).await });
+    gate.0.notified().await;
+    let epoch = "UPDATE human_users SET security_epoch=security_epoch+? WHERE user_id=?";
+    sqlx::query(epoch)
+        .bind(1)
+        .bind(r.seed.user.as_str())
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    *objects.1.lock().unwrap() = None;
+    gate.1.notify_one();
+    let (status, v) = request.await.unwrap();
+    // Later reads of the same request are not held any more.
+    assert!(matches!(status, 401 | 403), "{status} {v}");
+    assert!(v["entries"].is_null());
+    let mut b = Browser::new(&r);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    // Rows that no longer match their archive are not shown from it.
+    sqlx::query("DROP TRIGGER immutable_scheduler_events_update")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE scheduler_events SET actor='rewritten' WHERE request_id='archive-1'")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let (status, v) = b.call(get.clone(), &routine, None, None).await;
+    assert_eq!(
+        (status, v["error"].as_str()),
+        (409, Some("archive_unverified"))
+    );
+    checkpoints.0.lock().unwrap().clear();
+    for path in [base, routine.as_str()] {
+        let (status, v) = b.call(get.clone(), path, None, None).await;
+        assert_eq!(
+            (status, v["error"].as_str()),
+            (409, Some("archive_unverified"))
+        );
+    }
+    r.close().await;
+}
 #[tokio::test]
 async fn foreground_interaction_intents_are_single_use_and_background_reads_never_extend_idle() {
     let r = Running::new(false).await;

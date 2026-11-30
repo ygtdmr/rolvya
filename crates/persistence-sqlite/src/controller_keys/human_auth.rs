@@ -522,6 +522,8 @@ pub struct HumanAuth {
     project_binding: Arc<dyn sessions::owner::ProjectBindingAuthority>,
     /// RC-03 main planner and its assignment policy; closed in production.
     planning: Arc<dyn crate::orchestration::planning::PlanningAuthority>,
+    /// RC-06 archive reader; absent unless the host configured one.
+    activity: Option<Arc<crate::controller_keys::activity::ActivityArchive>>,
     #[cfg(test)]
     hook: Box<dyn Fn(Checkpoint) -> Result<(), AuthError> + Send + Sync>,
 }
@@ -550,6 +552,7 @@ impl HumanAuth {
             incident_authority: Arc::new(Unimplemented),
             project_binding: Arc::new(Unimplemented),
             planning: Arc::new(crate::orchestration::planning::ClosedPlanning),
+            activity: None,
             #[cfg(test)]
             hook: Box::new(|_| Ok(())),
         })

@@ -103,20 +103,7 @@ impl HostOperator {
     fn separate_kit_path(&self, path: &Path) -> Result<(), OperationError> {
         let parent = path.parent().ok_or(OperationError::UnsafeFilesystem)?;
         PrivateDirectory::open(parent)?;
-        for root in [
-            self.config
-                .database
-                .parent()
-                .ok_or(OperationError::UnsafeFilesystem)?,
-            self.config.custody.as_path(),
-            self.config.scratch.as_path(),
-            self.config.assets.as_path(),
-            self.config.backup_destination.as_path(),
-            self.config
-                .backup_key
-                .parent()
-                .ok_or(OperationError::UnsafeFilesystem)?,
-        ] {
+        for root in self.config.protected_directories()? {
             if parent.starts_with(root) || root.starts_with(parent) {
                 return Err(OperationError::UnsafeFilesystem);
             }

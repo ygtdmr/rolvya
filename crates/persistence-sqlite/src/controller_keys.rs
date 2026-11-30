@@ -15,6 +15,7 @@ mod custody;
 #[cfg(test)]
 mod tests;
 
+pub mod activity;
 pub mod github_app;
 pub mod human_auth;
 pub mod operations;
