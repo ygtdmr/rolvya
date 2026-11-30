@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c merged (#75); PR 4 merged (#76); PR 5 merged (#77); RC-05 implemented, not merged (retry and installed acceptance)
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c merged (#75); PR 4 merged (#76); PR 5 merged (#77); RC-05 merged (#79; retry and installed acceptance)
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 

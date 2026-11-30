@@ -45,7 +45,12 @@ pub(crate) fn journey(id: &str) -> &'static [&'static str] {
     const PROVIDER: &[&str] = &["planning-denied-before-verified-provider", "owner-consents"];
     const APPROVAL: &[&str] = &["owner-consents", "plan-draft-and-exact-activation"];
     const SECRETS: &[&str] = &["host-intakes", "orderly-stop-without-plaintext-credentials"];
+    const AUDIT: &[&str] = &[
+        "activity-archived-signed-and-owner-readable",
+        "altered-activity-evidence-detected",
+    ];
     match id {
+        "PR-024" | "AC-071" => AUDIT,
         "PR-001" => PLAN,
         "PR-002" | "AC-002" => RETRY,
         "PR-004" | "AC-004" => PARALLEL,
@@ -124,10 +129,10 @@ fn mapping(n: usize) -> (&'static str, &'static str, &'static str, &'static str)
             "Real HumanAuth/session/governance fixtures; installed full identity journey, genuine enrollment issuer and operational email are not certified.",
         ),
         24 => (
-            "missing_implementation",
-            "docs/decisions/0030-project-activity-audit-log.md",
-            "crates/persistence-sqlite/src/controller_keys/human_auth/sessions/owner/panel.rs",
-            "Bounded activity reads exist; approved independent audit archives/checkpoints, retention and staged storage migration are not implemented as a complete operational system.",
+            "partially_implemented",
+            "crates/persistence-sqlite/src/controller_keys/activity.rs",
+            "crates/persistence-sqlite/src/controller_keys/operations/tests/activity.rs",
+            "Project activity is copied into a local archive with signed, hash-chained checkpoints, tamper verification and Owner retrieval. No independently protected storage adapter, Owner target selection, staged storage migration, lawful expiry or installation-wide event archive exists.",
         ),
         29..=32 | 37 => (
             "partially_implemented",
@@ -214,9 +219,9 @@ fn rows(root: &Path, file: &str, prefix: &str, count: usize) -> Result<Vec<Row>>
                 classification = "explicitly_out_of_scope_under_approved_decision";
                 limitation = "Federation/mobile voice are not mandatory v0.1; later remote providers follow AWS under ADRs 0033/0040/0041.";
             }
-            if (67..=112).contains(&n) {
+            if matches!(n, 70 | 76..=112) {
                 classification = "missing_implementation";
-                limitation = "Approved activity archive/checkpoint, storage migration and specified retry evidence is not provided by a SQLite snapshot or a task retry fixture.";
+                limitation = "Lawful expiry, storage target selection, storage migration and its specified retry evidence are not implemented; a local activity archive or a task retry fixture does not provide them.";
             }
             if n == 177 {
                 classification = "missing_implementation";
@@ -283,8 +288,8 @@ mod tests {
             .unwrap();
         let value = generate(root).unwrap();
         assert_eq!(value["rows"].as_array().unwrap().len(), 221);
-        // Activity archive, storage migration and key rotation are not exercised.
-        for id in ["PR-024", "AC-067", "AC-112", "AC-177"] {
+        // Expiry, storage migration and key rotation are not exercised.
+        for id in ["AC-070", "AC-076", "AC-112", "AC-177"] {
             assert!(journey(id).is_empty());
         }
         let mapped = value["rows"]
@@ -293,7 +298,7 @@ mod tests {
             .iter()
             .filter(|r| !r["installedJourneyStages"].as_array().unwrap().is_empty())
             .count();
-        assert_eq!(mapped, 23);
+        assert_eq!(mapped, 25);
         #[cfg(feature = "journey")]
         {
             // Every named stage exists, and no stage is missing from the mapping.

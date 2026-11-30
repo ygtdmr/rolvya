@@ -18,7 +18,7 @@ use std::{
 };
 
 /// Every stage of a complete run, in order. A run that ends early is a failure.
-pub const STAGES: [&str; 14] = [
+pub const STAGES: [&str; 16] = [
     "installation-from-empty-disk",
     "host-intakes",
     "password-login-and-binding",
@@ -32,7 +32,9 @@ pub const STAGES: [&str; 14] = [
     "consented-retry-succeeds",
     "exact-byte-publication",
     "financial-reconciliation",
+    "activity-archived-signed-and-owner-readable",
     "orderly-stop-without-plaintext-credentials",
+    "altered-activity-evidence-detected",
 ];
 
 /// What the run measured. No identifier, path, credential or output.
@@ -260,6 +262,9 @@ impl<'a> Installation<'a> {
             "backups",
             "backup-keys",
             "config",
+            "activity",
+            "checkpoints",
+            "signing",
         ] {
             fs::DirBuilder::new()
                 .mode(0o700)
@@ -304,6 +309,12 @@ impl<'a> Installation<'a> {
         let digest = host(inputs.binary, &["asset-digest", &text(&web)?], b"")?;
         let key = path("backup-keys/backup.key");
         host(inputs.binary, &["generate-secret", &text(&key)?], b"")?;
+        let (seed, public) = (path("signing/activity.seed"), path("config/activity.pub"));
+        let activity = host(
+            inputs.binary,
+            &["generate-activity-key", &text(&seed)?, &text(&public)?],
+            b"",
+        )?;
         // A free loopback port; the listener is bound by the service itself.
         let listen = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -327,6 +338,12 @@ impl<'a> Installation<'a> {
             "tls_key":path("config/tls.der"),
             "support_url":null,
             "email":null,
+            "activity":{
+                "archive":path("activity"),
+                "checkpoints":path("checkpoints"),
+                "public_key":public,
+                "public_key_sha256":String::from_utf8_lossy(&activity).trim(),
+            },
             "offline_validation":true,
         });
         let config = path("config/deployment.json");
@@ -833,8 +850,44 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
     ] {
         wait(&db, sql, expected).await?;
     }
-    db.close().await;
     p.pass("financial-reconciliation")?;
+    // The host copies and signs the activity of the whole run while the service,
+    // which has no signing key, serves it to the Owner after verification.
+    let seed = i.root.path().join("signing/activity.seed");
+    let archive = |seed: &Path| {
+        host(
+            b,
+            &["archive-activity", c, seed.to_str().unwrap_or_default()],
+            b"",
+        )
+    };
+    archive(&seed)?;
+    let verified = host(b, &["verify-activity", c], b"")?;
+    let verified: Value = serde_json::from_slice(&verified).map_err(failed("verification"))?;
+    ensure!(
+        verified["verified"] == true
+            && verified["independentlyProtected"] == false
+            && verified["projects"][0]["entries"].as_u64() > Some(20),
+        "{verified}"
+    );
+    let checkpoints = owner.get(&format!("{BASE}/activity-archive")).await?;
+    ensure!(checkpoints["total"].as_u64() > Some(0), "{checkpoints}");
+    for class in ["routine", "critical"] {
+        let segment = owner
+            .get(&format!("{BASE}/activity-archive/1/{class}"))
+            .await?;
+        ensure!(
+            segment["entries"].as_array().is_some_and(|e| !e.is_empty()),
+            "{class}"
+        );
+    }
+    let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM activity_checkpoints")
+        .fetch_one(&db)
+        .await
+        .map_err(failed("query"))?;
+    ensure!(recorded > 0, "no recorded checkpoint");
+    db.close().await;
+    p.pass("activity-archived-signed-and-owner-readable")?;
     // Orderly stop, and no plaintext credential anywhere on the data disk.
     let pid = service.0.id();
     let peak = peak_rss_kib(pid);
@@ -865,9 +918,36 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
     let readiness: Value =
         serde_json::from_slice(&host(b, &["readiness", c], b"")?).map_err(failed("readiness"))?;
     ensure!(
-        readiness["billable_execution_allowed"] == false,
+        readiness["billable_execution_allowed"] == false
+            && readiness["activity_checkpoint"] == "recent",
         "{readiness}"
     );
     p.pass("orderly-stop-without-plaintext-credentials")?;
+    // Altered evidence is reported, and no later run continues over it.
+    for directory in ["activity", "checkpoints"] {
+        let file = fs::read_dir(i.root.path().join(directory))
+            .map_err(failed("evidence"))?
+            .filter_map(|e| Some(e.ok()?.path()))
+            .find(|f| {
+                f.extension()
+                    .is_some_and(|e| e == "segment" || e == "checkpoint")
+            })
+            .ok_or("no evidence")?;
+        let saved = fs::read(&file).map_err(failed("evidence"))?;
+        let altered = String::from_utf8_lossy(&saved).replacen("\"project-o\"", "\"project-x\"", 1);
+        ensure!(altered.as_bytes() != saved, "nothing altered");
+        fs::write(&file, altered).map_err(failed("evidence"))?;
+        ensure!(
+            host(b, &["verify-activity", c], b"").is_err(),
+            "altered {directory} verified"
+        );
+        ensure!(
+            directory != "checkpoints" || archive(&seed).is_err(),
+            "archived over altered {directory}"
+        );
+        fs::write(&file, saved).map_err(failed("evidence"))?;
+        host(b, &["verify-activity", c], b"")?;
+    }
+    p.pass("altered-activity-evidence-detected")?;
     Ok(peak)
 }

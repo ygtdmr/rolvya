@@ -69,7 +69,7 @@ pub(crate) const JOURNEY: &str = "installed-offline-journey";
 /// the offline binary; it closes no domain by itself.
 fn remaining(id: &str) -> &'static str {
     match id {
-        "production-operations" => "RC-06, RC-07, RC-08",
+        "production-operations" => "RC-07, RC-08",
         _ => "RC-09",
     }
 }
@@ -352,7 +352,7 @@ mod tests {
             );
             if after.required_for_offline && after.outcome != Outcome::Pass {
                 assert!(
-                    ["RC-09", "RC-06, RC-07, RC-08"].contains(&after.remaining),
+                    ["RC-09", "RC-07, RC-08"].contains(&after.remaining),
                     "{}: {}",
                     after.id,
                     after.remaining

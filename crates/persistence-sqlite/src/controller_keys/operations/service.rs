@@ -41,6 +41,8 @@ pub struct Readiness {
     /// Durable heartbeat of the installed control loop, read independently.
     pub control_loop_running: bool,
     pub control_loop_mode: Option<String>,
+    /// `not_configured`, `never`, `stale` or `recent`. Freshness, not verification.
+    pub activity_checkpoint: &'static str,
     pub qualification_blockers: Vec<crate::controller_keys::qualification::Domain>,
 }
 pub struct ControllerService {
@@ -197,6 +199,10 @@ impl ControllerService {
         .await
         .map_err(|_| OperationError::Unavailable)?;
         let mut server = server;
+        if let Some(archive) = operator.activity().await? {
+            HumanBrowserServer::install_activity(&mut server, archive)
+                .map_err(|_| OperationError::Unavailable)?;
+        }
         if let Some(planning) = planning {
             HumanBrowserServer::install_planning(&mut server, planning)
                 .map_err(|_| OperationError::Unavailable)?;
@@ -405,6 +411,7 @@ async fn readiness(op: &HostOperator) -> Result<Readiness, OperationError> {
         provider_entitlement_verified: false,
         financial_hard_gate_ready: true,
         billable_execution_allowed: false,
+        activity_checkpoint: op.activity_state().await?,
         control_loop_running: liveness.control_loop_running,
         control_loop_mode: liveness.mode,
         qualification_blockers: crate::controller_keys::qualification::REQUIRED.to_vec(),

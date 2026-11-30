@@ -53,6 +53,8 @@ Since RC-02, `serve` also runs the R06/R08/R09 control loop in **closed** mode: 
 
 The implicit-TLS SMTP adapter implements fixed-host authentication, bounded protocol handling and one-shot dispatch through existing HumanAuth challenges. SMTP 250 acceptance is not delivery. A separately controlled Ed25519 delivery signer must bind operation, keyed message commitment, provider, installation and chronology; durable replay checks precede redemption. No real provider qualification is installed, so production email login/recovery remains unavailable. Do not claim mail was sent or offer a usable reset link when unavailable. A support URL is displayed only when actually configured. The test provider exercises SMTP TLS and signed delivery without external messages.
 
+RC-06 adds forward migration 0026 (run `migrate CONFIG` before `serve`) and an optional activity archive with signed checkpoints. Its archival runs only as a scheduled host command; see [activity archive](../development/activity-archive.md).
+
 ## Backups and retention
 
 `generate-secret NEW_PRIVATE_PATH` publishes 32 OS-random bytes once, without printing them. Use distinct backup and emergency recovery secrets with separate custody. Normal startup never asks for the recovery secret.

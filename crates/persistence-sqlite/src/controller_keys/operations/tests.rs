@@ -1,4 +1,5 @@
 use super::*;
+mod activity;
 mod adversarial;
 mod crashes;
 mod driver;
@@ -60,7 +61,7 @@ fn unsafe_deployment_configuration_is_rejected_without_secret_diagnostics() {
     assert_eq!(c.validate(), Err(OperationError::InvalidConfiguration));
 }
 
-pub(super) fn checkpoint(stage: &str) {
+pub(in crate::controller_keys) fn checkpoint(stage: &str) {
     if std::env::var("ROLVYA_OPS_TEST_STOP").ok().as_deref() == Some(stage) {
         use std::io::Write;
         println!("ops-barrier:{stage}");

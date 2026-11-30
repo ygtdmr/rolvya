@@ -4,6 +4,7 @@ use crate::{PrincipalId, ProjectId};
 use rolvya_domain::money::{Currency, Money};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+pub(in crate::controller_keys::human_auth) mod activity;
 mod git;
 mod governance;
 mod infrastructure;

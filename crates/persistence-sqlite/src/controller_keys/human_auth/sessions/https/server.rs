@@ -79,6 +79,17 @@ impl HumanBrowserServer {
             .planning = planning;
         Ok(())
     }
+    /// Read and verification side of the configured activity archive.
+    pub(in crate::controller_keys) fn install_activity(
+        server: &mut Arc<Self>,
+        archive: Arc<crate::controller_keys::activity::ActivityArchive>,
+    ) -> Result<(), AuthError> {
+        let server = Arc::get_mut(server).ok_or(AuthError::Unavailable)?;
+        Arc::get_mut(&mut server.auth)
+            .ok_or(AuthError::Unavailable)?
+            .activity = Some(archive);
+        Ok(())
+    }
     /// Installs the provider registry used by Owner verification requests.
     /// Production never does, so the route stays unavailable there.
     #[cfg(feature = "offline-validation")]
