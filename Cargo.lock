@@ -1959,12 +1959,17 @@ name = "rolvya-release"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "rcgen",
+ "reqwest",
  "ring",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tempfile",
+ "tokio",
  "zeroize",
 ]
 

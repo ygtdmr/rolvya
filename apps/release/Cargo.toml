@@ -6,7 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# The installed acceptance journey and its HTTPS/SQLite client. Built in its own
+# invocation and target directory, so that it cannot change the features of the
+# distributed controller's build.
+journey = ["dep:rcgen", "dep:reqwest", "dep:rustls", "dep:sqlx", "dep:tokio"]
+
 [dependencies]
+rcgen = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

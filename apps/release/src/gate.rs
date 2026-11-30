@@ -18,6 +18,9 @@ pub(crate) enum EvidenceKind {
     Build,
     Component,
     ProtocolFixture,
+    /// Optimized offline binary of the same commit. It is never the distributed
+    /// binary and never substitutes for `InstalledBinary`.
+    InstalledOfflineBinary,
     InstalledBinary,
     ExternallyQualified,
 }
@@ -34,6 +37,8 @@ pub(crate) struct Check {
     pub required_for_production: bool,
     pub source_commit: String,
     pub reference: String,
+    /// Tracked work or external gate that still has to supply this evidence.
+    pub remaining: &'static str,
 }
 
 #[derive(Debug, Serialize)]
@@ -97,6 +102,7 @@ mod tests {
             required_for_production: true,
             source_commit: COMMIT.into(),
             reference: "executed-test-receipt".into(),
+            remaining: "none",
         }
     }
 
@@ -116,7 +122,11 @@ mod tests {
 
     #[test]
     fn component_or_protocol_success_is_not_installed_binary_acceptance() {
-        for weaker in [EvidenceKind::Component, EvidenceKind::ProtocolFixture] {
+        for weaker in [
+            EvidenceKind::Component,
+            EvidenceKind::ProtocolFixture,
+            EvidenceKind::InstalledOfflineBinary,
+        ] {
             let mut c = check("installed-https", EvidenceKind::InstalledBinary);
             c.evidence = weaker;
             let report = assess(COMMIT, vec![c]);
