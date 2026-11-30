@@ -14,6 +14,51 @@ pub(crate) struct Row {
     test_source: &'static str,
     evidence_level: &'static str,
     limitation: &'static str,
+    /// Stages of the installed offline journey that exercise part of this row. The
+    /// outcome of a run is only in that run's own report.
+    installed_journey_stages: &'static [&'static str],
+}
+
+/// Rows that the installed offline journey exercises. Exercising a row is not
+/// completing it: `classification` and `limitation` still apply.
+pub(crate) fn journey(id: &str) -> &'static [&'static str] {
+    const SETUP: &[&str] = &["installation-from-empty-disk", "password-login-and-binding"];
+    const PLAN: &[&str] = &["plan-draft-and-exact-activation"];
+    const PARALLEL: &[&str] = &[
+        "independent-tasks-run-in-parallel",
+        "dependent-task-waited-for-its-group",
+    ];
+    const GROUP: &[&str] = &[
+        "independent-verification-and-acceptance",
+        "dependent-task-waited-for-its-group",
+    ];
+    const RETRY: &[&str] = &[
+        "transient-failure-not-retried-without-consent",
+        "consented-retry-succeeds",
+    ];
+    const WORKERS: &[&str] = &[
+        "independent-tasks-run-in-parallel",
+        "consented-retry-succeeds",
+    ];
+    const GIT: &[&str] = &["exact-byte-publication"];
+    const MONEY: &[&str] = &["financial-reconciliation"];
+    const PROVIDER: &[&str] = &["planning-denied-before-verified-provider", "owner-consents"];
+    const APPROVAL: &[&str] = &["owner-consents", "plan-draft-and-exact-activation"];
+    const SECRETS: &[&str] = &["host-intakes", "orderly-stop-without-plaintext-credentials"];
+    match id {
+        "PR-001" => PLAN,
+        "PR-002" | "AC-002" => RETRY,
+        "PR-004" | "AC-004" => PARALLEL,
+        "PR-016" | "AC-023" | "AC-024" => GROUP,
+        "PR-006" | "PR-018" | "AC-027" => WORKERS,
+        "PR-007" | "PR-019" | "AC-007" => GIT,
+        "PR-008" | "PR-009" | "PR-017" => MONEY,
+        "PR-010" => PROVIDER,
+        "PR-012" | "PR-015" | "PR-025" => SETUP,
+        "PR-027" => APPROVAL,
+        "PR-033" => SECRETS,
+        _ => &[],
+    }
 }
 
 fn mapping(n: usize) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -22,13 +67,13 @@ fn mapping(n: usize) -> (&'static str, &'static str, &'static str, &'static str)
             "partially_implemented",
             "crates/persistence-sqlite/src/lib.rs",
             "crates/plan-validator/tests/validation.rs",
-            "Frozen plan validation/activation exists; no installed main-AI-planner-to-dispatch acceptance journey.",
+            "Frozen plan validation/activation exists; the installed journey runs a simulated main planner in the offline binary only, and no real model.",
         ),
         2..=5 | 11 | 16 | 20 => (
             "implemented_but_only_simulated",
             "crates/persistence-sqlite/src/orchestration/mod.rs",
             "crates/persistence-sqlite/tests/orchestration.rs",
-            "Real SQLite component fixtures; packaged service does not compose the paid orchestration loop.",
+            "Real SQLite component fixtures and the installed offline journey; the packaged production service does not compose the paid orchestration loop.",
         ),
         6 | 17 | 18 | 28 => (
             "partially_implemented",
@@ -179,7 +224,7 @@ fn rows(root: &Path, file: &str, prefix: &str, count: usize) -> Result<Vec<Row>>
             }
             if n == 151 {
                 classification = "partially_implemented";
-                limitation = "Installed controller scheduler/worker composition is missing, and no real AWS operation is authorized. Both implementation and external qualification remain required; fixtures cannot establish first-live-provider acceptance.";
+                limitation = "Installed scheduler/worker composition exists only in the offline binary, over a simulator, and no real AWS operation is authorized. Both implementation and external qualification remain required; fixtures cannot establish first-live-provider acceptance.";
             }
         }
         if !root.join(source).is_file() || !root.join(test_source).is_file() {
@@ -197,6 +242,7 @@ fn rows(root: &Path, file: &str, prefix: &str, count: usize) -> Result<Vec<Row>>
                     test_source,
                     evidence_level: "source_inspection_not_a_test_execution_receipt",
                     limitation,
+                    installed_journey_stages: journey(id),
                 },
             )
             .is_some()
@@ -237,6 +283,33 @@ mod tests {
             .unwrap();
         let value = generate(root).unwrap();
         assert_eq!(value["rows"].as_array().unwrap().len(), 221);
+        // Activity archive, storage migration and key rotation are not exercised.
+        for id in ["PR-024", "AC-067", "AC-112", "AC-177"] {
+            assert!(journey(id).is_empty());
+        }
+        let mapped = value["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| !r["installedJourneyStages"].as_array().unwrap().is_empty())
+            .count();
+        assert_eq!(mapped, 23);
+        #[cfg(feature = "journey")]
+        {
+            // Every named stage exists, and no stage is missing from the mapping.
+            let mut used: Vec<_> = value["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|r| r["installedJourneyStages"].as_array().unwrap().clone())
+                .map(|s| s.as_str().unwrap().to_owned())
+                .collect();
+            used.sort();
+            used.dedup();
+            let mut stages: Vec<_> = crate::journey::STAGES.map(str::to_owned).to_vec();
+            stages.sort();
+            assert_eq!(used, stages);
+        }
         for id in ["PR-001", "PR-024", "AC-177"] {
             let row = value["rows"]
                 .as_array()
