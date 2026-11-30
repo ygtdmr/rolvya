@@ -202,6 +202,14 @@ jobs:
         run: |
           bash scripts/package-controller.sh "$RUNNER_TEMP/independent-candidate"
           diff --recursive --no-dereference "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/independent-candidate"
+      - name: Run the installed acceptance journey on this host and in a restricted container
+        run: |
+          sha="$(cat "$RUNNER_TEMP/candidate/MANIFEST.sha256")"
+          cargo build --release --locked -p rolvya-release --features journey --target-dir "$RUNNER_TEMP/acceptance-target"
+          "$RUNNER_TEMP/acceptance-target/release/rolvya-release" installed-journey "$PWD" "$RUNNER_TEMP/candidate" "$sha" > "$RUNNER_TEMP/installed-journey.json"
+          # The journey build must not have touched the distributed binary.
+          target/release/rolvya-release verify "$RUNNER_TEMP/candidate" "$sha"
+          cat "$RUNNER_TEMP/installed-journey.json" >> "$GITHUB_STEP_SUMMARY"
       - name: Assert offline and production gates remain denied
         run: |
           sha="$(cat "$RUNNER_TEMP/candidate/MANIFEST.sha256")"
@@ -220,6 +228,7 @@ jobs:
             ${{ runner.temp }}/candidate/EVIDENCE.json
             ${{ runner.temp }}/candidate/COVERAGE.json
             ${{ runner.temp }}/installed-operator-prefix.json
+            ${{ runner.temp }}/installed-journey.json
           retention-days: 14
 
   required:

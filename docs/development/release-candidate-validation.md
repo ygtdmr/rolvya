@@ -1,5 +1,5 @@
 ---
-status: Implemented build tooling; complete offline system acceptance remains blocked
+status: Implemented build tooling and installed offline journey; offline qualification remains blocked by RC-06 to RC-09
 ---
 
 # Release candidate validation
@@ -21,9 +21,12 @@ target/release/rolvya-release archive "$PWD" /absolute/new/candidate EXPECTED_MA
 target/release/rolvya-release verify-archive /absolute/new/candidate EXPECTED_MANIFEST_SHA256 /absolute/new/candidate.tar.gz
 target/release/rolvya-release installed-prefix /absolute/new/candidate EXPECTED_MANIFEST_SHA256
 target/release/rolvya-release require-offline /absolute/new/candidate EXPECTED_MANIFEST_SHA256
+# Separate target directory, so that the journey's features cannot reach the distribution:
+cargo build --release --locked -p rolvya-release --features journey --target-dir /absolute/acceptance-target
+/absolute/acceptance-target/release/rolvya-release installed-journey "$PWD" /absolute/new/candidate EXPECTED_MANIFEST_SHA256
 ```
 
-The last command currently fails: mandatory installed-system acceptance is incomplete. The prefix fixture requires a dedicated non-root build-host identity and genuinely protected filesystem metadata. It never accepts a test success flag or changes host ownership guards.
+`require-offline` always fails: the mandatory scope of RC-06, RC-07, RC-08 and RC-09 is incomplete. The prefix fixture requires a dedicated non-root build-host identity and genuinely protected filesystem metadata. It never accepts a test success flag or changes host ownership guards.
 
 `SOURCE.json` records source/lock/toolchain/target/build inputs. `MANIFEST.json` commits every payload file, size and mode. `MANIFEST.sha256` is detached integrity metadata and is explicitly outside the manifest's payload to avoid circular hashing. Obtain the expected manifest digest through a trusted channel; hashes alone do not authenticate a publisher or protect a fully compromised build host. The archive is deterministic USTAR/gzip with commit time, sorted names, fixed ownership and verified payload bytes. Verification never extracts untrusted archive paths.
 
@@ -41,6 +44,10 @@ The installed-prefix fixture executes the manifest-verified optimized controller
 
 This prefix does **not** prove real password login over installed HTTPS, authenticated project binding, complete worker scheduling, independent verification or Git publication through the installed service. Existing genuine SQLite/TLS/HTTP component suites remain valuable separate evidence. `COVERAGE.json` enumerates every PR-001–037 and AC-001–184, retaining missing implementation separately from unavailable external authorization. Test-source links locate fixtures; they are not execution receipts.
 
+RC-05 adds the installed offline journey. `installed-journey` checks that the source is clean and at the candidate's commit, builds the optimized `rolvya-controller-offline` itself, and runs the whole journey twice: on the build host, and in a Debian container without network, read-only, non-root, without capabilities and limited to 2 GiB. The container checks these restrictions from inside, and reports its measured cgroup peak. The journey serves the packaged browser assets and covers setup, password login, binding, consents, planning, activation, parallel work, the dependent task, one classified transient failure with and without consent to its retry, independent verification, exact-byte publication, reconciliation and an orderly stop. The report holds only stage names, durations, memory, digests and the decision. No report can be imported: only the process that ran the journey marks it as passed, with the separate evidence kind `installed_offline_binary`, which never satisfies a check that requires `installed_binary`.
+
+The offline binary is **not** the distributed binary. Model, AWS, GitHub, charges and the identity issuer are simulated. `COVERAGE.json` lists, per requirement, the journey stages that exercise part of it (`installedJourneyStages`, 23 of 221 rows); exercising a row completes no criterion and changes no classification. The sealed `EVIDENCE.json` keeps the journey `unverified`, because the distribution must be reproducible; the outcome is in the separate `installed-journey.json`, whose decision shows the journey passed and names the remaining tracked work (RC-06 to RC-09, or external authorization) for every open check. No domain is closed by the journey alone. In particular, the offline protocol parts of email delivery and off-host recovery are not exercised by it and stay with RC-09.
+
 The release job runs after existing repository, secret, Rust and frontend gates, builds/inspects the actual archive, executes the prefix, rebuilds into a fresh Cargo target and compares every distributed byte. It uploads only a build candidate and redacted reports to CI artifacts. A green **assessment job** means assessment completed; it is not offline release qualification. No tag, GitHub Release, production deployment or merge is created.
 
 `buildCandidateQualified` can describe a successfully sealed build. `offlineReleaseCandidateQualified` remains false while mandatory evidence is absent. Live AWS/charging/email/PKI/off-host evidence has separate production requirements and explicit offline-protocol counterpart checks. Missing real provider proof alone cannot make a fully demonstrated offline simulator journey fail; the current missing installed journey still does. `productionReleaseQualified` and `paidExecutionAuthorized` remain false; no imported report or configuration override can grant execution authority.
@@ -50,10 +57,10 @@ The release job runs after existing repository, secret, Rust and frontend gates,
 | Domain | Current blocker; component evidence is not an installed-system substitute |
 | --- | --- |
 | Rust/controller | Final-head repository/Rust/CI outcomes must accompany the candidate; source inspection alone is insufficient. |
-| Immutable DAG | Frozen validation, atomic admission and R09 fixtures exist. RC-03 adds the Owner planner-draft → review → exact-action activation → control-loop hand-off path in an in-process installed-service fixture with a test-only synthetic planner ([installed Owner planning](installed-owner-planning.md)); admission there fails closed at provider verification until RC-04, and packaged-binary acceptance is RC-05. |
-| Worker lifecycle | RC-02: the production service also runs the R06/R08/R09 control loop in **closed** mode (admits nothing) with durable liveness, graceful stop and SIGKILL-tested restart; see [installed runtime](installed-runtime.md). RC-04 PR 1 adds the separate offline-validation binary, whose composition admits the first task through a verified offline provider connection ([offline-validation profile](offline-validation-profile.md)); the packaged production binary refuses offline configuration. The offline Fargate simulator, verifier and Git (RC-04 PRs 2–3) and installed end-to-end acceptance (RC-05) remain. |
-| Independent verification | Separate verifier/report/R09 fixtures exist; installed remote execution composition and live isolation remain unqualified. |
-| Git publication | Private GitHub protocol fixtures exist; installed workflow and real App/protected-repository evidence remain absent. |
+| Immutable DAG | Frozen validation, atomic admission and R09 fixtures exist. RC-03 adds the Owner planner-draft → review → exact-action activation → control-loop hand-off path in an in-process installed-service fixture with a test-only synthetic planner ([installed Owner planning](installed-owner-planning.md)); admission there fails closed at provider verification until RC-04, and the installed journey runs it in the optimized offline binary (RC-05). |
+| Worker lifecycle | RC-02: the production service also runs the R06/R08/R09 control loop in **closed** mode (admits nothing) with durable liveness, graceful stop and SIGKILL-tested restart; see [installed runtime](installed-runtime.md). RC-04 PR 1 adds the separate offline-validation binary, whose composition admits the first task through a verified offline provider connection ([offline-validation profile](offline-validation-profile.md)); the packaged production binary refuses offline configuration. The offline Fargate simulator, verifier and Git (RC-04) and the installed end-to-end journey with one consented retry (RC-05) run in the offline binary only. |
+| Independent verification | Separate verifier/report/R09 fixtures and the installed offline journey exist; the offline verifier shares the host, so isolation remains unqualified. |
+| Git publication | Private GitHub protocol fixtures exist; the installed offline journey publishes to a simulated GitHub; real App/protected-repository evidence remains absent. |
 | Human authentication | Genuine library TLS/browser fixtures exist. In-process installed-service fixtures exercise real password login and project binding over the installed HTTPS listener (fixture PKI); packaged-binary/production PKI login remains unverified. |
 | Owner approvals | Existing action-bound Owner authority remains mandatory; prefix enrollment cannot grant project or budget authority. RC-03 adds first plan activation as an exact Owner action and closes the legacy `owner_actor` plan path for human-bound projects. The browser cannot record an initial budget ceiling (`expectedVersion` 0 is refused). |
 | Financial hard budget | Existing integer ledger and holds remain authoritative; no new billable gate opens. |
@@ -70,4 +77,4 @@ The release job runs after existing repository, secret, Rust and frontend gates,
 | Browser/accessibility | Four-file CSP/PWA/browser gates remain; final icons, physical devices and manual screen-reader certification are outstanding. |
 | Production operations | Activity archive/checkpoint/migration and retained-version KEK rotation are missing implementation; routine protected smoke requires Owner re-verification. |
 
-Next dependency: complete installed controller runtime composition and mandatory scope gaps before a full offline RC. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.
+Next dependency: RC-06 to RC-09 before a full offline RC. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.

@@ -14,7 +14,10 @@ use crate::{
     admission::*,
     controller_keys::provider_accounts::{ProviderRegistry, offline::POOL},
     controller_keys::worker_auth::{
-        aws_fargate::{AWS_PROVIDER, offline::account_ref},
+        aws_fargate::{
+            AWS_PROVIDER,
+            offline::{account_ref, retry_account_ref},
+        },
         offline::OfflineFargate,
     },
     finance::EvidenceRef,
@@ -103,6 +106,35 @@ pub use planner::OfflinePlanner;
 
 /// Executable leaves of the offline plan; each needs one AWS account enrollment.
 pub const TASKS: [&str; 3] = ["task-a", "task-b", "task-c"];
+
+/// The read-only leaf whose first simulated worker fails transiently. The kernel
+/// classifies only synthetic leaves, so a coding leaf is never retried.
+const RETRIED: &str = "task-c";
+pub(crate) fn retried(task: &TaskId) -> bool {
+    task.as_str() == RETRIED
+}
+/// Leaves that need a second, separately consented enrollment.
+pub(crate) fn retried_tasks() -> impl Iterator<Item = &'static str> {
+    TASKS.into_iter().filter(|t| *t == RETRIED)
+}
+/// Fixed by task and attempt ordinal: the kernel derives an assignment again after
+/// admission and requires the identical value.
+pub(crate) fn behavior(task: &TaskId, ordinal: u8) -> FakeBehavior {
+    if retried(task) && ordinal == 1 {
+        FakeBehavior::TransientFailure
+    } else {
+        FakeBehavior::Success
+    }
+}
+
+/// The enrollment of one attempt: the task's own, then its single retry's.
+fn attempt_account(task: &TaskId, ordinal: u8) -> Option<EvidenceRef> {
+    match ordinal {
+        1 => account_ref(task).ok(),
+        2 => retry_account_ref(task).ok(),
+        _ => None,
+    }
+}
 
 fn offline_assignment(a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
     if a.model != MODEL {
@@ -221,14 +253,14 @@ impl SyntheticExecutionAuthority for OfflineAuthority {
         ordinal: u8,
         now: i64,
     ) -> Result<SyntheticAssignment, OrchestrationError> {
-        // An enrollment's task role serves exactly one attempt, so a retry has no
-        // infrastructure. Without current Owner consent nothing is admitted.
+        // An enrollment's task role serves exactly one attempt, so the single retry
+        // has its own. Without current Owner consent to it nothing is admitted.
         let account =
-            account_ref(&t.id).map_err(|_| OrchestrationError::VerificationUnavailable)?;
+            attempt_account(&t.id, ordinal).ok_or(OrchestrationError::VerificationUnavailable)?;
         let valid_until = self
             .fargate
             .ready(&t.plan.project_id, &account)
-            .filter(|until| ordinal == 1 && *until > now)
+            .filter(|until| *until > now)
             .ok_or(OrchestrationError::VerificationUnavailable)?;
         Ok(SyntheticAssignment {
             permit: ExecutionPermit {
@@ -245,7 +277,7 @@ impl SyntheticExecutionAuthority for OfflineAuthority {
             },
             capabilities: capabilities(),
             seed: u64::from(ordinal),
-            behavior: FakeBehavior::Success,
+            behavior: behavior(&t.id, ordinal),
         })
     }
     fn peer(&self, b: &WorkerBinding) -> PeerEvidence {
@@ -296,5 +328,26 @@ impl RuntimeAuthority for OfflineRuntime {
             adapter: self.fargate.clone(),
             coding: Some(self.coding.clone()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_task_has_one_enrollment_per_attempt_and_at_most_one_retry() {
+        let account = |task: &str, n| attempt_account(&TaskId::new(task).unwrap(), n);
+        let is = |task: &str, n| account(task, n).map(|a| a.as_str().to_owned());
+        assert_eq!(is("task-c", 1).as_deref(), Some("offline-aws-task-c"));
+        assert_eq!(is("task-c", 2).as_deref(), Some("offline-retry-task-c"));
+        assert_eq!(is("task-a", 1).as_deref(), Some("offline-aws-task-a"));
+        for (task, n) in [("task-c", 0), ("task-c", 3), ("task-a", 2), ("task-b", 2)] {
+            assert_eq!(account(task, n), None, "{task} {n}");
+        }
+        let fails = |task: &str, n| {
+            behavior(&TaskId::new(task).unwrap(), n) == FakeBehavior::TransientFailure
+        };
+        assert!(fails("task-c", 1));
+        assert!(!fails("task-c", 2) && !fails("task-a", 1) && !fails("task-b", 1));
     }
 }

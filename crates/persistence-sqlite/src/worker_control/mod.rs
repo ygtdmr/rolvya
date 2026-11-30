@@ -144,6 +144,11 @@ impl LaunchCommand {
     pub(crate) fn financial_event(&self) -> i64 {
         self.financial_event
     }
+    /// The infrastructure account that admission reserved for this attempt.
+    #[cfg(feature = "offline-validation")]
+    pub(crate) fn account(&self) -> &crate::finance::EvidenceRef {
+        &self.admission.permit.account
+    }
     pub fn profile(&self) -> &ExecutionProfile {
         &self.profile
     }

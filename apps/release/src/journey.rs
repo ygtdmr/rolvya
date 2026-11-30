@@ -1,0 +1,873 @@
+//! RC-05 installed acceptance journey: one optimized or test-built offline binary,
+//! driven only through its host commands and HTTPS, from empty disk to published
+//! simulated pull requests. Used by the release tool (feature `journey`) and, by
+//! path, by `apps/controller/tests/offline_journey.rs`. It grants no authority.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use reqwest::Method;
+use ring::signature::KeyPair;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+/// Every stage of a complete run, in order. A run that ends early is a failure.
+pub const STAGES: [&str; 14] = [
+    "installation-from-empty-disk",
+    "host-intakes",
+    "password-login-and-binding",
+    "planning-denied-before-verified-provider",
+    "owner-consents",
+    "plan-draft-and-exact-activation",
+    "independent-tasks-run-in-parallel",
+    "independent-verification-and-acceptance",
+    "dependent-task-waited-for-its-group",
+    "transient-failure-not-retried-without-consent",
+    "consented-retry-succeeds",
+    "exact-byte-publication",
+    "financial-reconciliation",
+    "orderly-stop-without-plaintext-credentials",
+];
+
+/// What the run measured. No identifier, path, credential or output.
+pub struct Report {
+    pub stages: Vec<(&'static str, u128)>,
+    /// `VmHWM` of the service process just before its orderly stop.
+    pub service_peak_rss_kib: u64,
+}
+/// The stage that failed. `detail` may quote the fixture and is never reported.
+pub struct Failure {
+    pub stage: &'static str,
+    pub detail: String,
+}
+pub struct Inputs<'a> {
+    pub binary: &'a Path,
+    /// Packaged browser assets; a minimal fixture when absent.
+    pub web: Option<&'a Path>,
+    /// Throwaway RSA key for the simulated GitHub App; generated when absent.
+    pub app_key: Option<PathBuf>,
+    pub require_no_network: bool,
+}
+type Outcome<T> = Result<T, String>;
+macro_rules! ensure {
+    ($cond:expr, $($arg:tt)+) => {
+        if !$cond {
+            return Err(format!($($arg)+));
+        }
+    };
+}
+fn failed<E: std::fmt::Display>(context: &'static str) -> impl Fn(E) -> String {
+    move |e| format!("{context}: {e}")
+}
+
+const PASSWORD: &str = "offline-unique-human-password";
+const EMAIL: &str = "owner@example.test";
+const PROJECT: &str = "project-o";
+const BASE: &str = "/api/control/v1/projects/project-o";
+const PROVIDER_KEY: &str = "offline-installed-provider-key";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn private(path: &Path, bytes: &[u8]) -> Outcome<()> {
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(failed("fixture file"))?;
+    f.write_all(bytes).map_err(failed("fixture file"))?;
+    f.sync_all().map_err(failed("fixture file"))
+}
+fn command(binary: &Path) -> Command {
+    let mut c = Command::new(binary);
+    c.env_clear().env("PATH", "/usr/bin:/bin");
+    c
+}
+/// One host command. Output is JSON or plain text.
+fn host(binary: &Path, args: &[&str], input: &[u8]) -> Outcome<Vec<u8>> {
+    let mut child = command(binary)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed("host command"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let out = child.wait_with_output().map_err(failed("host command"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(format!(
+            "{}: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+fn host_json(binary: &Path, args: &[&str], input: &Value) -> Outcome<Value> {
+    let input = serde_json::to_vec(input).map_err(failed("input"))?;
+    serde_json::from_slice(&host(binary, args, &input)?).map_err(failed("host output"))
+}
+fn app_key(root: &Path, supplied: Option<&Path>) -> Outcome<String> {
+    let path = match supplied {
+        Some(path) => path.to_owned(),
+        None => {
+            let path = root.join("app.pem");
+            let status = Command::new("openssl")
+                .args([
+                    "genpkey",
+                    "-algorithm",
+                    "RSA",
+                    "-pkeyopt",
+                    "rsa_keygen_bits:2048",
+                ])
+                .arg("-out")
+                .arg(&path)
+                .stderr(Stdio::null())
+                .status()
+                .map_err(failed("openssl"))?;
+            ensure!(status.success(), "key generation failed");
+            path
+        }
+    };
+    let pem = fs::read_to_string(path).map_err(failed("app key"))?;
+    Ok(pem.lines().filter(|l| !l.starts_with("-----")).collect())
+}
+
+struct Browser {
+    client: reqwest::Client,
+    base: String,
+    cookies: BTreeMap<String, String>,
+    csrf: String,
+}
+impl Browser {
+    async fn send(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Outcome<(u16, Value)> {
+        let mut request = self
+            .client
+            .request(method, format!("{}{path}", self.base))
+            .header("sec-fetch-site", "same-origin")
+            .header("origin", &self.base)
+            .header("x-rolvya-csrf", &self.csrf);
+        if !self.cookies.is_empty() {
+            let cookies: Vec<_> = self
+                .cookies
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            request = request.header("cookie", cookies.join("; "));
+        }
+        if let Some(v) = body {
+            request = request
+                .header("content-type", "application/json")
+                .body(serde_json::to_vec(&v).map_err(failed("body"))?);
+        }
+        let response = request.send().await.map_err(failed("request"))?;
+        for v in response.headers().get_all("set-cookie") {
+            let pair = v.to_str().map_err(failed("cookie"))?.split(';').next();
+            if let Some((k, v)) = pair.and_then(|p| p.split_once('=')) {
+                self.cookies.insert(k.to_owned(), v.to_owned());
+            }
+        }
+        let status = response.status().as_u16();
+        let body = response.bytes().await.map_err(failed("response"))?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+    }
+    async fn get(&mut self, path: &str) -> Outcome<Value> {
+        let (status, v) = self.send(Method::GET, path, None).await?;
+        ensure!(status == 200, "{path}: {status} {v}");
+        Ok(v)
+    }
+    async fn post(&mut self, path: &str, body: Value) -> Outcome<Value> {
+        let (status, v) = self.send(Method::POST, path, Some(body)).await?;
+        ensure!(status == 200, "{path}: {status} {v}");
+        Ok(v)
+    }
+    /// The panel's exact-action ceremony with a fresh password proof.
+    async fn ceremony(&mut self, path: &str, proposal: Value) -> Outcome<()> {
+        let prepared = self
+            .post(path, json!({"stage":"prepare","proposal":proposal}))
+            .await?;
+        let action = prepared["action"].clone();
+        self.post(path, json!({"stage":"password","proposal":proposal,"action":action,"password":PASSWORD,"totp":null}))
+            .await?;
+        self.post(
+            path,
+            json!({"stage":"execute","proposal":proposal,"action":action}),
+        )
+        .await?;
+        Ok(())
+    }
+    async fn consent(&mut self, path: &str, prepare: Value) -> Outcome<()> {
+        let path = format!("{BASE}/connections/{path}");
+        let prepared = self.post(&format!("{path}/prepare"), prepare).await?;
+        self.ceremony(
+            &path,
+            json!({"proposal":prepared["proposal"],"digest":prepared["digest"],"confirm":true}),
+        )
+        .await
+    }
+}
+
+/// The installed service; killed if the run fails.
+struct Service(Child);
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Installation<'a> {
+    binary: &'a Path,
+    root: tempfile::TempDir,
+    config: String,
+    origin: String,
+    listen: std::net::SocketAddr,
+    root_certificate: rustls::pki_types::CertificateDer<'static>,
+    issuer: ring::signature::Ed25519KeyPair,
+}
+impl<'a> Installation<'a> {
+    /// Directories and configuration only; every state change is a host command.
+    fn new(inputs: &Inputs<'a>) -> Outcome<Self> {
+        let root = tempfile::tempdir().map_err(failed("fixture"))?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
+            .map_err(failed("fixture"))?;
+        let path = |s: &str| root.path().join(s);
+        let text = |p: &Path| {
+            p.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "path".to_owned())
+        };
+        for name in [
+            "data",
+            "keys",
+            "scratch",
+            "web",
+            "backups",
+            "backup-keys",
+            "config",
+        ] {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(path(name))
+                .map_err(failed("fixture"))?;
+        }
+        let random = ring::rand::SystemRandom::new();
+        let pkcs8 =
+            ring::signature::Ed25519KeyPair::generate_pkcs8(&random).map_err(failed("issuer"))?;
+        let issuer = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
+            .map_err(failed("issuer"))?;
+        private(&path("config/enrollment.pub"), issuer.public_key().as_ref())?;
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .map_err(failed("certificate"))?;
+        private(&path("config/leaf.der"), certificate.cert.der())?;
+        private(
+            &path("config/tls.der"),
+            &certificate.signing_key.serialize_der(),
+        )?;
+        let web = path("web");
+        if let Some(packaged) = inputs.web {
+            for entry in fs::read_dir(packaged).map_err(failed("assets"))? {
+                let entry = entry.map_err(failed("assets"))?;
+                let bytes = fs::read(entry.path()).map_err(failed("assets"))?;
+                private(&web.join(entry.file_name()), &bytes)?;
+            }
+        } else {
+            let app = b"void 0;";
+            let sri = STANDARD.encode(sha2::Sha384::digest(app));
+            let html = format!(
+                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src &#39;none&#39;; script-src &#39;self&#39;; style-src-attr &#39;none&#39;; connect-src &#39;self&#39;; object-src &#39;none&#39;\"><script src=\"/app.fixture.js\" integrity=\"sha384-{sri}\"></script>"
+            );
+            for (name, bytes) in [
+                ("index.html", html.as_bytes()),
+                ("app.fixture.js", app.as_slice()),
+                ("sw.js", b"void 0;"),
+                ("manifest.webmanifest", b"{}"),
+            ] {
+                private(&web.join(name), bytes)?;
+            }
+        }
+        let digest = host(inputs.binary, &["asset-digest", &text(&web)?], b"")?;
+        let key = path("backup-keys/backup.key");
+        host(inputs.binary, &["generate-secret", &text(&key)?], b"")?;
+        // A free loopback port; the listener is bound by the service itself.
+        let listen = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map_err(failed("port"))?;
+        let origin = format!("https://localhost:{}", listen.port());
+        let value = json!({
+            "version":1,
+            "service_uid":rustix::process::geteuid().as_raw(),
+            "database":path("data/controller.sqlite"),
+            "custody":path("keys"),
+            "scratch":path("scratch"),
+            "assets":web,
+            "asset_sha256":String::from_utf8_lossy(&digest).trim(),
+            "backup_destination":path("backups"),
+            "backup_key":key,
+            "identity_verifier_key":path("config/enrollment.pub"),
+            "identity_verifier_sha256":hex(&Sha256::digest(issuer.public_key().as_ref())),
+            "canonical_origin":origin,
+            "listen":listen,
+            "certificate_chain":[path("config/leaf.der")],
+            "tls_key":path("config/tls.der"),
+            "support_url":null,
+            "email":null,
+            "offline_validation":true,
+        });
+        let config = path("config/deployment.json");
+        private(
+            &config,
+            &serde_json::to_vec(&value).map_err(failed("configuration"))?,
+        )?;
+        Ok(Self {
+            binary: inputs.binary,
+            config: text(&config)?,
+            origin,
+            listen,
+            root_certificate: certificate.cert.der().clone(),
+            issuer,
+            root,
+        })
+    }
+    /// Setup, project and the signed synthetic first human; returns its identifier.
+    fn enroll(&self) -> Outcome<String> {
+        let (b, c) = (self.binary, self.config.as_str());
+        let setup: Value = serde_json::from_slice(&host(b, &["prepare-setup", c], b"")?)
+            .map_err(failed("setup"))?;
+        host(
+            b,
+            &["initialize", c],
+            &serde_json::to_vec(&json!({"request":setup["id"],"sha256":setup["sha256"]}))
+                .map_err(failed("setup"))?,
+        )?;
+        // Project and simulated ceiling precede the first human.
+        let project = serde_json::to_vec(&json!({"project":PROJECT,"ceiling_minor":100}))
+            .map_err(failed("project"))?;
+        host(b, &["offline-project-intake", c], &project)?;
+        ensure!(
+            host(b, &["offline-project-intake", c], &project).is_err(),
+            "repeated project intake"
+        );
+        let request = host_json(
+            b,
+            &["prepare-human", c],
+            &json!({"spec":{"email":EMAIL,"methods":["password"],"email_login":false},"password":PASSWORD}),
+        )?;
+        #[derive(serde::Serialize)]
+        struct Statement {
+            version: u32,
+            request_id: String,
+            installation: String,
+            recipient: String,
+            request_sha256: String,
+            identity_evidence_sha256: String,
+            verified_at: i64,
+            expires_at: i64,
+        }
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(failed("clock"))?
+            .as_secs() as i64;
+        let statement = Statement {
+            version: 1,
+            request_id: text(&request["id"]),
+            installation: text(&request["payload"]["installation"]),
+            recipient: EMAIL.into(),
+            request_sha256: text(&request["sha256"]),
+            identity_evidence_sha256: hex(&Sha256::digest(
+                b"synthetic independent issuer; not a real human identity",
+            )),
+            verified_at: now,
+            expires_at: now + 120,
+        };
+        let mut message = b"rolvya/independent-first-human/v1\0".to_vec();
+        message.extend(serde_json::to_vec(&statement).map_err(failed("statement"))?);
+        let signature = STANDARD.encode(self.issuer.sign(&message).as_ref());
+        let proof = self.root.path().join("config/proof.json");
+        private(
+            &proof,
+            &serde_json::to_vec(&json!({"statement":statement,"signature":signature}))
+                .map_err(failed("proof"))?,
+        )?;
+        let out = host(
+            b,
+            &["enroll-human", c, proof.to_str().unwrap_or_default()],
+            PASSWORD.as_bytes(),
+        )?;
+        String::from_utf8_lossy(&out)
+            .trim()
+            .strip_prefix("enrolled human ")
+            .map(str::to_owned)
+            .ok_or_else(|| "enrollment output".to_owned())
+    }
+    fn serve(&self) -> Outcome<Service> {
+        command(self.binary)
+            .env("TMPDIR", std::env::temp_dir())
+            .args(["serve", &self.config])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map(Service)
+            .map_err(failed("service"))
+    }
+    async fn login(&self) -> Outcome<Browser> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(self.root_certificate.clone())
+            .map_err(failed("certificate"))?;
+        let tls = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(failed("tls"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let mut b = Browser {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .tls_backend_preconfigured(tls)
+                .build()
+                .map_err(failed("client"))?,
+            base: self.origin.clone(),
+            cookies: BTreeMap::new(),
+            csrf: String::new(),
+        };
+        for _ in 0..200 {
+            if tokio::net::TcpStream::connect(self.listen).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let csrf = |v: &Value| v["csrf"].as_str().unwrap_or_default().to_owned();
+        b.csrf = csrf(&b.get("/api/control/v1/auth/context").await?);
+        b.post(
+            "/api/control/v1/auth/password",
+            json!({"email":EMAIL,"password":PASSWORD}),
+        )
+        .await?;
+        b.csrf = csrf(&b.get("/api/control/v1/auth/session").await?);
+        Ok(b)
+    }
+    async fn database(&self) -> Outcome<sqlx::SqlitePool> {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(self.root.path().join("data/controller.sqlite"))
+            .read_only(true);
+        sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .map_err(failed("database"))
+    }
+}
+async fn wait(db: &sqlx::SqlitePool, sql: &'static str, expected: i64) -> Outcome<()> {
+    let mut n = -1;
+    for _ in 0..900 {
+        n = sqlx::query_scalar(sql).fetch_one(db).await.unwrap_or(-1);
+        if n == expected {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("{sql}: {n}, expected {expected}"))
+}
+async fn now(db: &sqlx::SqlitePool, rows: &[(&'static str, i64)]) -> Outcome<()> {
+    for (sql, expected) in rows {
+        let n: i64 = sqlx::query_scalar(sql)
+            .fetch_one(db)
+            .await
+            .map_err(failed("query"))?;
+        ensure!(n == *expected, "{sql}: {n}, expected {expected}");
+    }
+    Ok(())
+}
+/// Every route stays on loopback, so nothing in this run could reach another host.
+fn no_network() -> Outcome<()> {
+    let routes = fs::read_to_string("/proc/net/route").map_err(failed("routes"))?;
+    ensure!(routes.lines().skip(1).count() == 0, "{routes}");
+    // Absent when IPv6 is disabled; the interface is the last column.
+    let routes = fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
+    ensure!(
+        routes
+            .lines()
+            .all(|l| l.split_whitespace().last() == Some("lo")),
+        "{routes}"
+    );
+    let external = std::net::SocketAddr::from(([192, 0, 2, 1], 443));
+    let error = std::net::TcpStream::connect_timeout(&external, Duration::from_secs(2)).err();
+    ensure!(
+        error.map(|e| e.kind()) == Some(std::io::ErrorKind::NetworkUnreachable),
+        "external address reachable"
+    );
+    Ok(())
+}
+fn peak_rss_kib(pid: u32) -> u64 {
+    fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .and_then(|l| l.split_whitespace().next()?.parse().ok())
+        .unwrap_or(0)
+}
+
+struct Progress {
+    done: Vec<(&'static str, u128)>,
+    started: Instant,
+}
+impl Progress {
+    fn current(&self) -> &'static str {
+        STAGES.get(self.done.len()).copied().unwrap_or("complete")
+    }
+    fn pass(&mut self, stage: &'static str) -> Outcome<()> {
+        ensure!(self.current() == stage, "stage order: {stage}");
+        self.done.push((stage, self.started.elapsed().as_millis()));
+        self.started = Instant::now();
+        Ok(())
+    }
+}
+pub async fn run(inputs: &Inputs<'_>) -> Result<Report, Failure> {
+    let mut progress = Progress {
+        done: Vec::new(),
+        started: Instant::now(),
+    };
+    match journey(inputs, &mut progress).await {
+        Ok(service_peak_rss_kib) if progress.done.len() == STAGES.len() => Ok(Report {
+            stages: progress.done,
+            service_peak_rss_kib,
+        }),
+        Ok(_) => Err(Failure {
+            stage: progress.current(),
+            detail: "incomplete run".into(),
+        }),
+        Err(detail) => Err(Failure {
+            stage: progress.current(),
+            detail,
+        }),
+    }
+}
+async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
+    if inputs.require_no_network {
+        no_network()?;
+    }
+    let i = Installation::new(inputs)?;
+    let human = i.enroll()?;
+    p.pass("installation-from-empty-disk")?;
+    let (b, c) = (inputs.binary, i.config.as_str());
+    let intake = |name: &str, body: Value| host_json(b, &[name, c], &body);
+    // Simulated credentials, all on the host.
+    let binding = intake(
+        "prepare-binding",
+        json!({"project":PROJECT,"human":human,"legacy":"offline-project-owner"}),
+    )?;
+    let draft = intake(
+        "offline-provider-intake",
+        json!({"project":PROJECT,"request":"intake-provider","secret":PROVIDER_KEY}),
+    )?;
+    let accounts = intake(
+        "offline-aws-intake",
+        json!({"project":PROJECT,"request":"intake-aws"}),
+    )?;
+    let repository = intake(
+        "offline-git-intake",
+        json!({"project":PROJECT,"request":"intake-git","pkcs8":app_key(i.root.path(), inputs.app_key.as_deref())?}),
+    )?;
+    let accounts = accounts.as_array().ok_or("account list")?;
+    let retry = |a: &&Value| {
+        a["account_ref"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("offline-retry-"))
+    };
+    ensure!(
+        accounts.len() == 6 && accounts.iter().filter(retry).count() == 1,
+        "account enrollments"
+    );
+    p.pass("host-intakes")?;
+    let mut service = i.serve()?;
+    let mut owner = i.login().await?;
+    owner
+        .post(
+            "/api/control/v1/auth/project-binding",
+            json!({"approval":binding["id"],"confirm":true}),
+        )
+        .await?;
+    p.pass("password-login-and-binding")?;
+    let goal = json!({"goal":"Installed offline goal","confirm":true});
+    let draft_path = format!("{BASE}/plan/draft");
+    let (refused, _) = owner
+        .send(Method::POST, &draft_path, Some(goal.clone()))
+        .await?;
+    ensure!(refused == 503, "no verified model provider, yet {refused}");
+    p.pass("planning-denied-before-verified-provider")?;
+    // Owner consents in the browser; every one is an exact action.
+    owner
+        .consent(
+            "provider",
+            json!({"change":{"operation":"enroll","draft":draft},"confirm":true}),
+        )
+        .await?;
+    owner
+        .post(
+            &format!("{BASE}/connections/provider/verify"),
+            json!({"connection":"offline-connection","expectedVersion":1,"evidence":"offline-evidence-1"}),
+        )
+        .await?;
+    owner
+        .consent(
+            "github/repository",
+            json!({"binding":repository,"confirm":true}),
+        )
+        .await?;
+    p.pass("owner-consents")?;
+    let plan = owner.post(&draft_path, goal).await?;
+    owner
+        .ceremony(
+            &format!("{BASE}/plan/activation"),
+            json!({"planId":"main","version":1,"fingerprint":plan["fingerprint"],"confirm":true}),
+        )
+        .await?;
+    let db = i.database().await?;
+    now(
+        &db,
+        &[
+            ("SELECT count(*) FROM plan_versions WHERE state='active'", 1),
+            ("SELECT count(*) FROM tasks", 4),
+            ("SELECT count(*) FROM task_attempts", 0),
+            // No infrastructure consent exists yet, so nothing may start.
+            ("SELECT count(*) FROM aws_launch_requests", 0),
+        ],
+    )
+    .await?;
+    p.pass("plan-draft-and-exact-activation")?;
+    // Workers of the two independent tasks only: neither can be accepted yet.
+    for account in accounts {
+        if account["account_ref"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("offline-aws-"))
+        {
+            owner
+                .consent("aws/account", json!({"enrollment":account,"confirm":true}))
+                .await?;
+        }
+    }
+    wait(
+        &db,
+        "SELECT count(*) FROM worker_sessions WHERE json_extract(state,'$.phase')='ResultReceived'",
+        2,
+    )
+    .await?;
+    now(
+        &db,
+        &[
+            (
+                "SELECT count(*) FROM attempt_states WHERE state='admitted'",
+                2,
+            ),
+            (
+                "SELECT count(*) FROM task_attempts WHERE task_id IN ('task-a','task-b')",
+                2,
+            ),
+            // The dependent task has no attempt while its group is open.
+            (
+                "SELECT count(*) FROM task_attempts WHERE task_id='task-c'",
+                0,
+            ),
+            ("SELECT count(*) FROM task_acceptances", 0),
+        ],
+    )
+    .await?;
+    p.pass("independent-tasks-run-in-parallel")?;
+    for account in accounts {
+        if account["account_ref"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("offline-verifier-"))
+        {
+            owner
+                .consent("aws/account", json!({"enrollment":account,"confirm":true}))
+                .await?;
+        }
+    }
+    wait(
+        &db,
+        "SELECT count(*) FROM task_acceptances WHERE attempt_id IS NULL OR task_id IN ('task-a','task-b')",
+        3,
+    )
+    .await?;
+    now(
+        &db,
+        &[
+            ("SELECT count(*) FROM coding_verifier_reports", 2),
+            ("SELECT count(*) FROM coding_verifications", 2),
+            ("SELECT count(*) FROM coding_decisions", 2),
+        ],
+    )
+    .await?;
+    p.pass("independent-verification-and-acceptance")?;
+    wait(
+        &db,
+        "SELECT count(*) FROM task_attempts WHERE task_id='task-c'",
+        1,
+    )
+    .await?;
+    now(
+        &db,
+        &[(
+            "SELECT count(*) FROM task_attempts c JOIN task_acceptances g USING(project_id) WHERE c.task_id='task-c' AND g.attempt_id IS NULL AND c.admission_event>g.event_sequence AND g.event_sequence>(SELECT max(event_sequence) FROM task_acceptances WHERE task_id IN ('task-a','task-b'))",
+            1,
+        )],
+    )
+    .await?;
+    p.pass("dependent-task-waited-for-its-group")?;
+    // Its first simulated worker fails transiently. Eligible, but not consented.
+    wait(&db, "SELECT count(*) FROM attempt_recovery", 1).await?;
+    wait(
+        &db,
+        "SELECT count(*) FROM attempt_recovery WHERE not_before<=unixepoch()",
+        1,
+    )
+    .await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    now(
+        &db,
+        &[
+            ("SELECT count(*) FROM task_attempts WHERE task_id='task-c'", 1),
+            (
+                "SELECT count(*) FROM task_attempts JOIN attempt_states USING(project_id,attempt_id) WHERE task_id='task-c' AND state='fenced'",
+                1,
+            ),
+            (
+                "SELECT count(*) FROM task_acceptances WHERE task_id='task-c'",
+                0,
+            ),
+        ],
+    )
+    .await?;
+    p.pass("transient-failure-not-retried-without-consent")?;
+    for account in accounts.iter().filter(retry) {
+        owner
+            .consent("aws/account", json!({"enrollment":account,"confirm":true}))
+            .await?;
+    }
+    wait(&db, "SELECT count(*) FROM task_acceptances", 4).await?;
+    now(
+        &db,
+        &[
+            ("SELECT count(*) FROM task_attempts WHERE task_id='task-c'", 2),
+            ("SELECT count(*) FROM task_attempts", 4),
+            // The activated plan and its tasks did not change.
+            ("SELECT count(*) FROM tasks", 4),
+            ("SELECT count(*) FROM plan_versions", 1),
+            (
+                "SELECT count(DISTINCT json_extract(record,'$.workload.task_role')) FROM aws_launch_requests",
+                6,
+            ),
+            (
+                "SELECT count(*) FROM secret_events WHERE request_id LIKE 'planner-%'",
+                1,
+            ),
+        ],
+    )
+    .await?;
+    p.pass("consented-retry-succeeds")?;
+    wait(
+        &db,
+        "SELECT count(*) FROM git_publication_events WHERE kind='pr_created'",
+        2,
+    )
+    .await?;
+    now(
+        &db,
+        &[
+            // The publication carries exactly the verified result's bytes and tree.
+            (
+                "SELECT count(*) FROM git_publications g JOIN coding_artifacts a USING(project_id,attempt_id) WHERE json_extract(g.record,'$.change.coding.changes')=json_extract(CAST(a.content AS TEXT),'$.changes') AND json_extract(g.record,'$.change.coding.resulting_tree_sha256')=json_extract(CAST(a.content AS TEXT),'$.resulting_tree_sha256')",
+                2,
+            ),
+            (
+                "SELECT count(*) FROM coding_artifacts WHERE json_array_length(CAST(content AS TEXT),'$.changes')=1 AND ((CAST(content AS TEXT) LIKE '%src/alpha.txt%' AND CAST(content AS TEXT) LIKE '%alpha=11\\n%') OR (CAST(content AS TEXT) LIKE '%src/beta.txt%' AND CAST(content AS TEXT) LIKE '%beta=22\\n%'))",
+                2,
+            ),
+            (
+                "SELECT count(*) FROM git_publications WHERE target_ref LIKE 'refs/heads/rolvya/%'",
+                2,
+            ),
+            (
+                "SELECT count(*) FROM git_publication_events WHERE kind IN ('unknown','blocked','pr_unknown')",
+                0,
+            ),
+        ],
+    )
+    .await?;
+    p.pass("exact-byte-publication")?;
+    // Simulated invoices closed every hold, the failed attempt's included.
+    for (sql, expected) in [
+        (
+            "SELECT count(*) FROM provider_capacity_reservations WHERE state='released'",
+            4,
+        ),
+        (
+            "SELECT count(*) FROM financial_events WHERE kind='reconcile'",
+            4,
+        ),
+        (
+            "SELECT count(*) FROM provider_capacity_reservations WHERE state='held'",
+            0,
+        ),
+    ] {
+        wait(&db, sql, expected).await?;
+    }
+    db.close().await;
+    p.pass("financial-reconciliation")?;
+    // Orderly stop, and no plaintext credential anywhere on the data disk.
+    let pid = service.0.id();
+    let peak = peak_rss_kib(pid);
+    ensure!(peak > 0, "service memory unavailable");
+    let target = rustix::process::Pid::from_raw(pid as i32).ok_or("process")?;
+    rustix::process::kill_process(target, rustix::process::Signal::TERM).map_err(failed("stop"))?;
+    let mut log = String::new();
+    service
+        .0
+        .stdout
+        .take()
+        .ok_or("service output")?
+        .read_to_string(&mut log)
+        .map_err(failed("service output"))?;
+    let status = service.0.wait().map_err(failed("service exit"))?;
+    ensure!(status.success(), "{log}");
+    ensure!(log.contains("\"offline_validation_profile\""), "{log}");
+    for entry in fs::read_dir(i.root.path().join("data")).map_err(failed("data"))? {
+        let path = entry.map_err(failed("data"))?.path();
+        let bytes = fs::read(path).map_err(failed("data"))?;
+        for secret in [PROVIDER_KEY, PASSWORD] {
+            ensure!(
+                !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                "plaintext credential on disk"
+            );
+        }
+    }
+    let readiness: Value =
+        serde_json::from_slice(&host(b, &["readiness", c], b"")?).map_err(failed("readiness"))?;
+    ensure!(
+        readiness["billable_execution_allowed"] == false,
+        "{readiness}"
+    );
+    p.pass("orderly-stop-without-plaintext-credentials")?;
+    Ok(peak)
+}

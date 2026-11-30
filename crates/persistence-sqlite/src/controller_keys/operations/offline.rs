@@ -245,6 +245,15 @@ impl HostOperator {
                 )
                 .map_err(bad)
             })
+            .chain(crate::offline::retried_tasks().map(|task| {
+                aws::retry_enrollment(
+                    project,
+                    &rolvya_domain::ids::TaskId::new(task).map_err(bad)?,
+                    version,
+                    valid_until,
+                )
+                .map_err(bad)
+            }))
             .chain(crate::offline::coding_tasks().map(|task| {
                 aws::verifier_enrollment(
                     project,

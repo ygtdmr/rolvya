@@ -1,5 +1,5 @@
 ---
-status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c merged (#75); PR 4 merged (#76); PR 5 merged (#77)
+status: PR 1 merged (#68, corrected by #69); PR 2a merged (#70); PR 2b merged (#71); PR 3a merged (#72); PR 3b merged (#73); PR 3c merged (#75); PR 4 merged (#76); PR 5 merged (#77); RC-05 implemented, not merged (retry and installed acceptance)
 issue: https://github.com/ygtdmr/rolvya/issues/48
 ---
 
@@ -80,7 +80,7 @@ Every seam is compiled only for `offline-validation` (or existing tests). What i
 | Worker process | in-process client with only its role's secret and a TLS endpoint; the script's idle waits are skipped |
 
 Design consequences:
-- **One AWS enrollment per task.** `aws_launch_requests.task_role` and the bootstrap secret are unique by schema, so an enrollment serves a single attempt. The intake returns three enrollments, and each needs its own Owner ceremony. A retry of the same task has no infrastructure and is not admitted.
+- **One AWS enrollment per task.** `aws_launch_requests.task_role` and the bootstrap secret are unique by schema, so an enrollment serves a single attempt. The intake returned three enrollments at that point, and each needs its own Owner ceremony. A retry of the same task had no infrastructure until RC-05.
 - **No consent, no admission.** A project task is admitted only while its account is consented and enrolled.
 - **The loop does not play the worker.** The offline pass uses `events: 0`; results arrive only over HTTPS.
 - Production builds cannot parse records with the offline origins (`ProofOrigin::OfflineSimulation`, `Origin::OfflineSimulation`, qualification `simulation`).
@@ -90,7 +90,7 @@ Two defects of PR 1 were found by the longer journey and fixed here:
 - The permit expiry was derived from the current second twice. When a second boundary fell between the two derivations, the attempt stayed in `Conflict`. It is now the enrollment's expiry.
 
 Limitations:
-- Simulator state is in memory. After a controller restart its tasks are missing, the attempt is fenced by its lease and, because a retry has no infrastructure, the task does not finish. Restart recovery of the AWS journal stays covered by the existing crash tests, not by this journey.
+- Simulator state is in memory. After a controller restart its tasks are missing, the attempt is fenced by its lease and, because its retry needs that task's final invoice, the task does not finish. Restart recovery of the AWS journal stays covered by the existing crash tests, not by this journey.
 - The driver does not stop tasks or request cleanup, and no cost evidence existed until PR 5, so all holds remained.
 - The worker listener is offline-only, on an ephemeral loopback port. A production worker listener address, certificate and lifecycle driver are not designed here.
 - The journey ran in process at PR 2b; PR 4 runs the installed offline binary, also without network.
@@ -229,6 +229,25 @@ Limitations: invoices arrive at once and match the estimate; late, disputed, par
 Evidence: the installed journeys (in process, as the installed binary, and without network) end with every hold settled and released; `offline_settlement_needs_ended_finished_certain_attempt_and_no_hold` refuses an admitted, active, uncertain or held state, a second invoice and a foreign statement; `offline_settlement_without_provider_evidence_keeps_every_hold` restarts the service and fences two attempts, whose holds stay without invented uncertainty.
 
 Mutation checks: 10 of 11 are caught — ignoring the restore hold, an admitted attempt, an active launch, uncertainty or finality, accepting any statement or an invoice without tasks, billing a task that the simulator does not report stopped, leaving out the verifier, and listing admitted attempts. Three of them initially survived and their tests were added. The survivor drops the driver's check of the journaled stop; the simulator state and, for the worker, the dispatch state refuse the same case.
+
+## RC-05: consented retry and installed acceptance
+
+Owner decisions: a retry uses a **second AWS enrollment, consented in advance**; without that consent there is no retry. Acceptance runs on an **optimized offline binary of the same commit**, which is not distributed. One pull request, no migration.
+
+| Step | Code |
+| --- | --- |
+| Failure | The first simulated worker of `task-c` always fails with `FailureClass::Transient` (`offline::behavior`, fixed by task and attempt ordinal) |
+| Recovery | Unchanged kernel: the attempt is fenced, its stopped task is observed, its invoice settled and its capacity released, and `reconcile_fenced` records the earliest retry time |
+| Infrastructure | `Purpose::Retry`: its own account reference `offline-retry-task-c`, task role, secret and task definition. The launch uses the account that admission reserved |
+| Consent | `offline-aws-intake` returns six enrollments (three tasks, one retry, two verifiers). Attempt 2 is admitted only with current consent to the retry's enrollment; there is no attempt 3 |
+
+Only `task-c` has a retry enrollment. The kernel classifies failures of synthetic read-only leaves only and never retries a coding leaf, so a second enrollment for `task-a` or `task-b` would be unused authority. The retry uses the same model and worker.
+
+`apps/release/src/journey.rs` is the single installed journey. The test build runs it (`offline_journey`), and `rolvya-release installed-journey` runs it on the optimized binary; see [release candidate validation](release-candidate-validation.md#installed-acceptance-and-release-decisions).
+
+Evidence: `offline_installed_journey_runs_the_plan_through_the_real_fargate_journal` waits past the recorded retry time without consent and sees no second attempt, then consents and sees exactly one, with its own role and secret, after that time, and every hold settled. `only_the_retried_task_has_a_retry_scope_and_it_is_its_own` covers the scope.
+
+Mutation checks: 11 of 11 are caught — the first account for the retry, no consent, no fault, a retry enrollment for every task, a shared role or secret, a verifier account without a verifier, a third attempt, a writable root, an unchecked memory limit, and a sealed journey pass. The verifier-account and third-attempt mutants initially survived and their tests were added; a third survivor exposed a redundant check, which was removed.
 
 ## PR 1 implementation
 

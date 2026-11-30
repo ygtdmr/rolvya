@@ -64,8 +64,38 @@ pub(crate) fn write_json(root: &Path, name: &str, value: &impl serde::Serialize)
     write(root, name, &bytes)
 }
 
-pub(crate) fn decision(commit: &str) -> gate::Decision {
-    let mut checks = Vec::new();
+pub(crate) const JOURNEY: &str = "installed-offline-journey";
+/// What still has to supply a domain's offline evidence. The journey is one run of
+/// the offline binary; it closes no domain by itself.
+fn remaining(id: &str) -> &'static str {
+    match id {
+        "production-operations" => "RC-06, RC-07, RC-08",
+        _ => "RC-09",
+    }
+}
+/// The sealed decision never contains a run: `journey` is true only inside the
+/// process that has just executed the installed journey itself.
+pub(crate) fn decision(commit: &str, journey: bool) -> gate::Decision {
+    let mut checks = vec![Check {
+        id: JOURNEY.into(),
+        outcome: if journey {
+            Outcome::Pass
+        } else {
+            Outcome::Unverified
+        },
+        evidence: if journey {
+            EvidenceKind::InstalledOfflineBinary
+        } else {
+            EvidenceKind::SourceInspection
+        },
+        required_evidence: EvidenceKind::InstalledOfflineBinary,
+        required_for_build: false,
+        required_for_offline: true,
+        required_for_production: true,
+        source_commit: commit.into(),
+        reference: "installed-journey report; docs/development/release-candidate-validation.md#installed-acceptance-and-release-decisions".into(),
+        remaining: if journey { "none" } else { "installed-journey run" },
+    }];
     for id in [
         "locked-release-build",
         "four-file-browser",
@@ -82,6 +112,7 @@ pub(crate) fn decision(commit: &str) -> gate::Decision {
             required_for_production: true,
             source_commit: commit.into(),
             reference: "SOURCE.json; MANIFEST.json; SBOM.spdx.json".into(),
+            remaining: "none",
         });
     }
     for id in DOMAINS {
@@ -100,12 +131,13 @@ pub(crate) fn decision(commit: &str) -> gate::Decision {
             required_for_production: true,
             source_commit: commit.into(),
             reference: "COVERAGE.json; docs/development/release-candidate-validation.md#remaining-release-domains".into(),
+            remaining: if external { "external authorization" } else { remaining(id) },
         });
         if external {
             checks.push(Check{id:format!("{id}.offline-protocol"),outcome:Outcome::Unverified,
                 evidence:EvidenceKind::SourceInspection,required_evidence:EvidenceKind::InstalledBinary,
                 required_for_build:false,required_for_offline:true,required_for_production:false,
-                source_commit:commit.into(),reference:"COVERAGE.json; docs/development/release-candidate-validation.md#installed-acceptance-and-release-decisions".into()});
+                source_commit:commit.into(),reference:"COVERAGE.json; docs/development/release-candidate-validation.md#installed-acceptance-and-release-decisions".into(),remaining:remaining(id)});
         }
     }
     gate::assess(commit, checks)
@@ -227,13 +259,13 @@ pub(crate) fn seal(root: &Path, dist: &Path) -> Result<String> {
         )?;
         denials.push(json!({"command":command,"outcome":"expected_denial","evidenceKind":"installed_binary_negative_only"}));
     }
-    let report = decision(&commit);
+    let report = decision(&commit, false);
     write_json(
         dist,
         "EVIDENCE.json",
         &json!({"version":1,"sourceCommit":commit,"binarySha256":binary_sha,"decision":report,"installedSmoke":denials,
         "outcomeVocabulary":[Outcome::Pass,Outcome::Fail,Outcome::Blocked,Outcome::NotApplicable,Outcome::Unverified],
-        "evidenceVocabulary":[EvidenceKind::SourceInspection,EvidenceKind::Build,EvidenceKind::Component,EvidenceKind::ProtocolFixture,EvidenceKind::InstalledBinary,EvidenceKind::ExternallyQualified],
+        "evidenceVocabulary":[EvidenceKind::SourceInspection,EvidenceKind::Build,EvidenceKind::Component,EvidenceKind::ProtocolFixture,EvidenceKind::InstalledOfflineBinary,EvidenceKind::InstalledBinary,EvidenceKind::ExternallyQualified],
         "note":"Negative CLI smoke proves unsafe input denial, not a successful installed HTTPS/authentication/orchestration journey. Full-suite/CI outcomes are reported separately and must match this source head."}),
     )?;
     let rustc = process::output(root, "rustc", &["--version", "--verbose"])?;
@@ -285,8 +317,8 @@ mod tests {
     use super::*;
     #[test]
     fn assessment_contains_every_domain_and_never_equates_missing_evidence_with_success() {
-        let r = decision(&"a".repeat(40));
-        assert_eq!(r.checks.len(), 29);
+        let r = decision(&"a".repeat(40), false);
+        assert_eq!(r.checks.len(), 30);
         assert!(r.build_candidate_qualified);
         assert!(
             !r.offline_release_candidate_qualified
@@ -301,8 +333,40 @@ mod tests {
         }
     }
     #[test]
+    fn an_executed_journey_closes_only_itself_and_leaves_tracked_blockers() {
+        let commit = "a".repeat(40);
+        let sealed = decision(&commit, false);
+        let run = decision(&commit, true);
+        for r in [&sealed, &run] {
+            assert!(r.build_candidate_qualified);
+            assert!(!r.offline_release_candidate_qualified);
+            assert!(!r.production_release_qualified && !r.paid_execution_authorized);
+        }
+        for (before, after) in sealed.checks.iter().zip(&run.checks) {
+            assert_eq!(before.id, after.id);
+            assert_eq!(
+                after.outcome == before.outcome,
+                after.id != JOURNEY,
+                "{}",
+                after.id
+            );
+            if after.required_for_offline && after.outcome != Outcome::Pass {
+                assert!(
+                    ["RC-09", "RC-06, RC-07, RC-08"].contains(&after.remaining),
+                    "{}: {}",
+                    after.id,
+                    after.remaining
+                );
+            }
+        }
+        let journey = run.checks.iter().find(|c| c.id == JOURNEY).unwrap();
+        assert!(journey.required_for_offline && journey.outcome == Outcome::Pass);
+        // Not evidence about the distributed binary.
+        assert!(journey.required_evidence != EvidenceKind::InstalledBinary);
+    }
+    #[test]
     fn missing_live_provider_evidence_is_separate_from_offline_system_acceptance() {
-        let report = decision(&"a".repeat(40));
+        let report = decision(&"a".repeat(40), false);
         for id in [
             "aws-isolation",
             "external-charging-bounds",
@@ -327,7 +391,7 @@ mod tests {
     #[test]
     fn all_offline_evidence_could_qualify_offline_while_live_authority_stays_denied() {
         let commit = "a".repeat(40);
-        let mut checks = decision(&commit).checks;
+        let mut checks = decision(&commit, false).checks;
         // Test-only scenario: a future installed simulator harness completes all
         // required offline assertions, without supplying any live provider proof.
         for check in checks.iter_mut().filter(|c| c.required_for_offline) {
