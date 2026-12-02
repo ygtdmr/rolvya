@@ -2,6 +2,10 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## npm development tooling advisories (2026-12-03; branch, not merged)
+
+Branch `codex/npm-audit-fix`. Three newly published advisories in `cross-spawn` and `minimatch`, both reached only through `eslint` and `typescript-eslint`, failed `npm audit` in every pull request's frontend job, including #82 and #83. The lock now has `cross-spawn` 7.1.2 and the `minimatch` override 11.0.10; no other package changes. Local Docker (non-root, Node 24): `npm ci`, lint, typecheck, `test:ci`, both builds and their verification, `licenses`, and `npm audit` with 0 vulnerabilities. Browser tests and CodeQL run in CI only. See [dependency advisories](../development/dependency-advisories.md).
+
 ## RC-08 crash-safe key rotation (2026-11-30; branch, not merged)
 
 Branch `codex/kek-rotation`, for [#52](https://github.com/ygtdmr/rolvya/issues/52), Owner-approved as one pull request with human security review before merge. Host commands stage a new key-encryption key, require a read-back recovery kit that holds it, and then move every wrapped data key in one transaction. Kits use a new format with every retained version; kits in the earlier format stay readable. Each key version has its own file, and none is replaced or deleted. Forward migration 0027 adds the version table, relaxes four immutability triggers for one forward step of the wrapping columns, and rejects new records under any other version. The manifest of a backup now names the wrapping key version. `recover-key` now opens all four kinds of wrapped record instead of Broker records only, and its receipt reports the real schema instead of a fixed `23`.
