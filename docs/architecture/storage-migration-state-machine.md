@@ -1,12 +1,14 @@
 ---
 title: Resumable Historical Storage Migration — Proposed State Machine
-status: Proposed
+status: Proposed; partly implemented for the activity archive (RC-07)
 category: architecture
-last-reviewed: 2026-10-22
+last-reviewed: 2026-12-02
 tags: [storage, migration, recovery, audit, budget, security]
 ---
 
 # Resumable historical storage migration — proposed state machine
+
+> **Implementation status (RC-07, 2026-12-02).** For the project activity archive only, over local directories, [storage targets and migration](../operations/activity-storage-migration.md) implements: administrator allowlist and Owner selection of the write target; a separately Owner-approved, immutable manifest; durable per-object progress with four total attempts and 5/10/20-second base waits; reservation of each attempt's declared exposure in the project ledger; generation fencing; integrity blocks without retry; and whole-manifest verification before reads switch. States are `ready`, `copying`, `verifying`, `paused_retryable`, `paused_budget`, `blocked`, `completed_verified` and `cancelled`; approval is a staged proposal rather than a stored `AWAITING_OWNER_APPROVAL` state, and `PREFLIGHT`/`READY` checks run at the start of every run. Engineering choices made there, and open to review: jitter of 0 to one fifth of the base wait; a host command that waits at most one minute; the destination read before each write counts as part of the attempt; an interrupted or failed attempt is settled at its full declared bound; verification reads at completion are not counted. Not implemented: real or paid providers, provider billing evidence and `Retry-After` parsing, independently protected targets, source cleanup and a panel view. Everything below remains the proposal it was.
 
 ## Authority, scope and status
 

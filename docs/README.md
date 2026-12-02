@@ -242,4 +242,5 @@ Use explicit labels: **Approved**, **Proposed**, **Open**, **Implemented**, **Ve
 - [Installed Owner planning and first activation](development/installed-owner-planning.md) — RC-03 planner boundary, Owner draft/review REST, exact-action first activation, legacy bypass closure and limitations.
 - [Controller key rotation](operations/key-rotation.md) — RC-08 staged KEK rotation, kit format 2 and recovery across versions.
 - [Activity archive and audit checkpoints](development/activity-archive.md) — RC-06 copied project activity, signed checkpoints outside SQLite, verification and Owner retrieval.
+- [Activity archive storage targets and migration](operations/activity-storage-migration.md) — RC-07 Owner-chosen targets, resumable bounded migration, budget pauses and integrity blocks.
 - [Offline-validation profile](development/offline-validation-profile.md) — RC-04 separate offline binary, two-way configuration refusal, offline planner/runtime/verifier, host credential intake with Owner consent, first task admission.

@@ -49,7 +49,7 @@ async fn migrations_replay_reopen_and_consistent_snapshot_restore() {
             .fetch_one(&raw)
             .await
             .unwrap(),
-        27
+        28
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT sqlite_version()")
@@ -123,8 +123,8 @@ async fn failed_migration_rolls_back_ddl_and_data() {
     let f = Fixture::new().await;
     let raw = f.raw().await;
     let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(scripts.path().join("0028_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
-    // Replay real migrations, then verify failing v27 executes and rolls back atomically.
+    std::fs::write(scripts.path().join("0029_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
+    // Replay real migrations, then verify failing v29 executes and rolls back atomically.
     std::fs::write(
         scripts.path().join("0001_plan_store.sql"),
         include_str!("../migrations/0001_plan_store.sql"),
@@ -262,10 +262,15 @@ async fn failed_migration_rolls_back_ddl_and_data() {
         include_str!("../migrations/0027_kek_rotation.sql"),
     )
     .unwrap();
+    std::fs::write(
+        scripts.path().join("0028_activity_storage.sql"),
+        include_str!("../migrations/0028_activity_storage.sql"),
+    )
+    .unwrap();
     let migrator = Migrator::new(scripts.path()).await.unwrap();
     let error = migrator.run(&raw).await.unwrap_err();
     assert!(
-        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 28)),
+        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 29)),
         "must execute the injected next migration, not reject migration metadata"
     );
     assert_eq!(
@@ -432,7 +437,7 @@ async fn real_v1_upgrade_preserves_projects_and_failed_v2_leaves_v1_intact() {
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            27
+            28
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM financial_events")
@@ -2182,8 +2187,9 @@ async fn v22_operations_upgrade_is_forward_only_and_injected_failure_preserves_a
     }
 }
 
-/// Removes what 0027 added, so that it can be applied again on top of an older schema.
-const UNDO_KEK_ROTATION: &str = "DROP TRIGGER secret_version_kek; DROP TRIGGER human_factor_kek; DROP TRIGGER aws_protected_kek; DROP TRIGGER aws_verifier_bootstrap_kek; DROP TRIGGER aws_verifier_bootstrap_update; ALTER TABLE aws_verifier_bootstrap DROP COLUMN wrap_key_version; CREATE TRIGGER aws_verifier_bootstrap_update BEFORE UPDATE ON aws_verifier_bootstrap BEGIN SELECT RAISE(ABORT,'immutable verifier custody'); END; DROP TABLE controller_kek_versions; DELETE FROM _sqlx_migrations WHERE version=27;";
+/// Removes what 0028 and 0027 added, so that they can be applied again on top of an
+/// older schema.
+const UNDO_KEK_ROTATION: &str = "DROP TABLE activity_storage_events; DROP TABLE activity_migrations; DROP TABLE activity_migration_objects; DROP TABLE activity_storage_targets; DROP TABLE activity_storage_proposals; DELETE FROM _sqlx_migrations WHERE version=28; DROP TRIGGER secret_version_kek; DROP TRIGGER human_factor_kek; DROP TRIGGER aws_protected_kek; DROP TRIGGER aws_verifier_bootstrap_kek; DROP TRIGGER aws_verifier_bootstrap_update; ALTER TABLE aws_verifier_bootstrap DROP COLUMN wrap_key_version; CREATE TRIGGER aws_verifier_bootstrap_update BEFORE UPDATE ON aws_verifier_bootstrap BEGIN SELECT RAISE(ABORT,'immutable verifier custody'); END; DROP TABLE controller_kek_versions; DELETE FROM _sqlx_migrations WHERE version=27;";
 #[tokio::test]
 async fn v26_kek_rotation_upgrade_preserves_host_records_and_rolls_back_failed_schema() {
     for fail in [false, true] {
@@ -2349,7 +2355,7 @@ async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 23 } else { 27 }
+            if fail { 23 } else { 28 }
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tasks")
@@ -2443,7 +2449,7 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 24 } else { 27 }
+            if fail { 24 } else { 28 }
         );
         assert_eq!(
             heartbeat_tables().fetch_one(&raw).await.unwrap(),
@@ -2537,11 +2543,11 @@ async fn v25_activity_checkpoint_upgrade_preserves_plans_and_rolls_back_failed_s
             .await
             .unwrap()
         };
-        assert_eq!(schema().await, if fail { (25, 0) } else { (27, 4) });
+        assert_eq!(schema().await, if fail { (25, 0) } else { (28, 4) });
         if fail {
             std::fs::write(&script, original).unwrap();
             run().await.unwrap();
-            assert_eq!(schema().await, (27, 4));
+            assert_eq!(schema().await, (28, 4));
         }
         let project = receipt.revision.key().project_id.as_str().to_owned();
         let digest = "a".repeat(64);
@@ -2586,5 +2592,118 @@ async fn v25_activity_checkpoint_upgrade_preserves_plans_and_rolls_back_failed_s
             receipt
         );
         store.close().await;
+    }
+}
+
+#[tokio::test]
+async fn v27_activity_storage_upgrade_preserves_checkpoints_and_rolls_back_failed_schema() {
+    for fail in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let scripts = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap()
+        {
+            let entry = entry.unwrap();
+            if entry.file_name().to_str().unwrap() < "0028" {
+                std::fs::copy(entry.path(), scripts.path().join(entry.file_name())).unwrap();
+            }
+        }
+        let raw = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(root.path().join("published-v27.sqlite"))
+                    .create_if_missing(true)
+                    .foreign_keys(true),
+            )
+            .await
+            .unwrap();
+        let run = async || Migrator::new(scripts.path()).await.unwrap().run(&raw).await;
+        run().await.unwrap();
+        let ok = async |sql: &str| sqlx::query(sql).execute(&raw).await.is_ok();
+        assert!(ok("INSERT INTO projects(project_id,owner_actor) VALUES('p','a')").await);
+        assert!(
+            ok("INSERT INTO activity_checkpoints VALUES('p',1,'initial',printf('%064d',1),'{}',5)")
+                .await
+        );
+        let dump = async || {
+            sqlx::query_scalar::<_, String>("SELECT quote(project_id)||number||quote(epoch)||quote(digest)||quote(coverage)||recorded_at FROM activity_checkpoints")
+                .fetch_all(&raw)
+                .await
+                .unwrap()
+        };
+        let before = dump().await;
+        let schema = async || {
+            sqlx::query_as::<_, (i64, i64)>("SELECT (SELECT count(*) FROM _sqlx_migrations),(SELECT count(*) FROM sqlite_schema WHERE name LIKE 'activity_storage%' OR name LIKE 'activity_migration%')")
+                .fetch_one(&raw)
+                .await
+                .unwrap()
+        };
+        let original = include_str!("../migrations/0028_activity_storage.sql");
+        let script = scripts.path().join("0028_activity_storage.sql");
+        if fail {
+            std::fs::write(&script, format!("{original}\nSELECT absent FROM missing;")).unwrap();
+            assert!(run().await.is_err());
+            assert_eq!(dump().await, before);
+            assert_eq!(schema().await, (27, 0));
+        }
+        std::fs::write(&script, original).unwrap();
+        run().await.unwrap();
+        assert_eq!(dump().await, before);
+        assert_eq!(schema().await.0, 28);
+        let id = "a".repeat(32);
+        let sha = "b".repeat(64);
+        for sql in [
+            format!(
+                "INSERT INTO activity_storage_proposals(proposal_id,project_id,actor,kind,record,record_mac,expires_at) VALUES('{id}','p','a','migration','{{}}',zeroblob(32),9)"
+            ),
+            format!(
+                "INSERT INTO activity_migration_objects(migration_id,ordinal,name,sha256,bytes) VALUES('{id}',0,'x.segment','{sha}',3)"
+            ),
+            format!(
+                "INSERT INTO activity_migrations(migration_id,project_id,source,target,manifest,objects,ceiling,actor,approved_at,state,updated_at) VALUES('{id}','p','primary','b','{sha}',1,0,'a',1,'ready',1)"
+            ),
+            // One attempt at a time, counted.
+            "UPDATE activity_migration_objects SET attempts=1,inflight=1".to_owned(),
+            "UPDATE activity_migration_objects SET inflight=0".to_owned(),
+            "UPDATE activity_migrations SET state='verifying',generation=1".to_owned(),
+        ] {
+            assert!(ok(&sql).await, "{sql}");
+        }
+        for sql in [
+            // The manifest is fixed once approved, and cannot be grown or shrunk.
+            format!("INSERT INTO activity_migration_objects(migration_id,ordinal,name,sha256,bytes) VALUES('{id}',1,'y.segment','{sha}',3)"),
+            "DELETE FROM activity_migration_objects".to_owned(),
+            "UPDATE activity_migration_objects SET sha256=printf('%064d',0)".to_owned(),
+            // No reset, no skipped count, no fifth attempt.
+            "UPDATE activity_migration_objects SET attempts=0".to_owned(),
+            "UPDATE activity_migration_objects SET attempts=3,inflight=1".to_owned(),
+            "UPDATE activity_migration_objects SET attempts=5,inflight=1".to_owned(),
+            // Completion needs every object verified; history and scope are kept.
+            "UPDATE activity_migrations SET state='completed_verified'".to_owned(),
+            "UPDATE activity_migrations SET target='c'".to_owned(),
+            "UPDATE activity_migrations SET generation=0".to_owned(),
+            "UPDATE activity_migrations SET reserved=1".to_owned(),
+            "DELETE FROM activity_migrations".to_owned(),
+            "UPDATE activity_storage_proposals SET record='{\"a\":1}'".to_owned(),
+            "DELETE FROM activity_storage_proposals".to_owned(),
+            format!("INSERT INTO activity_storage_targets VALUES('p',2,'b','{id}','a',1)"),
+            "INSERT INTO activity_storage_events(project_id,reference,kind,recorded_at) VALUES('p','x','unknown',1)".to_owned(),
+        ] {
+            assert!(!ok(&sql).await, "{sql}");
+        }
+        assert!(ok("UPDATE activity_migration_objects SET state='verified'").await);
+        assert!(ok("UPDATE activity_migrations SET state='completed_verified'").await);
+        assert!(
+            !ok("UPDATE activity_migrations SET state='cancelled'").await,
+            "final"
+        );
+        assert!(
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&raw)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        raw.close().await;
     }
 }

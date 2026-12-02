@@ -13,7 +13,7 @@ Implements part of [ADR 0030](../decisions/0030-project-activity-audit-log.md): 
 - **Copy, never delete.** Event tables are immutable by trigger and referenced by other tables. Rows stay; lawful deletion is a separate later decision.
 - **A separate Ed25519 key** signs checkpoints. It is not derived from the controller key.
 - **A host command** archives and signs. The web service never loads the signing key.
-- **A pluggable storage interface and a local directory adapter.** Owner selection among administrator-allowed targets is left to RC-07.
+- **A pluggable storage interface and a local directory adapter.** Owner selection among administrator-allowed targets and migration of history between them are RC-07: see [storage targets and migration](../operations/activity-storage-migration.md).
 
 ## Design
 
@@ -69,6 +69,7 @@ Archival stops for a project whose chain does not verify, or whose unrecorded ch
 - Installation-wide events (human security, sessions, controller operations), AWS execution journals and coding evidence are not archived here.
 - Events after the last checkpoint are not protected until the next run. Key rotation for checkpoints is not implemented.
 - Verification reads the whole chain and all segments; retrieval reads the whole chain.
+- Since RC-07, reads try the project's home target first, then its write targets, then `primary`. Every object is still checked by digest and signature.
 
 ## Evidence
 

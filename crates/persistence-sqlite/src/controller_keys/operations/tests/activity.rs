@@ -29,6 +29,7 @@ pub(super) async fn archived() -> Archived {
         checkpoints: f.root.path().join("checkpoints"),
         public_key: public,
         public_key_sha256: digest,
+        targets: Vec::new(),
     });
     f.op = HostOperator::open(f.config.clone()).await.unwrap();
     let project = ProjectId::new("project-a").unwrap();
@@ -43,7 +44,7 @@ impl Archived {
         &self.f.op.store.pool
     }
     /// Routine and critical events of `project` at `at`.
-    async fn events(&self, project: &str, first: i64, count: i64, at: i64) {
+    pub(super) async fn events(&self, project: &str, first: i64, count: i64, at: i64) {
         for n in first..first + count {
             sqlx::query("INSERT INTO scheduler_events(project_id,request_id,kind,actor,recorded_at,payload) VALUES(?,?,'validate','PRIVATE-actor',?,'{\"note\":\"PRIVATE-payload\"}')")
                 .bind(project).bind(format!("s-{n}")).bind(at)
@@ -53,10 +54,10 @@ impl Archived {
                 .execute(self.pool()).await.unwrap();
         }
     }
-    async fn run(&self) -> Result<usize, OperationError> {
+    pub(super) async fn run(&self) -> Result<usize, OperationError> {
         self.f.op.archive_activity(&self.seed).await
     }
-    async fn problems(&self) -> Vec<(Option<u64>, &'static str)> {
+    pub(super) async fn problems(&self) -> Vec<(Option<u64>, &'static str)> {
         let report = self.f.op.verify_activity().await.unwrap();
         assert_eq!(
             report.verified,
@@ -69,7 +70,7 @@ impl Archived {
             .flat_map(|p| p.problems.iter().map(|p| (p.checkpoint, p.reason)))
             .collect()
     }
-    fn files(&self, directory: &str) -> Vec<PathBuf> {
+    pub(super) fn files(&self, directory: &str) -> Vec<PathBuf> {
         let mut out: Vec<_> = std::fs::read_dir(self.f.root.path().join(directory))
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -649,6 +650,7 @@ fn archive_configuration_must_be_separate_from_every_other_directory() {
         checkpoints: checkpoints.into(),
         public_key: key.into(),
         public_key_sha256: digest,
+        targets: Vec::new(),
     };
     let (a, k, p) = (
         "/srv/rv-archive",

@@ -293,7 +293,13 @@ impl HumanBrowserServer {
             Some("connections/github/repository") if post => {
                 Some(OwnerCommand::Repository(decode(&body)?))
             }
+            Some("activity-storage") if post => Some(OwnerCommand::Storage(decode(&body)?)),
             _ => None,
+        };
+        let mut storage_prepare = if project_resource == Some("activity-storage/prepare") && post {
+            Some(decode::<super::activity::StoragePrepare>(&body)?)
+        } else {
+            None
         };
         let mut infrastructure_prepare =
             if project_resource == Some("connections/aws/account/prepare") && post {
@@ -369,6 +375,7 @@ impl HumanBrowserServer {
                 || provider_prepare.is_some()
                 || infrastructure_prepare.is_some()
                 || repository_prepare.is_some()
+                || storage_prepare.is_some()
                 || provider_verify.is_some() =>
             {
                 Operation::Write
@@ -747,8 +754,20 @@ impl HumanBrowserServer {
                             .budget_command(handle, &p, command, context, &client)
                             .await;
                     }
+                    Some(OwnerCommand::Storage(command)) if kind == "activity-storage" => {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
                     Some(_) => return Err(AuthError::InvalidInput),
                     None => {}
+                }
+                if kind == "activity-storage/prepare" {
+                    let input = storage_prepare.take().ok_or(AuthError::InvalidInput)?;
+                    return self.storage_prepare(handle, &p, input, context).await;
+                }
+                if kind == "activity-storage" {
+                    return self.storage_status(handle, &p, context).await;
                 }
                 if kind == "connections/github/repository/prepare" {
                     let input = repository_prepare.take().ok_or(AuthError::InvalidInput)?;
@@ -793,6 +812,7 @@ impl HumanBrowserServer {
                         "connections/github/repository/",
                         PanelActionKind::GitRepository,
                     ),
+                    ("activity-storage/", PanelActionKind::ActivityStorage),
                 ] {
                     if let Some(id) = kind.strip_prefix(prefix) {
                         return self.budget_status(handle, &p, id, context, action).await;
@@ -896,6 +916,7 @@ enum OwnerCommand {
     Provider(super::budget::Command<super::provider::ProviderProposal>),
     Infrastructure(super::budget::Command<super::infrastructure::AccountProposal>),
     Repository(super::budget::Command<super::repository::RepositoryProposal>),
+    Storage(super::budget::Command<super::activity::StorageProposal>),
 }
 impl OwnerCommand {
     fn transport(&self) -> Option<TransportOperation> {
@@ -905,6 +926,7 @@ impl OwnerCommand {
             Self::Provider(c) => c.transport(),
             Self::Infrastructure(c) => c.transport(),
             Self::Repository(c) => c.transport(),
+            Self::Storage(c) => c.transport(),
         }
     }
 }
