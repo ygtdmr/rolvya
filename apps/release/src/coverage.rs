@@ -50,7 +50,9 @@ pub(crate) fn journey(id: &str) -> &'static [&'static str] {
         "altered-activity-evidence-detected",
     ];
     const ROTATION: &[&str] = &["key-rotated-and-older-backup-restored"];
+    const MIGRATION: &[&str] = &["activity-history-migrated-by-owner-approval"];
     match id {
+        "AC-080" | "AC-082" => MIGRATION,
         "PR-024" | "AC-071" => AUDIT,
         "PR-036" | "AC-177" => ROTATION,
         "PR-001" => PLAN,
@@ -134,7 +136,7 @@ fn mapping(n: usize) -> (&'static str, &'static str, &'static str, &'static str)
             "partially_implemented",
             "crates/persistence-sqlite/src/controller_keys/activity.rs",
             "crates/persistence-sqlite/src/controller_keys/operations/tests/activity.rs",
-            "Project activity is copied into a local archive with signed, hash-chained checkpoints, tamper verification and Owner retrieval. No independently protected storage adapter, Owner target selection, staged storage migration, lawful expiry or installation-wide event archive exists.",
+            "Project activity is copied into a local archive with signed, hash-chained checkpoints, tamper verification and Owner retrieval. Owner selection among administrator-allowed targets and resumable, bounded migration of that history exist over local directories only. No independently protected storage adapter, lawful expiry, source cleanup or installation-wide event archive exists.",
         ),
         29..=32 | 37 => (
             "partially_implemented",
@@ -221,9 +223,15 @@ fn rows(root: &Path, file: &str, prefix: &str, count: usize) -> Result<Vec<Row>>
                 classification = "explicitly_out_of_scope_under_approved_decision";
                 limitation = "Federation/mobile voice are not mandatory v0.1; later remote providers follow AWS under ADRs 0033/0040/0041.";
             }
-            if matches!(n, 70 | 76..=112) {
+            if matches!(n, 70 | 83..=85) {
                 classification = "missing_implementation";
-                limitation = "Lawful expiry, storage target selection, storage migration and its specified retry evidence are not implemented; a local activity archive or a task retry fixture does not provide them.";
+                limitation = "Lawful expiry and source cleanup are not implemented; nothing in the activity archive is ever deleted.";
+            }
+            if matches!(n, 76..=82 | 86..=112) {
+                source = "crates/persistence-sqlite/src/controller_keys/activity/storage.rs";
+                test_source =
+                    "crates/persistence-sqlite/src/controller_keys/operations/tests/migration.rs";
+                limitation = "Owner target choice and resumable migration of the activity archive, with four attempts, 5/10/20-second waits, budget reservation and whole-manifest verification, are tested over local directories and in-memory fake providers. No real provider, independently protected target, provider billing evidence, provider-specific wait parsing or panel view exists.";
             }
             if n == 177 {
                 source = "crates/persistence-sqlite/src/controller_keys/operations/rotation.rs";
@@ -292,7 +300,7 @@ mod tests {
             .unwrap();
         let value = generate(root).unwrap();
         assert_eq!(value["rows"].as_array().unwrap().len(), 221);
-        // Expiry and storage migration are not exercised.
+        // Expiry, target choice and retry evidence are not exercised.
         for id in ["AC-070", "AC-076", "AC-112"] {
             assert!(journey(id).is_empty());
         }
@@ -302,7 +310,7 @@ mod tests {
             .iter()
             .filter(|r| !r["installedJourneyStages"].as_array().unwrap().is_empty())
             .count();
-        assert_eq!(mapped, 27);
+        assert_eq!(mapped, 29);
         #[cfg(feature = "journey")]
         {
             // Every named stage exists, and no stage is missing from the mapping.

@@ -384,6 +384,20 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
                 Err(OperationError::Integrity)
             }
         }
+        // RC-07: continues Owner-approved copies of archive history. Exits non-zero
+        // while any migration is blocked, so that a scheduler reports it.
+        ("migrate-activity", 2) => {
+            let report = op.migrate_activity().await?;
+            println!(
+                "{}",
+                serde_json::to_string(&report).map_err(|_| OperationError::Integrity)?
+            );
+            if report.iter().any(|m| m.state == "blocked") {
+                Err(OperationError::Integrity)
+            } else {
+                Ok(())
+            }
+        }
         ("retention", 2) => {
             println!("{}", op.retain_backups().await?);
             Ok(())

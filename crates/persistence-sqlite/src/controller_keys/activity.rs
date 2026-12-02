@@ -16,6 +16,9 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{Row, SqliteConnection};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 
+pub(crate) mod storage;
+pub use storage::{MigrationReport, Pace, StorageRequest};
+
 /// Events stay in the ordinary panel for this long once they are archived.
 pub(crate) const ACTIVE_SECONDS: i64 = 90 * 86_400;
 const ROUTINE_SECONDS: i64 = 365 * 86_400;
@@ -36,6 +39,8 @@ pub enum ActivityError {
     Conflict,
     Storage,
     ResourceLimit,
+    /// The provider asked to wait at least this many seconds (RC-07).
+    Throttled(u32),
 }
 impl From<sqlx::Error> for ActivityError {
     fn from(_: sqlx::Error) -> Self {
@@ -52,6 +57,86 @@ pub trait ActivityStore: Send + Sync {
     fn get<'a>(&'a self, name: &'a str, limit: usize) -> StoreFuture<'a, Option<Vec<u8>>>;
     /// Whether the storage itself is independent of this host's administrator.
     fn independently_protected(&self) -> bool;
+    /// The most that writing `bytes` once can be charged, as (storage, transfer) in
+    /// minor units of the project's budget currency. Reads are not charged.
+    fn exposure(&self, _bytes: usize) -> (i64, i64) {
+        (0, 0)
+    }
+}
+
+/// The target configured first. It needs no Owner choice.
+pub const PRIMARY: &str = "primary";
+/// One administrator-allowed storage target: segments and checkpoints.
+#[derive(Clone)]
+pub struct Target {
+    pub(crate) objects: Arc<dyn ActivityStore>,
+    pub(crate) checkpoints: Arc<dyn ActivityStore>,
+}
+/// Reads try each store in order. Content is checked by digest and signature,
+/// so the order affects availability, never what is accepted.
+struct Layered(Vec<Arc<dyn ActivityStore>>);
+impl ActivityStore for Layered {
+    fn put_new<'a>(&'a self, _: &'a str, _: &'a [u8]) -> StoreFuture<'a, ()> {
+        Box::pin(async { Err(ActivityError::Storage) })
+    }
+    fn get<'a>(&'a self, name: &'a str, limit: usize) -> StoreFuture<'a, Option<Vec<u8>>> {
+        Box::pin(async move {
+            for store in &self.0 {
+                if let Some(bytes) = store.get(name, limit).await? {
+                    return Ok(Some(bytes));
+                }
+            }
+            Ok(None)
+        })
+    }
+    fn independently_protected(&self) -> bool {
+        self.0.iter().all(|s| s.independently_protected())
+    }
+}
+/// Where one project's archive is read from and written to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    /// New checkpoints and segments go here.
+    pub write: String,
+    /// The target of the last verified migration, else `primary`.
+    pub home: String,
+    /// Read order: home, write, every earlier write target, `primary`.
+    pub read: Vec<String>,
+}
+pub(crate) async fn placement(c: &mut SqliteConnection, project: &ProjectId) -> Outcome<Placement> {
+    let history: Vec<String> = sqlx::query_scalar(
+        "SELECT target FROM activity_storage_targets WHERE project_id=? ORDER BY version DESC",
+    )
+    .bind(project.as_str())
+    .fetch_all(&mut *c)
+    .await?;
+    let home: Option<String> = sqlx::query_scalar("SELECT target FROM activity_migrations WHERE project_id=? AND state='completed_verified' ORDER BY updated_at DESC,rowid DESC LIMIT 1")
+        .bind(project.as_str())
+        .fetch_optional(&mut *c)
+        .await?;
+    let write = history
+        .first()
+        .cloned()
+        .unwrap_or_else(|| PRIMARY.to_owned());
+    let home = home.unwrap_or_else(|| PRIMARY.to_owned());
+    let mut read: Vec<String> = Vec::new();
+    for t in [home.clone(), write.clone()]
+        .into_iter()
+        .chain(history)
+        .chain([PRIMARY.to_owned()])
+    {
+        if !read.contains(&t) {
+            read.push(t);
+        }
+    }
+    Ok(Placement { write, home, read })
+}
+pub(crate) fn valid_target_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -243,6 +328,7 @@ struct Signed {
 pub struct Verified {
     pub checkpoint: Checkpoint,
     digest: String,
+    size: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -279,8 +365,7 @@ impl ActivitySigner {
 }
 
 pub struct ActivityArchive {
-    objects: Arc<dyn ActivityStore>,
-    checkpoints: Arc<dyn ActivityStore>,
+    targets: BTreeMap<String, Target>,
     public: Vec<u8>,
     installation: String,
 }
@@ -363,15 +448,81 @@ impl ActivityArchive {
         key: &ControllerKey,
     ) -> Self {
         Self {
-            objects,
-            checkpoints,
+            targets: BTreeMap::from([(
+                PRIMARY.to_owned(),
+                Target {
+                    objects,
+                    checkpoints,
+                },
+            )]),
             public,
             installation: key.coding_installation(),
         }
     }
-    pub fn independently_protected(&self) -> bool {
-        self.objects.independently_protected() && self.checkpoints.independently_protected()
+    /// An additional administrator-allowed target (RC-07).
+    pub fn with_target(
+        mut self,
+        id: &str,
+        objects: Arc<dyn ActivityStore>,
+        checkpoints: Arc<dyn ActivityStore>,
+    ) -> Outcome<Self> {
+        if !valid_target_id(id) || self.targets.contains_key(id) {
+            return Err(ActivityError::Conflict);
+        }
+        self.targets.insert(
+            id.to_owned(),
+            Target {
+                objects,
+                checkpoints,
+            },
+        );
+        Ok(self)
     }
+    /// The administrator allowlist.
+    pub fn target_ids(&self) -> impl Iterator<Item = &str> {
+        self.targets.keys().map(String::as_str)
+    }
+    pub(crate) fn target(&self, id: &str) -> Option<&Target> {
+        self.targets.get(id)
+    }
+    pub fn independently_protected(&self) -> bool {
+        self.targets
+            .values()
+            .all(|t| t.objects.independently_protected() && t.checkpoints.independently_protected())
+    }
+    pub fn target_protected(&self, id: &str) -> bool {
+        self.targets.get(id).is_some_and(|t| {
+            t.objects.independently_protected() && t.checkpoints.independently_protected()
+        })
+    }
+    /// Reads every allowed target of the placement, in order, except `skip`.
+    /// A target that is no longer allowed is not read; what only it held is then
+    /// reported missing.
+    pub(crate) fn reader(&self, p: &Placement, skip: Option<&str>) -> Target {
+        let stores: Vec<&Target> = p
+            .read
+            .iter()
+            .filter(|t| Some(t.as_str()) != skip)
+            .filter_map(|t| self.targets.get(t))
+            .collect();
+        Target {
+            objects: Arc::new(Layered(stores.iter().map(|t| t.objects.clone()).collect())),
+            checkpoints: Arc::new(Layered(
+                stores.iter().map(|t| t.checkpoints.clone()).collect(),
+            )),
+        }
+    }
+    async fn view(&self, store: &PlanStore, project: &ProjectId) -> Outcome<(Placement, Target)> {
+        let mut read = store.pool.begin().await?;
+        let p = placement(&mut read, project).await?;
+        read.commit().await?;
+        if !self.targets.contains_key(&p.home) {
+            return Err(ActivityError::Unverified("target_not_allowed"));
+        }
+        let reader = self.reader(&p, None);
+        Ok((p, reader))
+    }
+
     fn name(&self, project: &ProjectId, number: u64) -> String {
         let chain = sha(format!("{}\0{}", self.installation, project.as_str()).as_bytes());
         format!("{}-{number:010}.checkpoint", &chain[..40])
@@ -382,11 +533,15 @@ impl ActivityArchive {
         Ok(bytes)
     }
     /// The whole chain, with every signature, link and identity checked.
-    async fn chain(&self, project: &ProjectId) -> Result<Vec<Verified>, (u64, ActivityError)> {
+    pub(crate) async fn chain(
+        &self,
+        t: &Target,
+        project: &ProjectId,
+    ) -> Result<Vec<Verified>, (u64, ActivityError)> {
         let mut out: Vec<Verified> = Vec::new();
         for number in 1..=MAX_CHECKPOINTS {
             let at = |e| (number, e);
-            let Some(bytes) = self
+            let Some(bytes) = t
                 .checkpoints
                 .get(&self.name(project, number), MAX_CHECKPOINT_BYTES)
                 .await
@@ -432,17 +587,30 @@ impl ActivityArchive {
             out.push(Verified {
                 checkpoint: c,
                 digest: sha(&bytes),
+                size: bytes.len(),
             });
         }
         Err((MAX_CHECKPOINTS, ActivityError::ResourceLimit))
     }
     async fn segment(
         &self,
+        t: &Target,
         project: &ProjectId,
         class: Class,
         object: &Object,
     ) -> Outcome<Vec<Entry>> {
-        let bytes = self
+        self.segment_sized(t, project, class, object)
+            .await
+            .map(|(e, _)| e)
+    }
+    async fn segment_sized(
+        &self,
+        t: &Target,
+        project: &ProjectId,
+        class: Class,
+        object: &Object,
+    ) -> Outcome<(Vec<Entry>, usize)> {
+        let bytes = t
             .objects
             .get(&format!("{}.segment", object.sha256), MAX_SEGMENT_BYTES)
             .await?
@@ -459,13 +627,18 @@ impl ActivityArchive {
         {
             return Err(ActivityError::Unverified("segment_scope"));
         }
-        Ok(s.entries)
+        Ok((s.entries, bytes.len()))
     }
     /// Every archived entry of a checkpoint, in source order.
-    async fn entries(&self, project: &ProjectId, c: &Checkpoint) -> Outcome<Vec<Entry>> {
+    async fn entries(
+        &self,
+        t: &Target,
+        project: &ProjectId,
+        c: &Checkpoint,
+    ) -> Outcome<Vec<Entry>> {
         let mut out = Vec::new();
         for (class, object) in &c.objects {
-            out.extend(self.segment(project, *class, object).await?);
+            out.extend(self.segment(t, project, *class, object).await?);
         }
         Ok(out)
     }
@@ -550,8 +723,14 @@ impl ActivityArchive {
     }
     /// Records a checkpoint only if it is still true of the database and still
     /// extends what the database knows.
-    async fn adopt(&self, store: &PlanStore, project: &ProjectId, v: &Verified) -> Outcome<()> {
-        let archived = self.entries(project, &v.checkpoint).await?;
+    async fn adopt(
+        &self,
+        t: &Target,
+        store: &PlanStore,
+        project: &ProjectId,
+        v: &Verified,
+    ) -> Outcome<()> {
+        let archived = self.entries(t, project, &v.checkpoint).await?;
         let mut tx = store.pool.begin_immediate().await?;
         if epoch(&mut tx).await? != v.checkpoint.epoch {
             return Err(ActivityError::Conflict);
@@ -574,8 +753,13 @@ impl ActivityArchive {
         if signer.public() != self.public {
             return Err(ActivityError::Unverified("signing key"));
         }
+        let (p, reader) = self.view(store, project).await?;
+        let write = self
+            .targets
+            .get(&p.write)
+            .ok_or(ActivityError::Unverified("target_not_allowed"))?;
         for created in 0..MAX_CHECKPOINTS_PER_RUN {
-            let chain = self.chain(project).await.map_err(|(_, e)| e)?;
+            let chain = self.chain(&reader, project).await.map_err(|(_, e)| e)?;
             let mut read = store.pool.begin().await?;
             let current = epoch(&mut read).await?;
             let known = Self::known(&mut read, project).await?;
@@ -587,7 +771,7 @@ impl ActivityArchive {
                 }
                 if v.checkpoint.epoch == current {
                     // A run that ended before recording its checkpoint.
-                    self.adopt(store, project, v).await?;
+                    self.adopt(&reader, store, project, v).await?;
                 } else if current == INITIAL {
                     return Err(ActivityError::Unverified("checkpoint_ahead"));
                 }
@@ -648,7 +832,8 @@ impl ActivityArchive {
                     return Err(ActivityError::ResourceLimit);
                 }
                 let sha256 = sha(&bytes);
-                self.objects
+                write
+                    .objects
                     .put_new(&format!("{sha256}.segment"), &bytes)
                     .await?;
                 objects.insert(class, Object { sha256, ..object });
@@ -676,16 +861,19 @@ impl ActivityArchive {
             if bytes.len() > MAX_CHECKPOINT_BYTES {
                 return Err(ActivityError::ResourceLimit);
             }
-            self.checkpoints
+            write
+                .checkpoints
                 .put_new(&self.name(project, number), &bytes)
                 .await?;
             crash("activity-checkpoint");
             self.adopt(
+                &reader,
                 store,
                 project,
                 &Verified {
                     checkpoint,
                     digest: sha(&bytes),
+                    size: bytes.len(),
                 },
             )
             .await?;
@@ -709,7 +897,14 @@ impl ActivityArchive {
             }
             e => Err(e),
         };
-        let chain = match self.chain(project).await {
+        let reader = match self.view(store, project).await {
+            Ok((_, reader)) => reader,
+            Err(e) => {
+                note(None, e)?;
+                return Ok(report);
+            }
+        };
+        let chain = match self.chain(&reader, project).await {
             Ok(chain) => chain,
             Err((n, e)) => {
                 note(Some(n), e)?;
@@ -731,7 +926,7 @@ impl ActivityArchive {
                     ActivityError::Unverified("checkpoint_not_recorded"),
                 )?;
             }
-            match self.entries(project, c).await {
+            match self.entries(&reader, project, c).await {
                 Ok(archived) => {
                     entries += archived.len();
                     // Rows from before a restore are no longer in this database.
@@ -767,7 +962,16 @@ impl ActivityArchive {
     }
     /// The verified chain, for an authorized reader.
     pub async fn list(&self, store: &PlanStore, project: &ProjectId) -> Outcome<Vec<Verified>> {
-        let chain = self.chain(project).await.map_err(|(_, e)| e)?;
+        let (_, reader) = self.view(store, project).await?;
+        self.list_in(&reader, store, project).await
+    }
+    async fn list_in(
+        &self,
+        reader: &Target,
+        store: &PlanStore,
+        project: &ProjectId,
+    ) -> Outcome<Vec<Verified>> {
+        let chain = self.chain(reader, project).await.map_err(|(_, e)| e)?;
         let mut read = store.pool.begin().await?;
         let known = Self::known(&mut read, project).await?;
         read.commit().await?;
@@ -782,7 +986,8 @@ impl ActivityArchive {
         number: u64,
         class: Class,
     ) -> Outcome<Option<Vec<Entry>>> {
-        let chain = self.list(store, project).await?;
+        let (_, reader) = self.view(store, project).await?;
+        let chain = self.list_in(&reader, store, project).await?;
         let Some(c) = chain
             .iter()
             .map(|v| &v.checkpoint)
@@ -790,7 +995,7 @@ impl ActivityArchive {
         else {
             return Ok(None);
         };
-        let archived = self.entries(project, c).await?;
+        let archived = self.entries(&reader, project, c).await?;
         let mut read = store.pool.begin().await?;
         if epoch(&mut read).await? == c.epoch {
             Self::matches(&mut read, project, c, &archived).await?;
@@ -879,8 +1084,13 @@ mod tests {
             Arc::new(MemoryStore::default()),
         );
         let archive = ActivityArchive {
-            objects: objects.clone(),
-            checkpoints: checkpoints.clone(),
+            targets: BTreeMap::from([(
+                PRIMARY.to_owned(),
+                Target {
+                    objects: objects.clone(),
+                    checkpoints: checkpoints.clone(),
+                },
+            )]),
             public: signer.public(),
             installation: "installation".into(),
         };
@@ -922,7 +1132,8 @@ mod tests {
         })
         .unwrap();
         let project = ProjectId::new(PROJECT).unwrap();
-        a.checkpoints
+        a.targets[PRIMARY]
+            .checkpoints
             .put_new(&a.name(&project, name), &bytes)
             .await
             .unwrap();
@@ -971,7 +1182,7 @@ mod tests {
             let mut second = checkpoint(2, Some(first), 5, 9);
             change(&mut second);
             publish(&a, &signer, 2, &second).await;
-            let chain = a.chain(&project).await;
+            let chain = a.chain(&a.targets[PRIMARY], &project).await;
             assert_eq!(chain.is_ok(), accepted, "{n}");
             if let Err((number, e)) = chain {
                 assert_eq!(
@@ -1017,10 +1228,11 @@ mod tests {
                 .put_new(&format!("{}.segment", sha(&bytes)), &bytes)
                 .await
                 .unwrap();
-            let read = a.segment(&project, Class::Routine, &object(0)).await;
+            let t = &a.targets[PRIMARY];
+            let read = a.segment(t, &project, Class::Routine, &object(0)).await;
             assert_eq!(read.is_ok(), accepted, "{n}");
             assert!(
-                a.segment(&project, Class::Routine, &object(1))
+                a.segment(t, &project, Class::Routine, &object(1))
                     .await
                     .is_err()
             );

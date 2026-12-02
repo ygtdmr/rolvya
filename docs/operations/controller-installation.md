@@ -55,6 +55,8 @@ The implicit-TLS SMTP adapter implements fixed-host authentication, bounded prot
 
 RC-06 adds forward migration 0026 (run `migrate CONFIG` before `serve`) and an optional activity archive with signed checkpoints. Its archival runs only as a scheduled host command; see [activity archive](../development/activity-archive.md).
 
+RC-07 adds forward migration 0028, optional further archive targets under `activity.targets`, and the scheduled host command `migrate-activity CONFIG`, which copies Owner-approved archive history between targets and deletes nothing; see [storage targets and migration](activity-storage-migration.md).
+
 ## Backups and retention
 
 `generate-secret NEW_PRIVATE_PATH` publishes 32 OS-random bytes once, without printing them. Use distinct backup and emergency recovery secrets with separate custody. Normal startup never asks for the recovery secret.

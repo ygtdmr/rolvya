@@ -1,6 +1,6 @@
 ---
 title: Controller Key Rotation
-status: RC-08 implemented, not merged; human security review required
+status: RC-08 implemented, merged in PR 81; no human security review recorded
 issue: https://github.com/ygtdmr/rolvya/issues/52
 ---
 
