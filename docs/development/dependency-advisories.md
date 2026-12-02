@@ -15,7 +15,17 @@ This record covers the full Rust `Cargo.lock` and the frontend npm lock as of 20
 | RUSTSEC-2023-0071 (Marvin attack) | `rsa` 0.9.10 | **Reviewed exception**: lock-only | No — absent from every graph |
 | RUSTSEC-2026-0459 / CVE-2026-119375 | `libsqlite3-sys` 0.30.1 (bundled SQLite 3.46.0) | **Proposed exception, pending Owner security review**; no patched path exists | Yes, linked; exposure scoped below |
 | RUSTSEC-2026-0441 (unmaintained, informational) | `pin-utils` 0.1.1 | Informational warning; not a vulnerability | Not acted on |
+| GHSA-ghv9-86vm-4v8m (critical); GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 (high) | `cross-spawn` 7.0.6; `minimatch` 11.0.1 (`apps/web`, development only) | **Fixed** 2026-12-03: `cross-spawn` 7.1.2, `minimatch` override 11.0.10 | No — build and lint tooling only |
 | npm audit | `apps/web` lock | 0 vulnerabilities | — |
+
+## npm development tooling (2026-12-03)
+
+`npm audit --audit-level=moderate` began failing every pull request on 2026-12-02 with three newly published advisories. Both packages come only through `eslint` and `typescript-eslint`, so neither is in the shipped browser bundle:
+
+- `cross-spawn` 7.0.0–7.0.6, command injection when spawning batch files on Windows (GHSA-ghv9-86vm-4v8m). Locked 7.1.2, within `eslint`'s `^7.0.6`.
+- `minimatch` 7.4.0–11.0.7, quadratic pattern compile time and an incorrect `escape()` (GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4). The existing `overrides` pin moves from 11.0.1 to 11.0.10, and its dependency `@isaacs/nonrecursive-glob-match` from 1.0.3 to 1.1.0.
+
+No other package changes and no new package. `npm ci`, lint, typecheck, `test:ci`, both builds and their verification, `licenses` and `npm audit` pass with Node 24.
 
 ## Dependabot #1 — `aws-smithy-json`
 
