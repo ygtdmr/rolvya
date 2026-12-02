@@ -3258,6 +3258,144 @@ impl GitOwnerFixture {
 
 pub(in crate::controller_keys::human_auth) mod panel;
 
+/// Private RC-07 fixture: real sessions, membership and fresh Owner proof apply
+/// activity storage proposals. It installs no bypass.
+#[cfg(test)]
+pub(in crate::controller_keys) async fn activity_owner_on_existing(
+    store: PlanStore,
+    path: std::path::PathBuf,
+    keys: std::path::PathBuf,
+    project: ProjectId,
+    archive: Arc<crate::controller_keys::activity::ActivityArchive>,
+) -> ActivityOwner {
+    let primary = super::super::super::tests::Fixture::from_existing(store, path, keys).await;
+    primary.advance(crate::controller_keys::operations::now().unwrap() - primary.now());
+    let mut sessions = SessionFixture::from_primary(primary).await;
+    sessions.a.auth.activity = Some(archive);
+    ActivityOwner(Fixture::from_session(sessions, project).await)
+}
+#[cfg(test)]
+pub(in crate::controller_keys) struct ActivityOwner(Fixture);
+#[cfg(test)]
+impl ActivityOwner {
+    /// Stages, proves and applies one request; returns the proposal id.
+    pub(in crate::controller_keys) async fn apply(
+        &self,
+        r: &crate::controller_keys::activity::StorageRequest,
+    ) -> Result<
+        (
+            String,
+            Option<crate::controller_keys::activity::storage::Manifest>,
+        ),
+        AuthError,
+    > {
+        let f = &self.0;
+        let (action, manifest) =
+            f.s.a
+                .auth
+                .prepare_activity_storage(
+                    &f.owner.handle,
+                    &f.project,
+                    r,
+                    &f.ctx(&f.owner, Operation::Write, 1),
+                )
+                .await?;
+        let id = f.prepare(&action).await;
+        assert!(
+            f.execute(&id, &action).await.is_err(),
+            "staging alone is not consent"
+        );
+        f.prove(&id).await;
+        f.execute(&id, &action).await?;
+        Ok((
+            action.activity_storage_proposal().unwrap().0.to_owned(),
+            manifest,
+        ))
+    }
+    /// Stages without consent; nothing is applied.
+    pub(in crate::controller_keys) async fn stage_only(
+        &self,
+        r: &crate::controller_keys::activity::StorageRequest,
+    ) -> Result<(), AuthError> {
+        let f = &self.0;
+        f.s.a
+            .auth
+            .prepare_activity_storage(
+                &f.owner.handle,
+                &f.project,
+                r,
+                &f.ctx(&f.owner, Operation::Write, 1),
+            )
+            .await
+            .map(|_| ())
+    }
+    /// An Editor of the project can neither stage nor read storage changes.
+    pub(in crate::controller_keys) async fn editor_refused(
+        &self,
+        r: &crate::controller_keys::activity::StorageRequest,
+    ) -> bool {
+        let f = &self.0;
+        let a = f.account(7, false).await;
+        let t = f.invite(&a, ProjectRole::Editor).await;
+        f.redeem(&a, &t).await.unwrap();
+        let staged =
+            f.s.a
+                .auth
+                .prepare_activity_storage(
+                    &a.session.handle,
+                    &f.project,
+                    r,
+                    &f.ctx(&a.session, Operation::Write, 7),
+                )
+                .await;
+        let read =
+            f.s.a
+                .auth
+                .activity_storage(
+                    &a.session.handle,
+                    &f.project,
+                    &f.ctx(&a.session, Operation::Read, 7),
+                )
+                .await
+                .unwrap();
+        matches!(staged, Err(AuthError::Denied))
+            && matches!(read, super::activity::ArchiveRead::Denied)
+    }
+    /// The Owner's status view.
+    pub(in crate::controller_keys) async fn status(&self) -> serde_json::Value {
+        let f = &self.0;
+        match f
+            .s
+            .a
+            .auth
+            .activity_storage(
+                &f.owner.handle,
+                &f.project,
+                &f.ctx(&f.owner, Operation::Read, 1),
+            )
+            .await
+            .unwrap()
+        {
+            super::activity::ArchiveRead::Found(v) => v,
+            _ => panic!("storage status unavailable"),
+        }
+    }
+    /// A budget ceiling approved by the Owner, in USD minor units.
+    pub(in crate::controller_keys) async fn budget(&self, version: u64, old: i64, new: i64) {
+        let f = &self.0;
+        let a = budget(version, old, new);
+        let id = f.prepare(&a).await;
+        f.prove(&id).await;
+        f.execute(&id, &a).await.unwrap();
+    }
+    /// Hands the Owner role to another person: earlier approvals lose their author.
+    pub(in crate::controller_keys) async fn transfer_ownership(&self) {
+        let f = &self.0;
+        let a = f.account(8, false).await;
+        f.promote(&a, 0, true).await;
+    }
+}
+
 #[tokio::test]
 async fn operational_signed_delivery_completes_accepted_owner_email_without_reissuing_proof() {
     use crate::controller_keys::human_auth::operational_mail::{

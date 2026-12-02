@@ -2,7 +2,8 @@
 use super::files::PrivateDirectory;
 use super::*;
 use crate::controller_keys::activity::{
-    ActivityArchive, ActivityError, ActivitySigner, ActivityStore, ProjectReport,
+    ActivityArchive, ActivityError, ActivitySigner, ActivityStore, MigrationReport, Pace,
+    ProjectReport,
 };
 use rolvya_domain::ids::ProjectId;
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -15,7 +16,7 @@ impl From<ActivityError> for OperationError {
         match e {
             ActivityError::Unverified(_) => Self::Integrity,
             ActivityError::Conflict => Self::Conflict,
-            ActivityError::Storage => Self::Storage,
+            ActivityError::Storage | ActivityError::Throttled(_) => Self::Storage,
             ActivityError::ResourceLimit => Self::ResourceLimit,
         }
     }
@@ -80,6 +81,37 @@ impl ActivityStore for DirectoryStore {
     }
 }
 
+/// Real time; the run itself waits, so no worker or service capacity is held.
+struct HostPace;
+const HOST_WAIT_SECONDS: i64 = 60;
+impl Pace for HostPace {
+    fn now(&self) -> i64 {
+        now().unwrap_or(i64::MAX)
+    }
+    fn jitter(&self, base: i64) -> i64 {
+        let bound = crate::controller_keys::activity::storage::jitter_bound(base);
+        let mut b = [0u8; 8];
+        if bound <= 0
+            || ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b).is_err()
+        {
+            return 0;
+        }
+        (u64::from_be_bytes(b) % (bound as u64 + 1)) as i64
+    }
+    fn wait(&self, until: i64) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async move {
+            let left = until.saturating_sub(self.now());
+            if left > HOST_WAIT_SECONDS {
+                return false;
+            }
+            if left > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(left as u64)).await;
+            }
+            true
+        })
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityReport {
@@ -119,12 +151,45 @@ impl HostOperator {
             .load_existing()
             .await
             .map_err(|_| OperationError::RecoveryRequired)?;
-        Ok(Some(Arc::new(ActivityArchive::new(
+        let mut archive = ActivityArchive::new(
             Arc::new(DirectoryStore::open(&c.archive)?),
             Arc::new(DirectoryStore::open(&c.checkpoints)?),
             public.to_vec(),
             &key,
-        ))))
+        );
+        for t in &c.targets {
+            archive = archive.with_target(
+                &t.id,
+                Arc::new(DirectoryStore::open(&t.archive)?),
+                Arc::new(DirectoryStore::open(&t.checkpoints)?),
+            )?;
+        }
+        Ok(Some(Arc::new(archive)))
+    }
+    /// RC-07: continues every Owner-approved migration of archive history between
+    /// allowed targets. Waits for an approved retry delay of at most one minute;
+    /// a longer wait ends the run, and the next scheduled run resumes.
+    pub async fn migrate_activity(&self) -> Result<Vec<MigrationReport>, OperationError> {
+        self.config.validate_host()?;
+        let c = self
+            .config
+            .activity
+            .as_ref()
+            .ok_or(OperationError::InvalidConfiguration)?;
+        let archive = self
+            .activity()
+            .await?
+            .ok_or(OperationError::InvalidConfiguration)?;
+        let directory = PrivateDirectory::open(&c.checkpoints)?;
+        let _lock = directory.lock()?;
+        archive
+            .migrate(&self.store, &HostPace)
+            .await
+            .map_err(|e| match e {
+                // A restore hold: nothing external runs until it is reconciled.
+                ActivityError::Conflict => OperationError::RecoveryRequired,
+                e => e.into(),
+            })
     }
     async fn activity_projects(&self) -> Result<Vec<ProjectId>, OperationError> {
         sqlx::query_scalar::<_, String>("SELECT project_id FROM projects ORDER BY project_id")

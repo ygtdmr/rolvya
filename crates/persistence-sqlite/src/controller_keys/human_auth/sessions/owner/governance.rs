@@ -39,6 +39,15 @@ impl HumanAuth {
                 .await
                 .map_err(|_| AuthError::Denied)?;
             }
+            Payload::ActivityStorage { proposal, digest } => {
+                let now = self.now()?;
+                self.activity
+                    .as_ref()
+                    .ok_or(AuthError::Denied)?
+                    .validate_storage(tx, &self.key, proposal, digest, actor, project, now)
+                    .await
+                    .map_err(|_| AuthError::Denied)?;
+            }
             Payload::AwsInfrastructure { proposal, digest } => {
                 crate::controller_keys::worker_auth::aws_fargate::consent::validate(
                     tx,
@@ -377,6 +386,17 @@ impl HumanAuth {
                 )
                 .await
                 .map_err(|_| AuthError::Denied)?;
+                final_deadline = final_deadline.min(deadline);
+                None
+            }
+            Payload::ActivityStorage { proposal, digest } => {
+                let deadline = self
+                    .activity
+                    .as_ref()
+                    .ok_or(AuthError::Denied)?
+                    .apply_storage(&mut tx, &self.key, proposal, digest, s.user()?, p, now)
+                    .await
+                    .map_err(|_| AuthError::Denied)?;
                 final_deadline = final_deadline.min(deadline);
                 None
             }

@@ -24,6 +24,8 @@ pub(in crate::controller_keys::human_auth) enum PanelActionKind {
     AwsInfrastructure,
     /// RC-04: Owner consent to an exact staged Git repository binding.
     GitRepository,
+    /// RC-07: Owner consent to an exact staged activity storage proposal.
+    ActivityStorage,
 }
 impl PanelActionKind {
     pub(in crate::controller_keys::human_auth) fn admits(self, a: &OwnerAction) -> bool {
@@ -33,6 +35,7 @@ impl PanelActionKind {
             Self::ProviderConnection => matches!(a.payload, Payload::ProviderConnection { .. }),
             Self::AwsInfrastructure => matches!(a.payload, Payload::AwsInfrastructure { .. }),
             Self::GitRepository => matches!(a.payload, Payload::GitRepository { .. }),
+            Self::ActivityStorage => matches!(a.payload, Payload::ActivityStorage { .. }),
         }
     }
 }

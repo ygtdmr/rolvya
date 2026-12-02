@@ -67,11 +67,8 @@ pub(crate) fn write_json(root: &Path, name: &str, value: &impl serde::Serialize)
 pub(crate) const JOURNEY: &str = "installed-offline-journey";
 /// What still has to supply a domain's offline evidence. The journey is one run of
 /// the offline binary; it closes no domain by itself.
-fn remaining(id: &str) -> &'static str {
-    match id {
-        "production-operations" => "RC-07",
-        _ => "RC-09",
-    }
+fn remaining(_: &str) -> &'static str {
+    "RC-09"
 }
 /// The sealed decision never contains a run: `journey` is true only inside the
 /// process that has just executed the installed journey itself.
@@ -352,7 +349,7 @@ mod tests {
             );
             if after.required_for_offline && after.outcome != Outcome::Pass {
                 assert!(
-                    ["RC-09", "RC-07"].contains(&after.remaining),
+                    after.remaining == "RC-09",
                     "{}: {}",
                     after.id,
                     after.remaining

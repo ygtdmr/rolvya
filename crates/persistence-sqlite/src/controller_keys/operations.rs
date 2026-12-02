@@ -23,7 +23,7 @@ mod service;
 pub use backup::{
     BackupClass, BackupDestination, BackupManifest, BackupReceipt, FilesystemDestination,
 };
-pub use config::{ActivityConfig, DeploymentConfig};
+pub use config::{ActivityConfig, ActivityTarget, DeploymentConfig};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};
 pub use recovery::RestoreReceipt;
 pub use rotation::{RotationReceipt, RotationStep};

@@ -8,7 +8,22 @@ pub struct ActivityConfig {
     pub checkpoints: PathBuf,
     pub public_key: PathBuf,
     pub public_key_sha256: String,
+    /// RC-07 administrator allowlist beyond `primary` (the two directories above).
+    /// The project Owner chooses among them; listing one moves nothing.
+    #[serde(default)]
+    pub targets: Vec<ActivityTarget>,
 }
+/// One more allowed storage target: a private directory for segments and one for
+/// checkpoints. Local directories are not independent trust roots.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivityTarget {
+    pub id: String,
+    pub archive: PathBuf,
+    pub checkpoints: PathBuf,
+}
+/// More targets are not needed by any approved scenario.
+const MAX_ACTIVITY_TARGETS: usize = 8;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentConfig {
@@ -133,6 +148,18 @@ impl DeploymentConfig {
                 return Err(invalid);
             }
         }
+        if let Some(a) = &self.activity {
+            let mut ids = std::collections::BTreeSet::new();
+            if a.targets.len() > MAX_ACTIVITY_TARGETS
+                || a.targets.iter().any(|t| {
+                    !crate::controller_keys::activity::valid_target_id(&t.id)
+                        || t.id == crate::controller_keys::activity::PRIMARY
+                        || !ids.insert(t.id.as_str())
+                })
+            {
+                return Err(invalid);
+            }
+        }
         if let Some(a) = &self.activity
             && (!digest(&a.public_key_sha256)
                 || !normalized(&a.public_key)
@@ -162,6 +189,9 @@ impl DeploymentConfig {
         ];
         if let Some(a) = &self.activity {
             dirs.extend([a.archive.as_path(), a.checkpoints.as_path()]);
+            for t in &a.targets {
+                dirs.extend([t.archive.as_path(), t.checkpoints.as_path()]);
+            }
         }
         Ok(dirs)
     }
@@ -193,6 +223,10 @@ impl DeploymentConfig {
         if let Some(a) = &self.activity {
             super::files::PrivateDirectory::open(&a.archive)?;
             super::files::PrivateDirectory::open(&a.checkpoints)?;
+            for t in &a.targets {
+                super::files::PrivateDirectory::open(&t.archive)?;
+                super::files::PrivateDirectory::open(&t.checkpoints)?;
+            }
         }
         super::files::public_directory(&self.assets)?;
         Ok(())
