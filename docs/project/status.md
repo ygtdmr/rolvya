@@ -2,6 +2,10 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## Rust CI job time limit (2026-12-03; branch, not merged)
+
+Branch `codex/rust-ci-timeout`. The Rust checks job usually takes 13 to 18 minutes and had a 20-minute limit. On 2026-12-02 two concurrent runs, the `main` push run for `8da6b4c` (run `46981069771`) and pull request #83 (run `46981210242`), were cancelled at that limit after every test had passed. On those runners the `rolvya-persistence-sqlite` library tests took 680 and 714 seconds, against 457 seconds for the same `main` code an hour earlier in #84. The limit is now 30 minutes. No test, step or other job changes. Workflow change: Owner review required.
+
 ## npm development tooling advisories (2026-12-03; branch, not merged)
 
 Branch `codex/npm-audit-fix`. Three newly published advisories in `cross-spawn` and `minimatch`, both reached only through `eslint` and `typescript-eslint`, failed `npm audit` in every pull request's frontend job, including #82 and #83. The lock now has `cross-spawn` 7.1.2 and the `minimatch` override 11.0.10; no other package changes. Local Docker (non-root, Node 24): `npm ci`, lint, typecheck, `test:ci`, both builds and their verification, `licenses`, and `npm audit` with 0 vulnerabilities. Browser tests and CodeQL run in CI only. See [dependency advisories](../development/dependency-advisories.md).
