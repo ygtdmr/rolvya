@@ -1,5 +1,5 @@
 ---
-status: Implemented build tooling and installed offline journey; offline qualification remains blocked by RC-09
+status: Implemented build tooling, installed offline journey and CI offline candidate assessment; offline qualification needs the Owner's human review and RC tag
 ---
 
 # Release candidate validation
@@ -26,7 +26,7 @@ cargo build --release --locked -p rolvya-release --features journey --target-dir
 /absolute/acceptance-target/release/rolvya-release installed-journey "$PWD" /absolute/new/candidate EXPECTED_MANIFEST_SHA256
 ```
 
-`require-offline` always fails: the mandatory scope of RC-09 is incomplete. The prefix fixture requires a dedicated non-root build-host identity and genuinely protected filesystem metadata. It never accepts a test success flag or changes host ownership guards.
+`require-offline` always fails: offline qualification also needs the Owner's human security review, which no tool supplies (see [offline candidate gate](#offline-candidate-gate)). The prefix fixture requires a dedicated non-root build-host identity and genuinely protected filesystem metadata. It never accepts a test success flag or changes host ownership guards.
 
 `SOURCE.json` records source/lock/toolchain/target/build inputs. `MANIFEST.json` commits every payload file, size and mode. `MANIFEST.sha256` is detached integrity metadata and is explicitly outside the manifest's payload to avoid circular hashing. Obtain the expected manifest digest through a trusted channel; hashes alone do not authenticate a publisher or protect a fully compromised build host. The archive is deterministic USTAR/gzip with commit time, sorted names, fixed ownership and verified payload bytes. Verification never extracts untrusted archive paths.
 
@@ -50,7 +50,25 @@ The offline binary is **not** the distributed binary. Model, AWS, GitHub, charge
 
 The release job runs after existing repository, secret, Rust and frontend gates, builds/inspects the actual archive, executes the prefix, rebuilds into a fresh Cargo target and compares every distributed byte. It uploads only a build candidate and redacted reports to CI artifacts. A green **assessment job** means assessment completed; it is not offline release qualification. No tag, GitHub Release, production deployment or merge is created.
 
-`buildCandidateQualified` can describe a successfully sealed build. `offlineReleaseCandidateQualified` remains false while mandatory evidence is absent. Live AWS/charging/email/PKI/off-host evidence has separate production requirements and explicit offline-protocol counterpart checks. Missing real provider proof alone cannot make a fully demonstrated offline simulator journey fail; the current missing installed journey still does. `productionReleaseQualified` and `paidExecutionAuthorized` remain false; no imported report or configuration override can grant execution authority.
+`buildCandidateQualified` can describe a successfully sealed build. `offlineEvidenceComplete` and `offlineReleaseCandidateQualified` are described in the [offline candidate gate](#offline-candidate-gate). Live AWS/charging/email/PKI/off-host evidence has separate production requirements and explicit offline-protocol counterpart checks. Missing real provider proof alone cannot make a fully demonstrated offline simulator journey fail. `productionReleaseQualified` and `paidExecutionAuthorized` remain false; no imported report or configuration override can grant execution authority.
+
+## Offline candidate gate
+
+RC-09 (Owner decisions of 2026-12-03, [#53](https://github.com/ygtdmr/rolvya/issues/53)). The distributed binary deliberately refuses `serve` and offline configuration, so it can never supply evidence for an offline release candidate. Each domain therefore has two checks:
+
+- `{domain}`: production only. It still requires evidence from the distributed binary (`installed_binary`) or, for the five live domains, external qualification. No offline run satisfies it.
+- `{domain}.offline`, or `{domain}.offline-protocol` for a live domain: offline only. It requires either the installed offline journey (`installed_offline_binary`) or a CI result of the same commit (`continuous_integration`).
+
+| Evidence | Domains |
+| --- | --- |
+| Installed offline journey (stages listed in each check's reference) | immutable DAG, worker lifecycle, independent verification, Git publication, human authentication, Owner approvals, financial hard budget, multi-account provider authority, restore/reconciliation, production operations; the offline protocols of AWS isolation, external charging bounds, email delivery, TLS/PKI and off-host recovery |
+| CI result of the same commit | Rust/controller (**Rust checks**), dependency advisories (**Dependency audit**), CI/CodeQL (the **CodeQL** check run), artifact reproducibility (the release job's independent rebuild and byte comparison), browser/accessibility (**Frontend checks**) |
+
+The check `human-security-review` is required for the offline candidate and requires `human_review`. No tool run can demonstrate it. `offlineEvidenceComplete` is true when every other offline check is demonstrated. It is evidence for the Owner's review, not a release decision. `offlineReleaseCandidateQualified` therefore stays false in every tool report. The offline release candidate is qualified only when the Owner has recorded the review in [#86](https://github.com/ygtdmr/rolvya/issues/86) and has created the RC tag themself; `status.md` records that decision. `productionReleaseQualified` and `paidExecutionAuthorized` stay false.
+
+The CI job **Offline candidate assessment** (`offline-candidate`) runs after the release job succeeds. It reads the CodeQL check runs of the head commit with a read-only `checks` token and waits for them up to 20 minutes. Then `rolvya-release offline-candidate SOURCE` reads the outcomes of this workflow run's jobs. The command refuses outside GitHub Actions and when the workflow head differs from the checked-out commit. If the repository or secret gates did not pass, nothing counts. A successful release job counts as the journey result, because that job fails unless the installed journey passed on the build host and in the restricted container; the journey is not run again. The job uploads `offline-candidate.json`. It is an assessment, not one of the **Required checks**.
+
+Limits: the environment of a CI job is the trust root, as for **Required checks**; a local run with copied variables is refused only by the GitHub Actions check, which any shell can set, and its report grants nothing. CI results are evidence about the source and the offline binary, not about the distributed binary. Browser/accessibility evidence is the automated frontend suite; physical devices and manual screen-reader certification stay outstanding.
 
 ## Remaining release domains
 
@@ -77,4 +95,4 @@ The release job runs after existing repository, secret, Rust and frontend gates,
 | Browser/accessibility | Four-file CSP/PWA/browser gates remain; final icons, physical devices and manual screen-reader certification are outstanding. |
 | Production operations | The project activity archive with signed checkpoints exists over local storage only (RC-06); the Owner chooses among allowed archive targets and approves resumable, bounded migration of its history, over local directories only (RC-07); the KEK rotates with retained versions (RC-08). Lawful expiry, source cleanup and independently protected or paid storage are not implemented; routine protected smoke requires Owner re-verification. |
 
-Next dependency: RC-09 before a full offline RC. Every offline domain check still requires evidence from the distributed binary, which the offline journey cannot supply by design, so RC-09 needs an explicit Owner decision about that gate. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.
+Next dependency: the Owner's human security review ([#86](https://github.com/ygtdmr/rolvya/issues/86)) and, if the Owner accepts the candidate, the Owner-created RC tag. Production evidence from the distributed binary stays required. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.

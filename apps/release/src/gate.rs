@@ -18,11 +18,16 @@ pub(crate) enum EvidenceKind {
     Build,
     Component,
     ProtocolFixture,
+    /// A successful job or check run of this commit's CI workflow run, observed
+    /// inside that run. It is never evidence about the distributed binary.
+    ContinuousIntegration,
     /// Optimized offline binary of the same commit. It is never the distributed
     /// binary and never substitutes for `InstalledBinary`.
     InstalledOfflineBinary,
     InstalledBinary,
     ExternallyQualified,
+    /// The Owner's own review and decision. No tool run can supply it.
+    HumanReview,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -45,6 +50,9 @@ pub(crate) struct Check {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Decision {
     pub build_candidate_qualified: bool,
+    /// Every offline check except the human review is demonstrated. This is
+    /// evidence for the Owner's review, not a release decision.
+    pub offline_evidence_complete: bool,
     pub offline_release_candidate_qualified: bool,
     pub production_release_qualified: bool,
     pub paid_execution_authorized: bool,
@@ -65,21 +73,32 @@ pub(crate) fn assess(commit: &str, checks: Vec<Check>) -> Decision {
                 && c.reference.len() <= 1024
                 && !c.reference.chars().any(char::is_control)
         });
-    let demonstrated = |c: &Check| c.outcome == Outcome::Pass && c.evidence == c.required_evidence;
+    // A tool never observes a human review, so no check can demonstrate one.
+    let demonstrated = |c: &Check| {
+        c.outcome == Outcome::Pass
+            && c.evidence == c.required_evidence
+            && c.required_evidence != EvidenceKind::HumanReview
+    };
     let build = current
         && checks.iter().any(|c| c.required_for_build)
         && checks
             .iter()
             .filter(|c| c.required_for_build)
             .all(demonstrated);
-    let offline = build
+    let offline_evidence = build
         && checks.iter().any(|c| c.required_for_offline)
+        && checks
+            .iter()
+            .filter(|c| c.required_for_offline && c.required_evidence != EvidenceKind::HumanReview)
+            .all(demonstrated);
+    let offline = offline_evidence
         && checks
             .iter()
             .filter(|c| c.required_for_offline)
             .all(demonstrated);
     Decision {
         build_candidate_qualified: build,
+        offline_evidence_complete: offline_evidence,
         offline_release_candidate_qualified: offline,
         production_release_qualified: false,
         paid_execution_authorized: false,
@@ -158,6 +177,30 @@ mod tests {
         let mut no_reference = c;
         no_reference.reference.clear();
         assert!(!assess(COMMIT, vec![no_reference]).build_candidate_qualified);
+    }
+
+    #[test]
+    fn a_human_review_check_is_never_demonstrated_by_a_tool() {
+        let mut review = check("human-security-review", EvidenceKind::HumanReview);
+        review.required_for_build = false;
+        // Even a check that claims a passed review does not count.
+        let report = assess(
+            COMMIT,
+            vec![
+                check("journey", EvidenceKind::InstalledOfflineBinary),
+                review,
+            ],
+        );
+        assert!(report.build_candidate_qualified && report.offline_evidence_complete);
+        assert!(!report.offline_release_candidate_qualified);
+        assert!(!report.production_release_qualified && !report.paid_execution_authorized);
+    }
+    #[test]
+    fn continuous_integration_evidence_is_not_installed_binary_acceptance() {
+        let mut c = check("installed-https", EvidenceKind::InstalledBinary);
+        c.evidence = EvidenceKind::ContinuousIntegration;
+        let report = assess(COMMIT, vec![c]);
+        assert!(!report.build_candidate_qualified && !report.offline_evidence_complete);
     }
 
     #[test]
