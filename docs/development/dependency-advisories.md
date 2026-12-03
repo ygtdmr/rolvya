@@ -16,6 +16,7 @@ This record covers the full Rust `Cargo.lock` and the frontend npm lock as of 20
 | RUSTSEC-2026-0459 / CVE-2026-119375 | `libsqlite3-sys` 0.30.1 (bundled SQLite 3.46.0) | **Owner-approved exception** (2026-12-03); no patched path exists | Yes, linked; exposure scoped below |
 | RUSTSEC-2026-0441 (unmaintained, informational) | `pin-utils` 0.1.1 | Informational warning; not a vulnerability | Not acted on |
 | GHSA-ghv9-86vm-4v8m (critical); GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 (high) | `cross-spawn` 7.0.6; `minimatch` 11.0.1 (`apps/web`, development only) | **Fixed** 2026-12-03: `cross-spawn` 7.1.2, `minimatch` override 11.0.10 | No — build and lint tooling only |
+| RUSTSEC-2026-0592 | `url` 2.5.8 | **Fixed** 2026-12-03: workspace pin and lock 2.5.9, with `form_urlencoded` 1.2.3 | Yes, linked; now patched |
 | npm audit | `apps/web` lock | 0 vulnerabilities | — |
 
 ## npm development tooling (2026-12-03)
@@ -86,3 +87,5 @@ cargo audit                            # reads .cargo/audit.toml; expected: 0 vu
 ```
 
 Since 2026-12-03 the CI job **Dependency audit** runs `cargo-audit` 0.23.0 from its official release archive, pinned by SHA-256 (`b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59`, matching the digest GitHub reports for the asset), against the current RustSec database on every run. Any advisory outside `.cargo/audit.toml` fails it, and **Required checks** requires it whenever the Rust workspace exists. Informational warnings such as `pin-utils` do not fail it. A newly published advisory can therefore turn an unchanged commit red; that is intended.
+
+Its first run found RUSTSEC-2026-0592 (`url` 2.5.8, stack overflow in `Url::origin()` on nested `blob:` URLs, patched in 2.5.9). The exact workspace pin moves to `=2.5.9`, and the lock changes only `url` 2.5.8 → 2.5.9 and `form_urlencoded` 1.2.2 → 1.2.3; `cargo update` would also have re-resolved Windows-only `windows-sys` edges, which were kept unchanged. The same run reported three warnings that do not fail it: `pin-utils` unmaintained (RUSTSEC-2026-0441), `rustix` 1.1.5 unsound in zero-length `xattr` buffers (RUSTSEC-2026-0486, patched in 1.1.6) and `pin-project-lite` 0.2.17 yanked. They are not changed here.
