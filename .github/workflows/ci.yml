@@ -254,6 +254,60 @@ jobs:
             ${{ runner.temp }}/installed-journey.json
           retention-days: 14
 
+  # RC-09: offline candidate evidence of this run. An assessment, not a required
+  # gate: it is never complete without the Owner's human review, which no job supplies.
+  offline-candidate:
+    name: Offline candidate assessment
+    if: always() && needs.release.result == 'success'
+    needs: [repository, secrets, rust, audit, web, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install pinned release toolchain
+        env:
+          RUST_VERSION: ${{ needs.repository.outputs.rust_toolchain }}
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: Read the CodeQL result of this commit
+        id: codeql
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          conclusion=missing
+          for _ in $(seq 1 40); do
+            conclusion="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=CodeQL" \
+              --jq '[.check_runs[] | select(.status == "completed") | .conclusion] | if length == 0 then "pending" elif all(. == "success") then "success" else "failure" end')"
+            [ "$conclusion" != pending ] && break
+            sleep 30
+          done
+          echo "conclusion=$conclusion" >> "$GITHUB_OUTPUT"
+      - name: Assess offline candidate evidence
+        env:
+          ROLVYA_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REPOSITORY: ${{ needs.repository.result }}
+          SECRETS: ${{ needs.secrets.result }}
+          RUST: ${{ needs.rust.result }}
+          AUDIT: ${{ needs.audit.result }}
+          WEB: ${{ needs.web.result }}
+          RELEASE: ${{ needs.release.result }}
+          CODEQL: ${{ steps.codeql.outputs.conclusion }}
+        run: |
+          cargo build --release --locked -p rolvya-release
+          target/release/rolvya-release offline-candidate "$PWD" > "$RUNNER_TEMP/offline-candidate.json"
+          cat "$RUNNER_TEMP/offline-candidate.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rolvya-offline-candidate
+          path: ${{ runner.temp }}/offline-candidate.json
+          retention-days: 14
+
   required:
     name: Required checks
     if: always()

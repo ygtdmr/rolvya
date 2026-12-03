@@ -352,7 +352,7 @@ pub(crate) fn run(root: &Path, dist: &Path, sha: &str) -> Result<Value> {
             "run":contained.run,
         },
         "coverage":rows,
-        "decision":candidate::decision(&manifest.commit, true),
+        "decision":candidate::decision(&manifest.commit, candidate::Observed { journey: true, ..Default::default() }),
         "productionReleaseQualified":false,
         "paidExecutionAuthorized":false,
         "limits":"One run per environment of an optimized offline-validation binary built from the same commit. It is not the distributed binary. Model, AWS, GitHub, charges and the human identity issuer are simulated. Exercised rows are not completed criteria. The cgroup peak includes the harness, page cache and the temporary filesystem; it is one measurement, not a capacity guarantee. Mail is a loopback receiver with its own trust anchor and a simulated delivery signer, not a provider. The recovery drill keeps the backup copy and the kit in two separate local directories; that is not off-host custody, and its recovery point and time are one measurement.",

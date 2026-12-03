@@ -65,34 +65,126 @@ pub(crate) fn write_json(root: &Path, name: &str, value: &impl serde::Serialize)
 }
 
 pub(crate) const JOURNEY: &str = "installed-offline-journey";
-/// What still has to supply a domain's offline evidence. The journey is one run of
-/// the offline binary; it closes no domain by itself.
-fn remaining(_: &str) -> &'static str {
-    "RC-09"
+pub(crate) const REVIEW: &str = "human-security-review";
+/// Evidence that the current process observed itself. Sealing observes none.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Observed {
+    /// The installed offline journey passed on this commit.
+    pub journey: bool,
+    /// Successful jobs and check runs of this commit's CI workflow run.
+    pub rust: bool,
+    pub audit: bool,
+    pub web: bool,
+    pub codeql: bool,
+    /// The release job's independent rebuild matched every distributed byte.
+    pub reproducible: bool,
 }
-/// The sealed decision never contains a run: `journey` is true only inside the
-/// process that has just executed the installed journey itself.
-pub(crate) fn decision(commit: &str, journey: bool) -> gate::Decision {
-    let mut checks = vec![Check {
-        id: JOURNEY.into(),
-        outcome: if journey {
+/// Journey stages that exercise a domain's offline check. Empty: CI evidence.
+pub(crate) fn stages(id: &str) -> &'static [&'static str] {
+    match id {
+        "immutable-dag" => &["plan-draft-and-exact-activation"],
+        "worker-lifecycle" => &[
+            "independent-tasks-run-in-parallel",
+            "transient-failure-not-retried-without-consent",
+            "consented-retry-succeeds",
+        ],
+        "independent-verification" => &["independent-verification-and-acceptance"],
+        "git-publication" => &["exact-byte-publication"],
+        "human-authentication" => &[
+            "password-login-and-binding",
+            "email-sign-in-after-signed-offline-delivery",
+        ],
+        "owner-approvals" => &["owner-consents", "plan-draft-and-exact-activation"],
+        "financial-hard-budget" => &["financial-reconciliation"],
+        "multi-account-provider-authority" => {
+            &["planning-denied-before-verified-provider", "owner-consents"]
+        }
+        "restore-reconciliation" => &[
+            "key-rotated-and-older-backup-restored",
+            "separated-recovery-drill-measured",
+        ],
+        "production-operations" => &[
+            "activity-archived-signed-and-owner-readable",
+            "activity-history-migrated-by-owner-approval",
+            "orderly-stop-without-plaintext-credentials",
+        ],
+        "aws-isolation" => &[
+            "independent-tasks-run-in-parallel",
+            "consented-retry-succeeds",
+        ],
+        "external-charging-bounds" => &["financial-reconciliation"],
+        "email-delivery" => &["email-sign-in-after-signed-offline-delivery"],
+        "tls-pki" => &["installation-from-empty-disk", "password-login-and-binding"],
+        "off-host-recovery" => &["separated-recovery-drill-measured"],
+        _ => &[],
+    }
+}
+/// What demonstrates a domain's offline check, and whether this process saw it.
+fn offline(id: &str, o: Observed) -> (EvidenceKind, String, bool) {
+    let ci = |job: &str, seen: bool| {
+        (
+            EvidenceKind::ContinuousIntegration,
+            format!("CI workflow run of this commit: {job}"),
+            seen,
+        )
+    };
+    match id {
+        "rust-controller" => ci("job Rust checks", o.rust),
+        "dependency-advisories" => ci("job Dependency audit", o.audit),
+        "ci-codeql" => ci("check run CodeQL", o.codeql),
+        "artifact-reproducibility" => ci(
+            "job Release candidate assessment, independent rebuild byte comparison",
+            o.reproducible,
+        ),
+        "browser-accessibility" => ci("job Frontend checks", o.web),
+        _ => (
+            EvidenceKind::InstalledOfflineBinary,
+            format!(
+                "installed offline journey stages: {}",
+                stages(id).join(", ")
+            ),
+            o.journey,
+        ),
+    }
+}
+/// The sealed decision observes nothing. Only the process that ran the journey, or
+/// the CI `offline-candidate` job of the same commit, observes evidence.
+pub(crate) fn decision(commit: &str, o: Observed) -> gate::Decision {
+    let check = |id: String,
+                 seen: bool,
+                 evidence: EvidenceKind,
+                 offline: bool,
+                 production: bool,
+                 reference: String,
+                 remaining: &'static str| Check {
+        id,
+        outcome: if seen {
             Outcome::Pass
         } else {
             Outcome::Unverified
         },
-        evidence: if journey {
-            EvidenceKind::InstalledOfflineBinary
+        evidence: if seen {
+            evidence
         } else {
             EvidenceKind::SourceInspection
         },
-        required_evidence: EvidenceKind::InstalledOfflineBinary,
+        required_evidence: evidence,
         required_for_build: false,
-        required_for_offline: true,
-        required_for_production: true,
+        required_for_offline: offline,
+        required_for_production: production,
         source_commit: commit.into(),
-        reference: "installed-journey report; docs/development/release-candidate-validation.md#installed-acceptance-and-release-decisions".into(),
-        remaining: if journey { "none" } else { "installed-journey run" },
-    }];
+        reference,
+        remaining: if seen { "none" } else { remaining },
+    };
+    let mut checks = vec![check(
+        JOURNEY.into(),
+        o.journey,
+        EvidenceKind::InstalledOfflineBinary,
+        true,
+        true,
+        "installed-journey report; docs/development/release-candidate-validation.md#installed-acceptance-and-release-decisions".into(),
+        "installed-journey run",
+    )];
     for id in [
         "locked-release-build",
         "four-file-browser",
@@ -114,6 +206,8 @@ pub(crate) fn decision(commit: &str, journey: bool) -> gate::Decision {
     }
     for id in DOMAINS {
         let external = LIVE_DOMAINS.contains(&id);
+        // Production needs the distributed binary or external qualification; the
+        // offline candidate never satisfies it.
         checks.push(Check {
             id: id.into(),
             outcome: if external {
@@ -122,22 +216,92 @@ pub(crate) fn decision(commit: &str, journey: bool) -> gate::Decision {
                 Outcome::Unverified
             },
             evidence: EvidenceKind::SourceInspection,
-            required_evidence: if external {EvidenceKind::ExternallyQualified}else{EvidenceKind::InstalledBinary},
+            required_evidence: if external {
+                EvidenceKind::ExternallyQualified
+            } else {
+                EvidenceKind::InstalledBinary
+            },
             required_for_build: false,
-            required_for_offline: !external,
+            required_for_offline: false,
             required_for_production: true,
             source_commit: commit.into(),
             reference: "COVERAGE.json; docs/development/release-candidate-validation.md#remaining-release-domains".into(),
-            remaining: if external { "external authorization" } else { remaining(id) },
+            remaining: if external {
+                "external authorization"
+            } else {
+                "production qualification"
+            },
         });
-        if external {
-            checks.push(Check{id:format!("{id}.offline-protocol"),outcome:Outcome::Unverified,
-                evidence:EvidenceKind::SourceInspection,required_evidence:EvidenceKind::InstalledBinary,
-                required_for_build:false,required_for_offline:true,required_for_production:false,
-                source_commit:commit.into(),reference:"COVERAGE.json; docs/development/release-candidate-validation.md#installed-acceptance-and-release-decisions".into(),remaining:remaining(id)});
-        }
+        let (evidence, reference, seen) = offline(id, o);
+        checks.push(check(
+            format!(
+                "{id}.{}",
+                if external {
+                    "offline-protocol"
+                } else {
+                    "offline"
+                }
+            ),
+            seen,
+            evidence,
+            true,
+            false,
+            reference,
+            "offline-candidate CI job",
+        ));
     }
+    checks.push(check(
+        REVIEW.into(),
+        false,
+        EvidenceKind::HumanReview,
+        true,
+        true,
+        "https://github.com/ygtdmr/rolvya/issues/86".into(),
+        "Owner review (#86) and Owner-created RC tag",
+    ));
     gate::assess(commit, checks)
+}
+/// Job outcomes of this workflow run, for the checked-out commit only.
+fn observe(commit: &str, var: impl Fn(&str) -> String) -> Result<Observed> {
+    if var("ROLVYA_HEAD_SHA") != commit {
+        return Err("workflow head differs from the checked-out source".into());
+    }
+    let ok = |k: &str| var(k) == "success";
+    // Nothing counts if the repository or secret gates did not pass.
+    let gates = ok("REPOSITORY") && ok("SECRETS");
+    Ok(Observed {
+        journey: gates && ok("RELEASE"),
+        rust: gates && ok("RUST"),
+        audit: gates && ok("AUDIT"),
+        web: gates && ok("WEB"),
+        codeql: gates && ok("CODEQL"),
+        reproducible: gates && ok("RELEASE"),
+    })
+}
+/// RC-09: the offline candidate assessment of the CI `offline-candidate` job. It
+/// reads the outcomes of this workflow run's jobs from the environment, and only
+/// inside GitHub Actions for the checked-out commit. The report grants nothing.
+pub(crate) fn assess_ci(root: &Path) -> Result<serde_json::Value> {
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    if var("GITHUB_ACTIONS") != "true" {
+        return Err("CI evidence exists only inside a GitHub Actions run".into());
+    }
+    let commit = process::clean(root)?;
+    let observed = observe(&commit, var)?;
+    let run = var("GITHUB_RUN_ID");
+    if run.is_empty() || !run.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("workflow run identifier unavailable".into());
+    }
+    Ok(json!({
+        "version":1,
+        "sourceCommit":commit,
+        "evidenceKind":"continuous_integration",
+        "workflowRun":run,
+        "decision":decision(&commit, observed),
+        "productionReleaseQualified":false,
+        "paidExecutionAuthorized":false,
+        "limits":"Observed inside one CI workflow run of this commit. The journey ran on the optimized offline binary, not the distributed binary; model, AWS, GitHub, charges, mail and the identity issuer are simulated. offlineEvidenceComplete is evidence for the Owner's review; offline release qualification also needs the Owner's human security review (#86) and an Owner-created RC tag, which no tool run supplies.",
+    }))
 }
 
 pub(crate) fn seal(root: &Path, dist: &Path) -> Result<String> {
@@ -256,13 +420,13 @@ pub(crate) fn seal(root: &Path, dist: &Path) -> Result<String> {
         )?;
         denials.push(json!({"command":command,"outcome":"expected_denial","evidenceKind":"installed_binary_negative_only"}));
     }
-    let report = decision(&commit, false);
+    let report = decision(&commit, Observed::default());
     write_json(
         dist,
         "EVIDENCE.json",
         &json!({"version":1,"sourceCommit":commit,"binarySha256":binary_sha,"decision":report,"installedSmoke":denials,
         "outcomeVocabulary":[Outcome::Pass,Outcome::Fail,Outcome::Blocked,Outcome::NotApplicable,Outcome::Unverified],
-        "evidenceVocabulary":[EvidenceKind::SourceInspection,EvidenceKind::Build,EvidenceKind::Component,EvidenceKind::ProtocolFixture,EvidenceKind::InstalledOfflineBinary,EvidenceKind::InstalledBinary,EvidenceKind::ExternallyQualified],
+        "evidenceVocabulary":[EvidenceKind::SourceInspection,EvidenceKind::Build,EvidenceKind::Component,EvidenceKind::ProtocolFixture,EvidenceKind::ContinuousIntegration,EvidenceKind::InstalledOfflineBinary,EvidenceKind::InstalledBinary,EvidenceKind::ExternallyQualified,EvidenceKind::HumanReview],
         "note":"Negative CLI smoke proves unsafe input denial, not a successful installed HTTPS/authentication/orchestration journey. Full-suite/CI outcomes are reported separately and must match this source head."}),
     )?;
     let rustc = process::output(root, "rustc", &["--version", "--verbose"])?;
@@ -312,98 +476,168 @@ pub(crate) fn seal(root: &Path, dist: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn all() -> Observed {
+        Observed {
+            journey: true,
+            rust: true,
+            audit: true,
+            web: true,
+            codeql: true,
+            reproducible: true,
+        }
+    }
+    fn find<'a>(r: &'a gate::Decision, id: &str) -> &'a Check {
+        r.checks.iter().find(|c| c.id == id).unwrap()
+    }
     #[test]
     fn assessment_contains_every_domain_and_never_equates_missing_evidence_with_success() {
-        let r = decision(&"a".repeat(40), false);
-        assert_eq!(r.checks.len(), 30);
+        let r = decision(&"a".repeat(40), Observed::default());
+        assert_eq!(r.checks.len(), 46);
         assert!(r.build_candidate_qualified);
         assert!(
-            !r.offline_release_candidate_qualified
+            !r.offline_evidence_complete
+                && !r.offline_release_candidate_qualified
                 && !r.production_release_qualified
                 && !r.paid_execution_authorized
         );
         for id in DOMAINS {
-            let c = r.checks.iter().find(|c| c.id == id).unwrap();
-            assert_eq!(c.required_for_offline, !LIVE_DOMAINS.contains(&id));
-            assert!(c.required_for_production);
+            let c = find(&r, id);
+            assert!(!c.required_for_offline && c.required_for_production);
             assert_ne!(c.outcome, Outcome::Pass);
+            let suffix = if LIVE_DOMAINS.contains(&id) {
+                "offline-protocol"
+            } else {
+                "offline"
+            };
+            let o = find(&r, &format!("{id}.{suffix}"));
+            assert!(o.required_for_offline && !o.required_for_production);
+            assert_eq!(o.outcome, Outcome::Unverified);
         }
     }
     #[test]
-    fn an_executed_journey_closes_only_itself_and_leaves_tracked_blockers() {
+    fn production_still_requires_the_distributed_binary_or_external_qualification() {
+        let r = decision(&"a".repeat(40), all());
+        for id in DOMAINS {
+            let c = find(&r, id);
+            assert_ne!(c.outcome, Outcome::Pass);
+            assert!(matches!(
+                c.required_evidence,
+                EvidenceKind::InstalledBinary | EvidenceKind::ExternallyQualified
+            ));
+        }
+        assert!(!r.production_release_qualified && !r.paid_execution_authorized);
+    }
+    #[test]
+    fn every_observation_is_needed_and_none_is_sufficient_alone() {
         let commit = "a".repeat(40);
-        let sealed = decision(&commit, false);
-        let run = decision(&commit, true);
-        for r in [&sealed, &run] {
-            assert!(r.build_candidate_qualified);
-            assert!(!r.offline_release_candidate_qualified);
-            assert!(!r.production_release_qualified && !r.paid_execution_authorized);
+        let full = decision(&commit, all());
+        assert!(full.build_candidate_qualified && full.offline_evidence_complete);
+        // The human review is never supplied by a tool.
+        assert!(!full.offline_release_candidate_qualified);
+        let review = find(&full, REVIEW);
+        assert!(review.required_for_offline && review.outcome == Outcome::Unverified);
+        let without: [fn(&mut Observed); 6] = [
+            |o| o.journey = false,
+            |o| o.rust = false,
+            |o| o.audit = false,
+            |o| o.web = false,
+            |o| o.codeql = false,
+            |o| o.reproducible = false,
+        ];
+        for remove in without {
+            let mut o = all();
+            remove(&mut o);
+            assert!(!decision(&commit, o).offline_evidence_complete);
         }
-        for (before, after) in sealed.checks.iter().zip(&run.checks) {
-            assert_eq!(before.id, after.id);
+        // An executed journey alone closes only the journey-observed checks.
+        let journey = decision(
+            &commit,
+            Observed {
+                journey: true,
+                ..Observed::default()
+            },
+        );
+        assert!(!journey.offline_evidence_complete);
+        for c in journey.checks.iter().filter(|c| c.required_for_offline) {
             assert_eq!(
-                after.outcome == before.outcome,
-                after.id != JOURNEY,
+                c.outcome == Outcome::Pass,
+                c.required_evidence == EvidenceKind::InstalledOfflineBinary,
                 "{}",
-                after.id
+                c.id
             );
-            if after.required_for_offline && after.outcome != Outcome::Pass {
-                assert!(
-                    after.remaining == "RC-09",
-                    "{}: {}",
-                    after.id,
-                    after.remaining
-                );
-            }
         }
-        let journey = run.checks.iter().find(|c| c.id == JOURNEY).unwrap();
-        assert!(journey.required_for_offline && journey.outcome == Outcome::Pass);
-        // Not evidence about the distributed binary.
-        assert!(journey.required_evidence != EvidenceKind::InstalledBinary);
     }
     #[test]
     fn missing_live_provider_evidence_is_separate_from_offline_system_acceptance() {
-        let report = decision(&"a".repeat(40), false);
-        for id in [
-            "aws-isolation",
-            "external-charging-bounds",
-            "email-delivery",
-            "tls-pki",
-            "off-host-recovery",
-        ] {
-            let live = report.checks.iter().find(|c| c.id == id).unwrap();
+        let report = decision(&"a".repeat(40), all());
+        for id in LIVE_DOMAINS {
+            let live = find(&report, id);
             assert!(
                 !live.required_for_offline,
                 "live gate {id} cannot require a paid/external operation for offline acceptance"
             );
             assert_eq!(live.outcome, Outcome::Blocked);
-            let offline = report
-                .checks
-                .iter()
-                .find(|c| c.id == format!("{id}.offline-protocol"))
-                .unwrap();
-            assert!(offline.required_for_offline);
+            let offline = find(&report, &format!("{id}.offline-protocol"));
+            assert!(offline.required_for_offline && offline.outcome == Outcome::Pass);
+            assert_eq!(
+                offline.required_evidence,
+                EvidenceKind::InstalledOfflineBinary
+            );
         }
     }
     #[test]
-    fn all_offline_evidence_could_qualify_offline_while_live_authority_stays_denied() {
-        let commit = "a".repeat(40);
-        let mut checks = decision(&commit, false).checks;
-        // Test-only scenario: a future installed simulator harness completes all
-        // required offline assertions, without supplying any live provider proof.
-        for check in checks.iter_mut().filter(|c| c.required_for_offline) {
-            check.outcome = Outcome::Pass;
-            check.evidence = check.required_evidence;
+    fn every_journey_domain_names_existing_stages() {
+        for id in DOMAINS {
+            let (kind, _, _) = offline(id, Observed::default());
+            assert_eq!(
+                stages(id).is_empty(),
+                kind == EvidenceKind::ContinuousIntegration,
+                "{id}"
+            );
+            #[cfg(feature = "journey")]
+            for stage in stages(id) {
+                assert!(crate::journey::STAGES.contains(stage), "{id}: {stage}");
+            }
         }
-        let report = gate::assess(&commit, checks);
-        assert!(report.build_candidate_qualified && report.offline_release_candidate_qualified);
-        assert!(!report.production_release_qualified && !report.paid_execution_authorized);
-        assert!(
-            report
-                .checks
-                .iter()
-                .filter(|c| LIVE_DOMAINS.contains(&c.id.as_str()))
-                .all(|c| c.outcome == Outcome::Blocked)
-        );
+    }
+    #[test]
+    fn ci_observation_needs_the_same_commit_and_every_gate() {
+        let commit = "a".repeat(40);
+        let env = |name: &'static str, value: &'static str| {
+            move |k: &str| -> String {
+                if k == name {
+                    value.into()
+                } else if k == "ROLVYA_HEAD_SHA" {
+                    "a".repeat(40)
+                } else {
+                    "success".into()
+                }
+            }
+        };
+        let full = observe(&commit, env("", "")).unwrap();
+        assert!(decision(&commit, full).offline_evidence_complete);
+        assert!(observe(&commit, env("ROLVYA_HEAD_SHA", "b")).is_err());
+        for gate in ["REPOSITORY", "SECRETS"] {
+            for value in ["failure", "skipped", "cancelled", ""] {
+                let o = observe(&commit, env(gate, value)).unwrap();
+                assert!(
+                    !decision(&commit, o)
+                        .checks
+                        .iter()
+                        .any(|c| c.outcome == Outcome::Pass && c.required_for_offline)
+                );
+            }
+        }
+        for job in ["RUST", "AUDIT", "WEB", "RELEASE", "CODEQL"] {
+            let o = observe(&commit, env(job, "failure")).unwrap();
+            assert!(!decision(&commit, o).offline_evidence_complete, "{job}");
+        }
+    }
+    #[test]
+    fn ci_assessment_refuses_outside_actions() {
+        // Outside GitHub Actions the command refuses before reading anything else.
+        if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+            assert!(assess_ci(Path::new(".")).is_err());
+        }
     }
 }
