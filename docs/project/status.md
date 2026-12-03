@@ -2,11 +2,15 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## Rust CI job time limit (2026-12-03; branch, not merged)
+
+Branch `codex/rust-ci-timeout`. The Rust checks job usually takes 13 to 18 minutes and had a 20-minute limit. On 2026-12-02 two concurrent runs, the `main` push run for `8da6b4c` (run `46981069771`) and pull request #83 (run `46981210242`), were cancelled at that limit after every test had passed. On those runners the `rolvya-persistence-sqlite` library tests took 680 and 714 seconds, against 457 seconds for the same `main` code an hour earlier in #84. The limit is now 30 minutes. No test, step or other job changes. Workflow change: Owner review required.
+
 ## npm development tooling advisories (2026-12-03; merged in PR #84 at `8da6b4c`)
 
 Branch `codex/npm-audit-fix`. Three newly published advisories in `cross-spawn` and `minimatch`, both reached only through `eslint` and `typescript-eslint`, failed `npm audit` in every pull request's frontend job, including #82 and #83. The lock now has `cross-spawn` 7.1.2 and the `minimatch` override 11.0.10; no other package changes. Local Docker (non-root, Node 24): `npm ci`, lint, typecheck, `test:ci`, both builds and their verification, `licenses`, and `npm audit` with 0 vulnerabilities. Browser tests and CodeQL run in CI only. See [dependency advisories](../development/dependency-advisories.md).
 
-## RC-07 activity archive storage targets and migration (2026-12-02; branch, not merged)
+## RC-07 activity archive storage targets and migration (2026-12-02; merged in PR #83 at `fe9219e`)
 
 Branch `codex/rc-07-storage-migration`, for [#51](https://github.com/ygtdmr/rolvya/issues/51), Owner-approved as one pull request. The administrator lists further activity archive targets in the configuration; the project Owner chooses among them over HTTPS with the exact-action fresh-proof ceremony. Choosing the write target moves no history. Copying history is a separate Owner-approved migration of an exact manifest, which the scheduled host command `migrate-activity` runs: four attempts per object, waits of 5, 10 and 20 seconds plus bounded jitter, a provider wait as floor, each attempt's declared exposure reserved in the project ledger first, a pause when the budget or the approved ceiling is insufficient, and no retry on integrity, authority or allowlist failures. Reads switch to the target only after every object and the whole signed chain verify there. Nothing is deleted. Forward migration 0028 makes the manifest immutable, the attempt count monotonic and bounded, and completion conditional on every object being verified.
 

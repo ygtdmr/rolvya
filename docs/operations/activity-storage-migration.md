@@ -1,6 +1,6 @@
 ---
 title: Activity Archive Storage Targets and Migration
-status: RC-07 implemented, not merged
+status: RC-07 implemented, merged in PR 83
 issue: https://github.com/ygtdmr/rolvya/issues/51
 ---
 
