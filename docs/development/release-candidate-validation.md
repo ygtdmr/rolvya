@@ -71,7 +71,7 @@ The release job runs after existing repository, secret, Rust and frontend gates,
 | Email delivery | Synthetic signed delivery fixtures are not genuine operational delivery or an identity issuer. |
 | TLS/PKI | Production server requires public PKI and qualified persistent storage. Private CA constructors remain test-only; overlay/tmpfs is not certified controller storage. |
 | Off-host recovery | Local fixture destinations do not prove independent off-host custody. |
-| Dependency advisories | Dependabot #1 (`aws-smithy-json`) is patched; `rsa` is a lock-only reviewed exception; bundled SQLite RUSTSEC-2026-0459 is a Proposed exception pending Owner security review and an upstream SQLx release. CI does not yet run `cargo audit`. See [dependency advisories](dependency-advisories.md). |
+| Dependency advisories | Dependabot #1 (`aws-smithy-json`) is patched; `rsa` is a lock-only reviewed exception; bundled SQLite RUSTSEC-2026-0459 is an Owner-approved exception until an upstream SQLx release. CI runs `cargo audit` in **Dependency audit**. See [dependency advisories](dependency-advisories.md). |
 | CI/CodeQL | Only exact-head completed analyses count; skipped/missing jobs do not pass. |
 | Artifact reproducibility | Independent clean-target rebuild and complete byte comparison are required, not two cache hits. |
 | Browser/accessibility | Four-file CSP/PWA/browser gates remain; final icons, physical devices and manual screen-reader certification are outstanding. |

@@ -2,7 +2,11 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Rust CI job time limit (2026-12-03; branch, not merged)
+## Dependency audit in CI and approved SQLite exception (2026-12-03; branch, not merged)
+
+Branch `codex/cargo-audit-ci`, for RC-09 ([#53](https://github.com/ygtdmr/rolvya/issues/53)). The Owner approved the scoped exception for RUSTSEC-2026-0459 (bundled SQLite 3.46.0, no patched SQLx path). A new CI job, **Dependency audit**, runs `cargo-audit` 0.23.0 from its official release archive, pinned by SHA-256, against the current RustSec database, and **Required checks** requires it with the Rust workspace. Only the two reviewed exceptions in `.cargo/audit.toml` are ignored. Its first CI run found RUSTSEC-2026-0592 in `url` 2.5.8; the workspace pin and lock now use 2.5.9 (lock change limited to `url` and `form_urlencoded`). Local Docker: `--locked` workspace clippy `-D warnings --all-features`, and 366 library tests of the URL-using groups (operations, human sessions, worker HTTPS, provider accounts) passed, 1 ignored. The audit binary itself ran only in CI. Workflow change: Owner review required. See [dependency advisories](../development/dependency-advisories.md).
+
+## Rust CI job time limit (2026-12-03; merged in PR #85 at `f494929`)
 
 Branch `codex/rust-ci-timeout`. The Rust checks job usually takes 13 to 18 minutes and had a 20-minute limit. On 2026-12-02 two concurrent runs, the `main` push run for `8da6b4c` (run `46981069771`) and pull request #83 (run `46981210242`), were cancelled at that limit after every test had passed. On those runners the `rolvya-persistence-sqlite` library tests took 680 and 714 seconds, against 457 seconds for the same `main` code an hour earlier in #84. The limit is now 30 minutes. No test, step or other job changes. Workflow change: Owner review required.
 
