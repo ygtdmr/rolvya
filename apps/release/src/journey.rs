@@ -18,10 +18,11 @@ use std::{
 };
 
 /// Every stage of a complete run, in order. A run that ends early is a failure.
-pub const STAGES: [&str; 18] = [
+pub const STAGES: [&str; 20] = [
     "installation-from-empty-disk",
     "host-intakes",
     "password-login-and-binding",
+    "email-sign-in-after-signed-offline-delivery",
     "planning-denied-before-verified-provider",
     "owner-consents",
     "plan-draft-and-exact-activation",
@@ -37,6 +38,7 @@ pub const STAGES: [&str; 18] = [
     "altered-activity-evidence-detected",
     "activity-history-migrated-by-owner-approval",
     "key-rotated-and-older-backup-restored",
+    "separated-recovery-drill-measured",
 ];
 
 /// What the run measured. No identifier, path, credential or output.
@@ -44,6 +46,16 @@ pub struct Report {
     pub stages: Vec<(&'static str, u128)>,
     /// `VmHWM` of the service process just before its orderly stop.
     pub service_peak_rss_kib: u64,
+    pub drill: Drill,
+}
+/// The separated recovery drill: restore from a backup copy and a kit copy kept in two
+/// other local directories. Local directories are not off-host custody.
+#[derive(Clone, Copy, Default)]
+pub struct Drill {
+    /// Age of the restored backup when the restore began (recovery point, seconds).
+    pub recovery_point_seconds: u64,
+    /// From empty data and key directories to a verified, held restore (milliseconds).
+    pub recovery_time_millis: u128,
 }
 /// The stage that failed. `detail` may quote the fixture and is never reported.
 pub struct Failure {
@@ -75,7 +87,12 @@ const EMAIL: &str = "owner@example.test";
 const PROJECT: &str = "project-o";
 const BASE: &str = "/api/control/v1/projects/project-o";
 const PROVIDER_KEY: &str = "offline-installed-provider-key";
+const SMTP_SECRET: &str = "offline-synthetic-smtp-credential";
+const MAIL_PROVIDER: &str = "offline-smtp";
 
+fn csrf(v: &Value) -> String {
+    v["csrf"].as_str().unwrap_or_default().to_owned()
+}
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -243,6 +260,21 @@ struct Installation<'a> {
     listen: std::net::SocketAddr,
     root_certificate: rustls::pki_types::CertificateDer<'static>,
     issuer: ring::signature::Ed25519KeyPair,
+    mail: Mail,
+}
+/// RC-09 offline mail receiver: a loopback implicit-TLS SMTP endpoint with its own
+/// trust anchor, and the signer that stands in for an independent delivery provider.
+struct Mail {
+    listen: std::net::SocketAddr,
+    certificate: rustls::pki_types::CertificateDer<'static>,
+    key: Vec<u8>,
+    signer: ring::signature::Ed25519KeyPair,
+}
+/// What the receiver saw of one message. The code is a fixture secret.
+struct Delivered {
+    operation: String,
+    commitment: String,
+    code: String,
 }
 impl<'a> Installation<'a> {
     /// Directories and configuration only; every state change is a host command.
@@ -272,6 +304,10 @@ impl<'a> Installation<'a> {
             "kit",
             "restored-data",
             "restored-keys",
+            "drill-backups",
+            "drill-kit",
+            "drill-data",
+            "drill-keys",
         ] {
             fs::DirBuilder::new()
                 .mode(0o700)
@@ -291,6 +327,18 @@ impl<'a> Installation<'a> {
             &path("config/tls.der"),
             &certificate.signing_key.serialize_der(),
         )?;
+        let mail_certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+            .map_err(failed("mail certificate"))?;
+        private(&path("config/mail-ca.der"), mail_certificate.cert.der())?;
+        private(&path("config/smtp.secret"), SMTP_SECRET.as_bytes())?;
+        let pkcs8 =
+            ring::signature::Ed25519KeyPair::generate_pkcs8(&random).map_err(failed("delivery"))?;
+        let delivery = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
+            .map_err(failed("delivery"))?;
+        private(&path("config/delivery.pub"), delivery.public_key().as_ref())?;
+        let smtp = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .map_err(failed("port"))?;
         let web = path("web");
         if let Some(packaged) = inputs.web {
             for entry in fs::read_dir(packaged).map_err(failed("assets"))? {
@@ -353,6 +401,19 @@ impl<'a> Installation<'a> {
                 "targets":[{"id":"secondary","archive":path("activity-b"),"checkpoints":path("checkpoints-b")}],
             },
             "offline_validation":true,
+            "offline_email":{
+                "smtp":{
+                    "host":"localhost",
+                    "port":smtp.port(),
+                    "username":"offline-sender",
+                    "sender":"control@example.test",
+                    "credential_file":path("config/smtp.secret"),
+                    "delivery_public_key":path("config/delivery.pub"),
+                    "delivery_key_sha256":hex(&Sha256::digest(delivery.public_key().as_ref())),
+                    "provider_id":MAIL_PROVIDER,
+                },
+                "ca_certificate":path("config/mail-ca.der"),
+            },
         });
         let config = path("config/deployment.json");
         private(
@@ -366,11 +427,18 @@ impl<'a> Installation<'a> {
             listen,
             root_certificate: certificate.cert.der().clone(),
             issuer,
+            mail: Mail {
+                listen: smtp,
+                certificate: mail_certificate.cert.der().clone(),
+                key: mail_certificate.signing_key.serialize_der(),
+                signer: delivery,
+            },
             root,
         })
     }
-    /// Setup, project and the signed synthetic first human; returns its identifier.
-    fn enroll(&self) -> Outcome<String> {
+    /// Setup, project and the signed synthetic first human; returns its identifier
+    /// and the installation identifier.
+    fn enroll(&self) -> Outcome<(String, String)> {
         let (b, c) = (self.binary, self.config.as_str());
         let setup: Value = serde_json::from_slice(&host(b, &["prepare-setup", c], b"")?)
             .map_err(failed("setup"))?;
@@ -391,7 +459,7 @@ impl<'a> Installation<'a> {
         let request = host_json(
             b,
             &["prepare-human", c],
-            &json!({"spec":{"email":EMAIL,"methods":["password"],"email_login":false},"password":PASSWORD}),
+            &json!({"spec":{"email":EMAIL,"methods":["password","verified_email"],"email_login":true},"password":PASSWORD}),
         )?;
         #[derive(serde::Serialize)]
         struct Statement {
@@ -435,11 +503,12 @@ impl<'a> Installation<'a> {
             &["enroll-human", c, proof.to_str().unwrap_or_default()],
             PASSWORD.as_bytes(),
         )?;
-        String::from_utf8_lossy(&out)
+        let human = String::from_utf8_lossy(&out)
             .trim()
             .strip_prefix("enrolled human ")
             .map(str::to_owned)
-            .ok_or_else(|| "enrollment output".to_owned())
+            .ok_or_else(|| "enrollment output".to_owned())?;
+        Ok((human, text(&request["payload"]["installation"])))
     }
     fn serve(&self) -> Outcome<Service> {
         command(self.binary)
@@ -453,6 +522,17 @@ impl<'a> Installation<'a> {
             .map_err(failed("service"))
     }
     async fn login(&self) -> Outcome<Browser> {
+        let mut b = self.browser().await?;
+        b.post(
+            "/api/control/v1/auth/password",
+            json!({"email":EMAIL,"password":PASSWORD}),
+        )
+        .await?;
+        b.csrf = csrf(&b.get("/api/control/v1/auth/session").await?);
+        Ok(b)
+    }
+    /// A signed-out browser holding the context's CSRF token.
+    async fn browser(&self) -> Outcome<Browser> {
         let mut roots = rustls::RootCertStore::empty();
         roots
             .add(self.root_certificate.clone())
@@ -482,14 +562,12 @@ impl<'a> Installation<'a> {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let csrf = |v: &Value| v["csrf"].as_str().unwrap_or_default().to_owned();
-        b.csrf = csrf(&b.get("/api/control/v1/auth/context").await?);
-        b.post(
-            "/api/control/v1/auth/password",
-            json!({"email":EMAIL,"password":PASSWORD}),
-        )
-        .await?;
-        b.csrf = csrf(&b.get("/api/control/v1/auth/session").await?);
+        let context = b.get("/api/control/v1/auth/context").await?;
+        ensure!(
+            context["email"] == true,
+            "email sign-in unavailable: {context}"
+        );
+        b.csrf = csrf(&context);
         Ok(b)
     }
     async fn database(&self) -> Outcome<sqlx::SqlitePool> {
@@ -574,9 +652,10 @@ pub async fn run(inputs: &Inputs<'_>) -> Result<Report, Failure> {
         started: Instant::now(),
     };
     match journey(inputs, &mut progress).await {
-        Ok(service_peak_rss_kib) if progress.done.len() == STAGES.len() => Ok(Report {
+        Ok((service_peak_rss_kib, drill)) if progress.done.len() == STAGES.len() => Ok(Report {
             stages: progress.done,
             service_peak_rss_kib,
+            drill,
         }),
         Ok(_) => Err(Failure {
             stage: progress.current(),
@@ -588,12 +667,12 @@ pub async fn run(inputs: &Inputs<'_>) -> Result<Report, Failure> {
         }),
     }
 }
-async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
+async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<(u64, Drill)> {
     if inputs.require_no_network {
         no_network()?;
     }
     let i = Installation::new(inputs)?;
-    let human = i.enroll()?;
+    let (human, installation) = i.enroll()?;
     p.pass("installation-from-empty-disk")?;
     let (b, c) = (inputs.binary, i.config.as_str());
     let intake = |name: &str, body: Value| host_json(b, &[name, c], &body);
@@ -634,6 +713,8 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
         )
         .await?;
     p.pass("password-login-and-binding")?;
+    email_sign_in(&i, &installation).await?;
+    p.pass("email-sign-in-after-signed-offline-delivery")?;
     let goal = json!({"goal":"Installed offline goal","confirm":true});
     let draft_path = format!("{BASE}/plan/draft");
     let (refused, _) = owner
@@ -946,9 +1027,11 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
     p.pass("altered-activity-evidence-detected")?;
     migrate_history(&i).await?;
     p.pass("activity-history-migrated-by-owner-approval")?;
-    rotate_and_restore(&i).await?;
+    let kit = rotate_and_restore(&i).await?;
     p.pass("key-rotated-and-older-backup-restored")?;
-    Ok(peak)
+    let drill = recovery_drill(&i, &kit).await?;
+    p.pass("separated-recovery-drill-measured")?;
+    Ok((peak, drill))
 }
 /// The Owner approves copying the archive's history to another allowed target over
 /// HTTPS; the host command copies and verifies it there, and the source stays.
@@ -1018,7 +1101,7 @@ async fn migrate_history(i: &Installation<'_>) -> Outcome<()> {
 /// Host commands only, with the service stopped: a key rotation that needs a verified
 /// kit, an ordinary start under the new key, and the restore of a backup made before
 /// the rotation with a kit made during it.
-async fn rotate_and_restore(i: &Installation<'_>) -> Outcome<()> {
+async fn rotate_and_restore(i: &Installation<'_>) -> Outcome<Kit> {
     let (b, c) = (i.binary, i.config.as_str());
     let path = |s: &str| i.root.path().join(s);
     let text = |p: &Path| p.to_str().unwrap_or_default().to_owned();
@@ -1103,7 +1186,297 @@ async fn rotate_and_restore(i: &Installation<'_>) -> Outcome<()> {
             && readiness["billable_execution_allowed"] == false,
         "{readiness}"
     );
+    Ok(Kit {
+        path: path("kit/emergency.rvkit"),
+        secret,
+    })
+}
+/// The verified emergency kit and its recovery secret, as the Owner holds them.
+struct Kit {
+    path: PathBuf,
+    secret: Vec<u8>,
+}
+/// A recovery drill from copies kept apart: the backup copy in one directory and the
+/// kit in another, never beside it. It restores into empty data and key directories,
+/// measures the recovery point and time, and leaves every restore hold in place.
+async fn recovery_drill(i: &Installation<'_>, kit: &Kit) -> Outcome<Drill> {
+    let (b, c) = (i.binary, i.config.as_str());
+    let path = |s: &str| i.root.path().join(s);
+    let text = |p: &Path| p.to_str().unwrap_or_default().to_owned();
+    let backup: Value = serde_json::from_slice(&host(b, &["backup", c, "frequent"], b"")?)
+        .map_err(failed("backup"))?;
+    let taken = Instant::now();
+    let id = backup["id"].as_str().ok_or("backup identifier")?;
+    let copy = |from: &Path, to: &Path, name: Option<&str>| -> Outcome<usize> {
+        let mut n = 0;
+        for entry in fs::read_dir(from).map_err(failed("copy"))? {
+            let entry = entry.map_err(failed("copy"))?;
+            let file = entry.file_name();
+            if name.is_some_and(|name| !file.to_string_lossy().contains(name)) {
+                continue;
+            }
+            let bytes = fs::read(entry.path()).map_err(failed("copy"))?;
+            private(&to.join(&file), &bytes)?;
+            n += 1;
+        }
+        Ok(n)
+    };
+    ensure!(
+        copy(&path("backups"), &path("drill-backups"), Some(id))? > 0,
+        "backup copy"
+    );
+    let drill_kit = path("drill-kit/emergency.rvkit");
+    private(&drill_kit, &fs::read(&kit.path).map_err(failed("kit"))?)?;
+    // Neither copy holds the other's material.
+    for entry in fs::read_dir(path("drill-backups")).map_err(failed("copy"))? {
+        let bytes = fs::read(entry.map_err(failed("copy"))?.path()).map_err(failed("copy"))?;
+        ensure!(
+            !bytes
+                .windows(kit.secret.len())
+                .any(|w| w == kit.secret.as_slice()),
+            "recovery secret beside the backup"
+        );
+    }
+    let mut drill: Value =
+        serde_json::from_slice(&fs::read(&i.config).map_err(failed("configuration"))?)
+            .map_err(failed("configuration"))?;
+    drill["database"] = json!(path("drill-data/controller.sqlite"));
+    drill["custody"] = json!(path("drill-keys"));
+    let target = path("config/drill.json");
+    private(
+        &target,
+        &serde_json::to_vec(&drill).map_err(failed("configuration"))?,
+    )?;
+    let target = text(&target);
+    let recovery_point_seconds = taken.elapsed().as_secs();
+    let started = Instant::now();
+    host(
+        b,
+        &["restore-db", &target, &text(&path("drill-backups")), id],
+        b"",
+    )?;
+    let recovered: Value = serde_json::from_slice(&host(
+        b,
+        &["recover-key", &target, &text(&drill_kit)],
+        &kit.secret,
+    )?)
+    .map_err(failed("recovery"))?;
+    ensure!(recovered["key_recovered"] == true, "{recovered}");
+    let readiness: Value = serde_json::from_slice(&host(b, &["readiness", &target], b"")?)
+        .map_err(failed("readiness"))?;
+    let recovery_time_millis = started.elapsed().as_millis();
+    ensure!(
+        readiness["controller_key_loaded"] == true
+            && readiness["restore_last_verified"] == true
+            && readiness["external_reconciliation_required"] == true
+            && readiness["billable_execution_allowed"] == false,
+        "{readiness}"
+    );
+    Ok(Drill {
+        recovery_point_seconds,
+        recovery_time_millis,
+    })
+}
+/// The Owner signs in with the code the offline receiver got, but only after the
+/// receiver's signed delivery statement is recorded on the host.
+async fn email_sign_in(i: &Installation<'_>, installation: &str) -> Outcome<()> {
+    let (b, c) = (i.binary, i.config.as_str());
+    let mut visitor = i.browser().await?;
+    let receiver = i.mail.expect().await?;
+    let pending = visitor
+        .post(
+            "/api/control/v1/auth/email",
+            json!({"email":EMAIL,"kind":"otp"}),
+        )
+        .await?;
+    let delivered = receiver.await.map_err(failed("receiver"))??;
+    let challenge = pending["challenge"].as_str().unwrap_or_default().to_owned();
+    ensure!(
+        pending["state"] == "email_pending" && delivered.operation == challenge,
+        "{pending}"
+    );
+    let confirm =
+        json!({"challenge":challenge,"secret":delivered.code,"kind":"otp","confirm":true});
+    let (status, _) = visitor
+        .send(
+            Method::POST,
+            "/api/control/v1/auth/email/confirm",
+            Some(confirm.clone()),
+        )
+        .await?;
+    ensure!(status != 200, "signed in before the delivery statement");
+    #[derive(serde::Serialize)]
+    struct Statement<'a> {
+        version: u32,
+        delivery_id: String,
+        installation: &'a str,
+        operation_id: &'a str,
+        message_commitment: &'a str,
+        provider_id: &'a str,
+        delivered_at: i64,
+        expires_at: i64,
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(failed("clock"))?
+        .as_secs() as i64;
+    let mut id = [0; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut id)
+        .map_err(|_| "random".to_owned())?;
+    let statement = Statement {
+        version: 1,
+        delivery_id: hex(&id),
+        installation,
+        operation_id: &challenge,
+        message_commitment: &delivered.commitment,
+        provider_id: MAIL_PROVIDER,
+        delivered_at: now,
+        expires_at: now + 300,
+    };
+    let statement = serde_json::to_vec(&statement).map_err(failed("statement"))?;
+    let sign = |key: &ring::signature::Ed25519KeyPair| {
+        let mut message = b"rolvya/independent-mail-delivery/v1\0".to_vec();
+        message.extend(&statement);
+        serde_json::to_vec(&json!({
+            "statement":serde_json::from_slice::<Value>(&statement).unwrap_or(Value::Null),
+            "signature":STANDARD.encode(key.sign(&message).as_ref()),
+        }))
+        .map_err(failed("proof"))
+    };
+    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
+        .map_err(failed("signer"))?;
+    let other =
+        ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(failed("signer"))?;
+    ensure!(
+        host(b, &["offline-record-mail-delivery", c], &sign(&other)?).is_err(),
+        "delivery signed by another key recorded"
+    );
+    host(
+        b,
+        &["offline-record-mail-delivery", c],
+        &sign(&i.mail.signer)?,
+    )?;
+    visitor
+        .post("/api/control/v1/auth/email/confirm", confirm.clone())
+        .await?;
+    visitor.csrf = csrf(&visitor.get("/api/control/v1/auth/session").await?);
+    visitor.get(&format!("{BASE}/activity-archive")).await?;
+    let (status, _) = i
+        .browser()
+        .await?
+        .send(
+            Method::POST,
+            "/api/control/v1/auth/email/confirm",
+            Some(confirm),
+        )
+        .await?;
+    ensure!(status != 200, "one-use code redeemed twice");
     Ok(())
+}
+impl Mail {
+    /// Binds the receiver before the request, so that the one dispatch finds it.
+    async fn expect(&self) -> Outcome<tokio::task::JoinHandle<Outcome<Delivered>>> {
+        let listener = tokio::net::TcpListener::bind(self.listen)
+            .await
+            .map_err(failed("smtp listener"))?;
+        let server = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(failed("smtp tls"))?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![self.certificate.clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(self.key.clone()).into(),
+        )
+        .map_err(failed("smtp tls"))?;
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server));
+        Ok(tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(30), receive(listener, acceptor))
+                .await
+                .map_err(failed("smtp timeout"))?
+        }))
+    }
+}
+/// One implicit-TLS SMTP session that accepts one message for the fixture account.
+async fn receive(
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+) -> Outcome<Delivered> {
+    let (socket, _) = listener.accept().await.map_err(failed("smtp accept"))?;
+    let tls = acceptor
+        .accept(socket)
+        .await
+        .map_err(failed("smtp handshake"))?;
+    let mut stream = tokio::io::BufReader::new(tls);
+    let mut total = 0;
+    say(&mut stream, b"220 offline receiver\r\n").await?;
+    for (prefix, response) in [
+        ("EHLO ", "250 offline\r\n"),
+        ("AUTH PLAIN ", "235 authenticated\r\n"),
+        ("MAIL FROM:<control@example.test>", "250 ok\r\n"),
+        ("RCPT TO:<owner@example.test>", "250 ok\r\n"),
+        ("DATA", "354 send\r\n"),
+    ] {
+        let line = read(&mut stream, &mut total).await?;
+        ensure!(line.starts_with(prefix), "smtp: {prefix}");
+        if let Some(auth) = line
+            .strip_prefix(prefix)
+            .filter(|_| prefix == "AUTH PLAIN ")
+        {
+            let auth = STANDARD
+                .decode(auth.trim_end())
+                .map_err(failed("smtp auth"))?;
+            ensure!(
+                auth == [b"\0offline-sender\0".as_slice(), SMTP_SECRET.as_bytes()].concat(),
+                "smtp credential"
+            );
+        }
+        say(&mut stream, response.as_bytes()).await?;
+    }
+    let (mut operation, mut commitment, mut code) = (None, None, None);
+    let mut purpose = false;
+    loop {
+        let line = read(&mut stream, &mut total).await?;
+        if line == ".\r\n" {
+            break;
+        }
+        let value = line.trim_end().to_owned();
+        if purpose {
+            code = Some(value.clone());
+        }
+        purpose = value == "Purpose: login";
+        if let Some(v) = value.strip_prefix("X-Rolvya-Operation: ") {
+            operation = Some(v.to_owned());
+        }
+        if let Some(v) = value.strip_prefix("X-Rolvya-Commitment: ") {
+            commitment = Some(v.to_owned());
+        }
+    }
+    say(&mut stream, b"250 accepted\r\n").await?;
+    Ok(Delivered {
+        operation: operation.ok_or("no operation header")?,
+        commitment: commitment.ok_or("no commitment header")?,
+        code: code.ok_or("no code")?,
+    })
+}
+type Smtp = tokio::io::BufReader<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>;
+async fn say(s: &mut Smtp, line: &[u8]) -> Outcome<()> {
+    use tokio::io::AsyncWriteExt;
+    s.get_mut()
+        .write_all(line)
+        .await
+        .map_err(failed("smtp write"))?;
+    s.get_mut().flush().await.map_err(failed("smtp write"))
+}
+/// One line, with the whole session capped.
+async fn read(s: &mut Smtp, total: &mut usize) -> Outcome<String> {
+    use tokio::io::AsyncBufReadExt;
+    let mut line = String::new();
+    s.read_line(&mut line).await.map_err(failed("smtp read"))?;
+    *total += line.len();
+    ensure!(!line.is_empty() && *total < 16384, "smtp input");
+    Ok(line)
 }
 /// Orderly stop; the log must name the offline profile.
 fn stop(service: &mut Service) -> Outcome<()> {

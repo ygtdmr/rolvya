@@ -31,6 +31,10 @@ struct Stage {
 struct Measured {
     stages: Vec<Stage>,
     service_peak_rss_kib: u64,
+    /// Separated recovery drill: backup age when the restore began, and the time
+    /// from empty directories to a verified, held restore.
+    recovery_point_seconds: u64,
+    recovery_time_ms: u64,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -44,6 +48,7 @@ impl Measured {
         if self.stages.len() != STAGES.len()
             || self.stages.iter().zip(STAGES).any(|(a, b)| a.stage != b)
             || self.service_peak_rss_kib == 0
+            || self.recovery_time_ms == 0
         {
             return Err("incomplete installed journey".into());
         }
@@ -95,6 +100,8 @@ fn execute(binary: &Path, web: &Path, key: &Path, require_no_network: bool) -> R
             })
             .collect(),
         service_peak_rss_kib: report.service_peak_rss_kib,
+        recovery_point_seconds: report.drill.recovery_point_seconds,
+        recovery_time_ms: u64::try_from(report.drill.recovery_time_millis).unwrap_or(u64::MAX),
     };
     measured.check()?;
     Ok(measured)
@@ -348,7 +355,7 @@ pub(crate) fn run(root: &Path, dist: &Path, sha: &str) -> Result<Value> {
         "decision":candidate::decision(&manifest.commit, true),
         "productionReleaseQualified":false,
         "paidExecutionAuthorized":false,
-        "limits":"One run per environment of an optimized offline-validation binary built from the same commit. It is not the distributed binary. Model, AWS, GitHub, charges and the human identity issuer are simulated. Exercised rows are not completed criteria. The cgroup peak includes the harness, page cache and the temporary filesystem; it is one measurement, not a capacity guarantee.",
+        "limits":"One run per environment of an optimized offline-validation binary built from the same commit. It is not the distributed binary. Model, AWS, GitHub, charges and the human identity issuer are simulated. Exercised rows are not completed criteria. The cgroup peak includes the harness, page cache and the temporary filesystem; it is one measurement, not a capacity guarantee. Mail is a loopback receiver with its own trust anchor and a simulated delivery signer, not a provider. The recovery drill keeps the backup copy and the kit in two separate local directories; that is not off-host custody, and its recovery point and time are one measurement.",
     }))
 }
 
@@ -364,6 +371,8 @@ mod tests {
                 })
                 .into(),
             service_peak_rss_kib: 1,
+            recovery_point_seconds: 0,
+            recovery_time_ms: 1,
         }
     }
     #[test]
@@ -375,7 +384,9 @@ mod tests {
         reordered.stages.swap(0, 1);
         let mut unmeasured = measured();
         unmeasured.service_peak_rss_kib = 0;
-        for bad in [missing, reordered, unmeasured] {
+        let mut undrilled = measured();
+        undrilled.recovery_time_ms = 0;
+        for bad in [missing, reordered, unmeasured, undrilled] {
             assert!(bad.check().is_err());
         }
     }

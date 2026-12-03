@@ -38,6 +38,7 @@ rustix.workspace = true
 rustls.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
+tokio-rustls.workspace = true
 
 [[test]]
 name = "offline_journey"

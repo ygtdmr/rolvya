@@ -15,6 +15,9 @@ async fn installed_offline_binary_runs_from_empty_disk_to_simulated_pull_request
     .await
     .unwrap_or_else(|f| panic!("{}: {}", f.stage, f.detail));
     assert!(report.service_peak_rss_kib > 0);
+    // The drill restores the backup it has just taken.
+    assert!(report.drill.recovery_time_millis > 0);
+    assert!(report.drill.recovery_point_seconds < 600);
     assert_eq!(
         report.stages.iter().map(|s| s.0).collect::<Vec<_>>(),
         journey::STAGES

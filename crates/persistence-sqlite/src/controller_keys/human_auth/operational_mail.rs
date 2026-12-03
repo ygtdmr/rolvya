@@ -29,7 +29,14 @@ impl SmtpConfiguration {
                 .host
                 .bytes()
                 .any(|b| !b.is_ascii_alphanumeric() && b != b'.' && b != b'-')
-            || EmailAddress::parse(&self.sender).is_err()
+        {
+            return Err(OperationError::InvalidConfiguration);
+        }
+        self.validate_identity()
+    }
+    /// Everything but the host and port.
+    fn validate_identity(&self) -> Result<(), OperationError> {
+        if EmailAddress::parse(&self.sender).is_err()
             || self.username.is_empty()
             || self.username.len() > 254
             || self.username.bytes().any(|b| !(0x21..=0x7e).contains(&b))
@@ -46,6 +53,29 @@ impl SmtpConfiguration {
             return Err(OperationError::InvalidConfiguration);
         }
         Ok(())
+    }
+}
+/// RC-09 offline-validation mail: implicit-TLS SMTP to a loopback receiver whose
+/// private CA the operator supplies. The field that carries it exists only in the
+/// offline build; the production parser rejects it.
+#[cfg(feature = "offline-validation")]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfflineMail {
+    pub smtp: SmtpConfiguration,
+    /// DER certificate of the receiver's private CA. Nothing else is trusted.
+    pub ca_certificate: PathBuf,
+}
+#[cfg(feature = "offline-validation")]
+impl OfflineMail {
+    pub fn validate(&self) -> Result<(), OperationError> {
+        if self.smtp.host != "localhost"
+            || self.smtp.port < 1024
+            || !self.ca_certificate.is_absolute()
+        {
+            return Err(OperationError::InvalidConfiguration);
+        }
+        self.smtp.validate_identity()
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -88,10 +118,37 @@ impl OperationalEmail {
         origin: &str,
     ) -> Result<Self, OperationError> {
         config.validate()?;
-        sessions::https::validated_operational_origin(origin)
-            .map_err(|_| OperationError::InvalidConfiguration)?;
         let roots =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Self::open(bootstrap, config, origin, roots).await
+    }
+    /// The offline-validation build only. The receiver is a loopback process under the
+    /// operator's control, trusted through its private CA alone; this is the offline
+    /// qualification, and no production configuration can reach it.
+    #[cfg(feature = "offline-validation")]
+    pub async fn offline(
+        bootstrap: &ControllerBootstrap,
+        mail: OfflineMail,
+        origin: &str,
+    ) -> Result<Self, OperationError> {
+        mail.validate()?;
+        let ca = files::private_file(&mail.ca_certificate, 16384)?;
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(ca.to_vec()))
+            .map_err(|_| OperationError::InvalidConfiguration)?;
+        let mut email = Self::open(bootstrap, mail.smtp, origin, roots).await?;
+        email.qualification = Some(Qualification);
+        Ok(email)
+    }
+    async fn open(
+        bootstrap: &ControllerBootstrap,
+        config: SmtpConfiguration,
+        origin: &str,
+        roots: rustls::RootCertStore,
+    ) -> Result<Self, OperationError> {
+        sessions::https::validated_operational_origin(origin)
+            .map_err(|_| OperationError::InvalidConfiguration)?;
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))

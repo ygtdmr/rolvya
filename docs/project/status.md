@@ -2,6 +2,12 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## RC-09 offline mail and separated recovery drill (2026-12-03; branch, not merged)
+
+Branch `codex/rc-09-offline-protocols`, for [#53](https://github.com/ygtdmr/rolvya/issues/53), the second of three RC-09 pull requests the Owner approved. The installed offline journey now has 20 stages. `email-sign-in-after-signed-offline-delivery` signs the Owner in with the code that a loopback implicit-TLS SMTP receiver got, only after the host records the receiver's signed delivery statement with the new offline command `offline-record-mail-delivery`. `separated-recovery-drill-measured` restores a new backup copy and a kit copy kept in two other directories into empty data and key directories, keeps the restore hold, and reports the recovery point and time. The new `offline_email` configuration field and the mail composition exist only in the offline build; a new installed-prefix stage proves that the packaged binary refuses the field. `COVERAGE.json` maps 35 rows to journey stages (was 29). See [offline mail and recovery drill](../development/offline-validation-profile.md#rc-09-offline-mail-and-separated-recovery-drill).
+
+The gate is unchanged: these stages do not yet satisfy any check. The next pull request changes the offline gate as the Owner decided. Limits: the receiver and the signer are harness fixtures, not a provider; the drill directories are local and are not off-host custody. No live mail, network or spend.
+
 ## Rust CI job time limit (2026-12-03; branch, not merged)
 
 Branch `codex/rust-ci-timeout`. The Rust checks job usually takes 13 to 18 minutes and had a 20-minute limit. On 2026-12-02 two concurrent runs, the `main` push run for `8da6b4c` (run `46981069771`) and pull request #83 (run `46981210242`), were cancelled at that limit after every test had passed. On those runners the `rolvya-persistence-sqlite` library tests took 680 and 714 seconds, against 457 seconds for the same `main` code an hour earlier in #84. The limit is now 30 minutes. No test, step or other job changes. Workflow change: Owner review required.

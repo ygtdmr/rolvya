@@ -51,7 +51,17 @@ pub(crate) fn journey(id: &str) -> &'static [&'static str] {
     ];
     const ROTATION: &[&str] = &["key-rotated-and-older-backup-restored"];
     const MIGRATION: &[&str] = &["activity-history-migrated-by-owner-approval"];
+    const EMAIL: &[&str] = &["email-sign-in-after-signed-offline-delivery"];
+    const PRIMARY: &[&str] = &[
+        "installation-from-empty-disk",
+        "password-login-and-binding",
+        "email-sign-in-after-signed-offline-delivery",
+    ];
+    const DRILL: &[&str] = &["separated-recovery-drill-measured"];
     match id {
+        "AC-115" | "AC-139" => EMAIL,
+        "PR-025" => PRIMARY,
+        "PR-035" | "AC-170" | "AC-171" | "AC-172" => DRILL,
         "AC-080" | "AC-082" => MIGRATION,
         "PR-024" | "AC-071" => AUDIT,
         "PR-036" | "AC-177" => ROTATION,
@@ -63,7 +73,7 @@ pub(crate) fn journey(id: &str) -> &'static [&'static str] {
         "PR-007" | "PR-019" | "AC-007" => GIT,
         "PR-008" | "PR-009" | "PR-017" => MONEY,
         "PR-010" => PROVIDER,
-        "PR-012" | "PR-015" | "PR-025" => SETUP,
+        "PR-012" | "PR-015" => SETUP,
         "PR-027" => APPROVAL,
         "PR-033" => SECRETS,
         _ => &[],
@@ -310,7 +320,7 @@ mod tests {
             .iter()
             .filter(|r| !r["installedJourneyStages"].as_array().unwrap().is_empty())
             .count();
-        assert_eq!(mapped, 29);
+        assert_eq!(mapped, 35);
         #[cfg(feature = "journey")]
         {
             // Every named stage exists, and no stage is missing from the mapping.
