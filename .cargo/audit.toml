@@ -16,7 +16,7 @@ ignore = [
     # libsqlite3-sys 0.30.1 bundles SQLite 3.46.0 (CVE-2026-119375, WAL page
     # size uninitialized read). No released sqlx accepts libsqlite3-sys >= 0.39.
     # Exposure requires a less trusted party to write the controller's private
-    # database/-wal pair. PROPOSED exception pending Owner security review.
+    # database/-wal pair. Owner-approved exception (2026-12-03).
     # Remove as soon as a sqlx release supports libsqlite3-sys >= 0.39.
     "RUSTSEC-2026-0459",
 ]

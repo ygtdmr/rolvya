@@ -1,5 +1,5 @@
 ---
-status: Implemented lock remediation; two scoped exceptions (one Proposed, pending Owner security review)
+status: Implemented lock remediation; two scoped, Owner-reviewed exceptions; CI runs cargo audit
 issue: https://github.com/ygtdmr/rolvya/issues/45
 ---
 
@@ -13,7 +13,7 @@ This record covers the full Rust `Cargo.lock` and the frontend npm lock as of 20
 | --- | --- | --- | --- |
 | GHSA-8ffr-xgwf-xj56 / CVE-2026-18140 (Dependabot #1, high) | `aws-smithy-json` 0.62.4 | **Fixed**: locked 0.62.7 (first patched) | Was in lock; now patched |
 | RUSTSEC-2023-0071 (Marvin attack) | `rsa` 0.9.10 | **Reviewed exception**: lock-only | No — absent from every graph |
-| RUSTSEC-2026-0459 / CVE-2026-119375 | `libsqlite3-sys` 0.30.1 (bundled SQLite 3.46.0) | **Proposed exception, pending Owner security review**; no patched path exists | Yes, linked; exposure scoped below |
+| RUSTSEC-2026-0459 / CVE-2026-119375 | `libsqlite3-sys` 0.30.1 (bundled SQLite 3.46.0) | **Owner-approved exception** (2026-12-03); no patched path exists | Yes, linked; exposure scoped below |
 | RUSTSEC-2026-0441 (unmaintained, informational) | `pin-utils` 0.1.1 | Informational warning; not a vulnerability | Not acted on |
 | GHSA-ghv9-86vm-4v8m (critical); GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 (high) | `cross-spawn` 7.0.6; `minimatch` 11.0.1 (`apps/web`, development only) | **Fixed** 2026-12-03: `cross-spawn` 7.1.2, `minimatch` override 11.0.10 | No — build and lint tooling only |
 | npm audit | `apps/web` lock | 0 vulnerabilities | — |
@@ -56,7 +56,7 @@ This covers every target and every feature combination of all workspace members 
 
 Removal condition: drop the ignore when `rsa` disappears from `Cargo.lock` or `rsa >= 0.10` is locked, or immediately if any `cargo tree` command above prints a path.
 
-## `libsqlite3-sys` 0.30.1 — RUSTSEC-2026-0459 (Proposed exception)
+## `libsqlite3-sys` 0.30.1 — RUSTSEC-2026-0459 (Owner-approved exception)
 
 SQLite before 3.54.0 can return uninitialized page-cache memory when a database is opened together with a crafted sibling `-wal` file whose page size differs. The controller links `libsqlite3-sys` with the `bundled` feature (SQLite 3.46.0) through `sqlx-sqlite`.
 
@@ -71,7 +71,7 @@ Exposure analysis (verified against source, not assumed):
 
 Residual risk: a local principal able to plant files in the controller's private data directory. That principal already defeats the database confidentiality boundary, so the CVE does not widen it in the current design. This is a reasoning-based conclusion; it is **not** a substitute for the patched library, and any future feature that opens externally supplied SQLite files invalidates it.
 
-Status: **Proposed**. It requires explicit human Owner security review on the RC-01 PR; it is not approved by this document. Removal condition: upgrade as soon as a SQLx release accepts `libsqlite3-sys >= 0.39`, tracked as a follow-up issue.
+Status: **Owner-approved** on 2026-12-03, as part of RC-09 ([#53](https://github.com/ygtdmr/rolvya/issues/53)), with the exposure scoped above. Removal condition: upgrade as soon as a SQLx release accepts `libsqlite3-sys >= 0.39`, tracked as a follow-up issue.
 
 ## `pin-utils` — informational
 
@@ -85,4 +85,4 @@ cargo audit                            # reads .cargo/audit.toml; expected: 0 vu
 (cd apps/web && npm audit --audit-level=moderate)   # expected: 0 vulnerabilities
 ```
 
-CI currently runs `npm audit` but not `cargo audit`. Adding a pinned, checksum-verified `cargo-audit` step to `.github/workflows/ci.yml` is a workflow change that needs separate Owner review and is not part of this PR.
+Since 2026-12-03 the CI job **Dependency audit** runs `cargo-audit` 0.23.0 from its official release archive, pinned by SHA-256 (`b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59`, matching the digest GitHub reports for the asset), against the current RustSec database on every run. Any advisory outside `.cargo/audit.toml` fails it, and **Required checks** requires it whenever the Rust workspace exists. Informational warnings such as `pin-utils` do not fail it. A newly published advisory can therefore turn an unchanged commit red; that is intended.
