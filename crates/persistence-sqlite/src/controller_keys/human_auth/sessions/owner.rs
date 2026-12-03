@@ -30,7 +30,8 @@ pub(in crate::controller_keys::human_auth) mod tests;
 pub(in crate::controller_keys) use tests::panel::BrowserSeed;
 #[cfg(test)]
 pub(in crate::controller_keys) use tests::{
-    GitOwnerFixture, git_consent_on_existing, infrastructure_consent_on_existing,
+    ActivityOwner, GitOwnerFixture, activity_owner_on_existing, git_consent_on_existing,
+    infrastructure_consent_on_existing,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +79,11 @@ pub struct OwnerAction {
 #[serde(tag = "type", deny_unknown_fields)]
 enum Payload {
     GitRepository {
+        proposal: String,
+        digest: String,
+    },
+    /// RC-07: an exact staged activity storage target, migration or cancellation.
+    ActivityStorage {
         proposal: String,
         digest: String,
     },
@@ -172,6 +178,24 @@ impl OwnerAction {
             _ => None,
         }
     }
+    /// Exact staged activity storage proposal (RC-07).
+    pub fn activity_storage(proposal: &str, digest: &str) -> Result<Self, AuthError> {
+        let action = Self {
+            payload: Payload::ActivityStorage {
+                proposal: proposal.to_owned(),
+                digest: digest.to_owned(),
+            },
+        };
+        action.validate()?;
+        Ok(action)
+    }
+    /// The staged proposal id and digest of an activity storage action.
+    pub fn activity_storage_proposal(&self) -> Option<(&str, &str)> {
+        match &self.payload {
+            Payload::ActivityStorage { proposal, digest } => Some((proposal, digest)),
+            _ => None,
+        }
+    }
     /// Exact plan identity and canonical fingerprint the Owner reviewed.
     pub fn plan_activation(
         plan_id: &rolvya_domain::ids::PlanId,
@@ -243,6 +267,7 @@ impl OwnerAction {
     fn validate(&self) -> Result<(), AuthError> {
         match &self.payload {
             Payload::GitRepository { proposal, digest }
+            | Payload::ActivityStorage { proposal, digest }
             | Payload::ProviderConnection { proposal, digest }
             | Payload::AwsInfrastructure { proposal, digest } => {
                 SessionId::parse(proposal.clone())?;
@@ -301,6 +326,11 @@ impl OwnerAction {
         let parts: Vec<Vec<u8>> = match &self.payload {
             Payload::GitRepository { proposal, digest } => vec![
                 b"git_repository".to_vec(),
+                proposal.as_bytes().to_vec(),
+                digest.as_bytes().to_vec(),
+            ],
+            Payload::ActivityStorage { proposal, digest } => vec![
+                b"activity_storage".to_vec(),
                 proposal.as_bytes().to_vec(),
                 digest.as_bytes().to_vec(),
             ],

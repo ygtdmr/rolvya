@@ -251,7 +251,10 @@ fn require_one(rows: u64) -> Result<(), FinanceError> {
         Err(StoreError::Integrity.into())
     }
 }
-async fn account(c: &mut SqliteConnection, project: &ProjectId) -> Result<Currency, FinanceError> {
+pub(crate) async fn account(
+    c: &mut SqliteConnection,
+    project: &ProjectId,
+) -> Result<Currency, FinanceError> {
     let value: String =
         sqlx::query_scalar("SELECT currency FROM financial_accounts WHERE project_id=?")
             .bind(project.as_str())

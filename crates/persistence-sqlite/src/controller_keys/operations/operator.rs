@@ -141,12 +141,15 @@ impl HostOperator {
                     .to_owned(),
             ]
             .into_iter()
-            .chain(
-                config
-                    .activity
-                    .iter()
-                    .flat_map(|a| [a.archive.clone(), a.checkpoints.clone()]),
-            )
+            .chain(config.activity.iter().flat_map(|a| {
+                [a.archive.clone(), a.checkpoints.clone()]
+                    .into_iter()
+                    .chain(
+                        a.targets
+                            .iter()
+                            .flat_map(|t| [t.archive.clone(), t.checkpoints.clone()]),
+                    )
+            }))
             .collect::<Vec<_>>(),
         )
         .await

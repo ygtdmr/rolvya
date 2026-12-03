@@ -18,7 +18,7 @@ use std::{
 };
 
 /// Every stage of a complete run, in order. A run that ends early is a failure.
-pub const STAGES: [&str; 17] = [
+pub const STAGES: [&str; 18] = [
     "installation-from-empty-disk",
     "host-intakes",
     "password-login-and-binding",
@@ -35,6 +35,7 @@ pub const STAGES: [&str; 17] = [
     "activity-archived-signed-and-owner-readable",
     "orderly-stop-without-plaintext-credentials",
     "altered-activity-evidence-detected",
+    "activity-history-migrated-by-owner-approval",
     "key-rotated-and-older-backup-restored",
 ];
 
@@ -265,6 +266,8 @@ impl<'a> Installation<'a> {
             "config",
             "activity",
             "checkpoints",
+            "activity-b",
+            "checkpoints-b",
             "signing",
             "kit",
             "restored-data",
@@ -347,6 +350,7 @@ impl<'a> Installation<'a> {
                 "checkpoints":path("checkpoints"),
                 "public_key":public,
                 "public_key_sha256":String::from_utf8_lossy(&activity).trim(),
+                "targets":[{"id":"secondary","archive":path("activity-b"),"checkpoints":path("checkpoints-b")}],
             },
             "offline_validation":true,
         });
@@ -940,9 +944,76 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<u64> {
         host(b, &["verify-activity", c], b"")?;
     }
     p.pass("altered-activity-evidence-detected")?;
+    migrate_history(&i).await?;
+    p.pass("activity-history-migrated-by-owner-approval")?;
     rotate_and_restore(&i).await?;
     p.pass("key-rotated-and-older-backup-restored")?;
     Ok(peak)
+}
+/// The Owner approves copying the archive's history to another allowed target over
+/// HTTPS; the host command copies and verifies it there, and the source stays.
+async fn migrate_history(i: &Installation<'_>) -> Outcome<()> {
+    let (b, c) = (i.binary, i.config.as_str());
+    let evidence = || -> Outcome<Vec<(PathBuf, Vec<u8>)>> {
+        let mut out = Vec::new();
+        for directory in ["activity", "checkpoints"] {
+            for entry in fs::read_dir(i.root.path().join(directory)).map_err(failed("evidence"))? {
+                let path = entry.map_err(failed("evidence"))?.path();
+                if path
+                    .extension()
+                    .is_some_and(|e| e == "segment" || e == "checkpoint")
+                {
+                    let bytes = fs::read(&path).map_err(failed("evidence"))?;
+                    out.push((path, bytes));
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    };
+    let migrate = || -> Outcome<Value> {
+        serde_json::from_slice(&host(b, &["migrate-activity", c], b"")?)
+            .map_err(failed("migration"))
+    };
+    let source = evidence()?;
+    let mut service = i.serve()?;
+    let mut owner = i.login().await?;
+    let prepared = owner
+        .post(
+            &format!("{BASE}/activity-storage/prepare"),
+            json!({"request":{"kind":"migration","target":"secondary"},"confirm":true}),
+        )
+        .await?;
+    let objects = prepared["manifest"]["objects"].as_u64().unwrap_or(0);
+    ensure!(
+        objects as usize == source.len() && prepared["manifest"]["ceiling"] == 0,
+        "{prepared}"
+    );
+    ensure!(migrate()? == json!([]), "copied without Owner consent");
+    owner
+        .ceremony(
+            &format!("{BASE}/activity-storage"),
+            json!({"proposal":prepared["proposal"],"digest":prepared["digest"],"confirm":true}),
+        )
+        .await?;
+    let report = migrate()?;
+    ensure!(
+        report[0]["state"] == "completed_verified" && report[0]["verified"] == objects,
+        "{report}"
+    );
+    let status = owner.get(&format!("{BASE}/activity-storage")).await?;
+    ensure!(
+        status["home"] == "secondary"
+            && status["migrations"][0]["state"] == "completed_verified"
+            && status["migrations"][0]["sourceDeleted"] == false,
+        "{status}"
+    );
+    let checkpoints = owner.get(&format!("{BASE}/activity-archive")).await?;
+    ensure!(checkpoints["total"].as_u64() > Some(0), "{checkpoints}");
+    stop(&mut service)?;
+    host(b, &["verify-activity", c], b"")?;
+    ensure!(evidence()? == source, "source changed");
+    Ok(())
 }
 /// Host commands only, with the service stopped: a key rotation that needs a verified
 /// kit, an ordinary start under the new key, and the restore of a backup made before

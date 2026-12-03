@@ -3,6 +3,7 @@ mod activity;
 mod adversarial;
 mod crashes;
 mod driver;
+mod migration;
 #[cfg(feature = "offline-validation")]
 mod offline;
 mod plan;
