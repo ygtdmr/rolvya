@@ -169,6 +169,17 @@ impl ControllerService {
         .await?;
         HumanBrowserServer::install_provider_registry(&mut service.server, registry)
             .map_err(|_| OperationError::Unavailable)?;
+        if let Some(mail) = service.operator.config.offline_email.clone() {
+            let mail =
+                crate::controller_keys::human_auth::operational_mail::OperationalEmail::offline(
+                    &service.operator.bootstrap,
+                    mail,
+                    &service.operator.config.canonical_origin,
+                )
+                .await?;
+            HumanBrowserServer::install_mail(&mut service.server, std::sync::Arc::new(mail))
+                .map_err(|_| OperationError::Unavailable)?;
+        }
         service.fleet = Some(fleet);
         Ok(service)
     }

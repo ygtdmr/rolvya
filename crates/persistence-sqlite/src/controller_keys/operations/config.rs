@@ -52,6 +52,10 @@ pub struct DeploymentConfig {
     #[cfg(feature = "offline-validation")]
     #[serde(default)]
     pub offline_validation: bool,
+    /// RC-09 loopback mail of an offline-validation run. Offline build only.
+    #[cfg(feature = "offline-validation")]
+    #[serde(default)]
+    pub offline_email: Option<super::super::human_auth::operational_mail::OfflineMail>,
 }
 impl DeploymentConfig {
     /// Whether this is an RC-04 offline-validation configuration. Always
@@ -117,6 +121,13 @@ impl DeploymentConfig {
         if let Some(email) = &self.email {
             email.validate()?;
         }
+        #[cfg(feature = "offline-validation")]
+        if let Some(mail) = &self.offline_email {
+            if !self.offline_validation {
+                return Err(invalid);
+            }
+            mail.validate()?;
+        }
         let dirs = self.protected_directories()?;
         let paths = dirs
             .iter()
@@ -169,6 +180,18 @@ impl DeploymentConfig {
         }
         if let Some(email) = &self.email {
             for path in [&email.credential_file, &email.delivery_public_key] {
+                if !normalized(path) || dirs.iter().any(|d| path.starts_with(d)) {
+                    return Err(invalid);
+                }
+            }
+        }
+        #[cfg(feature = "offline-validation")]
+        if let Some(mail) = &self.offline_email {
+            for path in [
+                &mail.smtp.credential_file,
+                &mail.smtp.delivery_public_key,
+                &mail.ca_certificate,
+            ] {
                 if !normalized(path) || dirs.iter().any(|d| path.starts_with(d)) {
                     return Err(invalid);
                 }

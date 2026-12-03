@@ -71,6 +71,49 @@ fn offline_marker_is_loopback_only() {
     assert!(c.is_offline_validation());
 }
 
+#[test]
+fn offline_mail_is_loopback_only_and_needs_the_offline_marker() {
+    use crate::controller_keys::human_auth::operational_mail::{OfflineMail, SmtpConfiguration};
+    let mut c = config();
+    c.canonical_origin = "https://localhost:8443".into();
+    let mail = OfflineMail {
+        smtp: SmtpConfiguration {
+            host: "localhost".into(),
+            port: 2465,
+            username: "offline-sender".into(),
+            sender: "control@example.test".into(),
+            credential_file: "/etc/rolvya/smtp.secret".into(),
+            delivery_public_key: "/etc/rolvya/delivery.pub".into(),
+            delivery_key_sha256: "00".repeat(32),
+            provider_id: "offline-smtp".into(),
+        },
+        ca_certificate: "/etc/rolvya/mail-ca.der".into(),
+    };
+    c.offline_email = Some(mail.clone());
+    // Without the marker the field is refused.
+    assert_eq!(c.validate(), Err(OperationError::InvalidConfiguration));
+    c.offline_validation = true;
+    assert_eq!(c.validate(), Ok(()));
+    let invalid = |change: &dyn Fn(&mut OfflineMail)| {
+        let mut bad = c.clone();
+        change(bad.offline_email.as_mut().unwrap());
+        assert_eq!(bad.validate(), Err(OperationError::InvalidConfiguration));
+    };
+    invalid(&|m| m.smtp.host = "mail.example.test".into());
+    invalid(&|m| m.smtp.host = "127.0.0.1".into());
+    invalid(&|m| m.smtp.port = 465);
+    invalid(&|m| m.ca_certificate = "mail-ca.der".into());
+    invalid(&|m| m.ca_certificate = "/var/lib/rolvya-keys/mail-ca.der".into());
+    invalid(&|m| m.smtp.credential_file = "/srv/rolvya-backups/smtp.secret".into());
+    invalid(&|m| m.smtp.sender = "not an address".into());
+    // The production mail field stays refused in an offline run.
+    let mut both = c.clone();
+    both.email = Some(mail.smtp.clone());
+    assert_eq!(both.validate(), Err(OperationError::InvalidConfiguration));
+    // A production `SmtpConfiguration` never accepts the loopback receiver.
+    assert!(mail.smtp.validate().is_err());
+}
+
 /// The installed offline service with a logged-in, bound Owner.
 struct Journey {
     _fixture: Fixture,

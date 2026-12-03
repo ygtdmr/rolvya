@@ -275,3 +275,23 @@ Correction to #68: as merged, `prepare` had no such check. Its test asserted onl
 Answered during PR 1: no G1-11 qualification evidence is needed for the synthetic provider path. Admission requires the registry entitlement, Owner consent, policy revision, capacity and ledger reservation, and those are exactly what the profile exercises. The packaged binary's exclusion of the feature is proven behaviorally by the installed-prefix stage; a symbol inspection is not added.
 
 Remaining limitations of PR 1: the initial budget ceiling still has no browser path (the journey seeds pre-human legacy history); the panel has no provider-consent UI yet (REST only); there is still no host command to create a project row (the journey uses the store directly). These are RC-05 inputs.
+
+## RC-09: offline mail and separated recovery drill
+
+Owner-selected on 2026-12-03 for [#53](https://github.com/ygtdmr/rolvya/issues/53). Both parts exist only in the offline build; the production controller is unchanged.
+
+| Piece | Location |
+| --- | --- |
+| Configuration | `DeploymentConfig::offline_email` (`operational_mail::OfflineMail`): an `SmtpConfiguration` plus a DER `ca_certificate`. The field exists only in the offline build and requires `offline_validation`. The host must be `localhost` and the port at least 1024. The credential, delivery key and certificate files follow the same path rules as production mail. The production `email` field stays refused in an offline run. |
+| Trust | `OperationalEmail::offline` trusts only the configured certificate, not WebPKI. It is the offline qualification of this adapter; production `inspect` still never qualifies. |
+| Composition | `prepare_offline` installs the adapter as the mail transport and delivery authority (`HumanBrowserServer::install_mail`); production installs neither. |
+| Signed delivery | Host command `rolvya-controller-offline offline-record-mail-delivery <config>` reads a `SignedDelivery` on stdin and calls the existing `record_delivery`. It completes only an accepted dispatch and issues nothing. |
+| Production refusal | The installed-prefix stage `offline-mail-refused-by-production` runs the packaged binary on a loopback configuration whose only difference from its accepted control is `offline_email`. |
+
+The journey stage `email-sign-in-after-signed-offline-delivery` runs a loopback implicit-TLS SMTP receiver with its own certificate. It checks the SMTP credential, reads the operation, commitment and code from the one message, and confirms that the code is refused before the delivery statement exists. A statement signed by another key is refused. The statement signed by the configured delivery key is recorded with the host command, the code then signs the Owner in, and the same code is refused again. The first human is enrolled with password and verified email and with email sign-in enabled.
+
+The journey stage `separated-recovery-drill-measured` takes a new backup, copies only that backup into one directory and the emergency kit into another, and checks that the recovery secret is not in the backup copy. It restores into empty data and key directories with `restore-db` and `recover-key`, and requires a loaded key, a verified restore, `external_reconciliation_required` and no billable execution. The report records the backup age when the restore began (`recoveryPointSeconds`) and the time from empty directories to the verified, held restore (`recoveryTimeMs`).
+
+Evidence: `operations::tests::offline::offline_mail_is_loopback_only_and_needs_the_offline_marker` and the installed journey. Mutation checks: four configuration mutations (no marker check, any host, any port, no credential path check) fail the configuration test. With both delivery gates removed (the challenge `delivered` state and the signed delivery lookup), the journey fails at `email-sign-in-after-signed-offline-delivery`. With only one removed, the other still refuses the code, so the journey passes.
+
+Limits: the receiver and the delivery signer are fixtures in the same harness, not an independent provider; no real mailbox, DNS, provider SMTP or deliverability is exercised. The drill directories are local; they are not off-host custody, and the backup key stays on the host. One drill is one measurement, not a recovery objective. Real off-host custody remains [#56](https://github.com/ygtdmr/rolvya/issues/56).

@@ -47,6 +47,30 @@ impl crate::finance::FinancialAuthorization for SimulatedCeiling {
 }
 
 impl HostOperator {
+    /// RC-09: records a delivery statement signed by the offline mail receiver's
+    /// delivery key. Only an accepted dispatch can be completed; this issues no
+    /// challenge and grants nothing by itself.
+    pub async fn offline_record_mail_delivery(
+        &self,
+        proof: &crate::controller_keys::human_auth::operational_mail::SignedDelivery,
+    ) -> Result<(), OperationError> {
+        if !self.config.is_offline_validation() {
+            return Err(OperationError::InvalidConfiguration);
+        }
+        let mail = self
+            .config
+            .offline_email
+            .clone()
+            .ok_or(OperationError::InvalidConfiguration)?;
+        crate::controller_keys::human_auth::operational_mail::OperationalEmail::offline(
+            &self.bootstrap,
+            mail,
+            &self.config.canonical_origin,
+        )
+        .await?
+        .record_delivery(proof)
+        .await
+    }
     /// Create an offline project with its first simulated ceiling, as host legacy
     /// history. It exists only in this build; production has no such command and
     /// this grants no budget authority there. It is refused for an existing project

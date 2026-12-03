@@ -2,7 +2,13 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Dependency audit in CI and approved SQLite exception (2026-12-03; branch, not merged)
+## RC-09 offline mail and separated recovery drill (2026-12-03; branch, not merged)
+
+Branch `codex/rc-09-offline-protocols`, for [#53](https://github.com/ygtdmr/rolvya/issues/53), the second of three RC-09 pull requests the Owner approved. The installed offline journey now has 20 stages. `email-sign-in-after-signed-offline-delivery` signs the Owner in with the code that a loopback implicit-TLS SMTP receiver got, only after the host records the receiver's signed delivery statement with the new offline command `offline-record-mail-delivery`. `separated-recovery-drill-measured` restores a new backup copy and a kit copy kept in two other directories into empty data and key directories, keeps the restore hold, and reports the recovery point and time. The new `offline_email` configuration field and the mail composition exist only in the offline build; a new installed-prefix stage proves that the packaged binary refuses the field. `COVERAGE.json` maps 35 rows to journey stages (was 29). See [offline mail and recovery drill](../development/offline-validation-profile.md#rc-09-offline-mail-and-separated-recovery-drill).
+
+The gate is unchanged: these stages do not yet satisfy any check. The next pull request changes the offline gate as the Owner decided. Limits: the receiver and the signer are harness fixtures, not a provider; the drill directories are local and are not off-host custody. No live mail, network or spend.
+
+## Dependency audit in CI and approved SQLite exception (2026-12-03; merged in PR #87 at `f0046bf`)
 
 Branch `codex/cargo-audit-ci`, for RC-09 ([#53](https://github.com/ygtdmr/rolvya/issues/53)). The Owner approved the scoped exception for RUSTSEC-2026-0459 (bundled SQLite 3.46.0, no patched SQLx path). A new CI job, **Dependency audit**, runs `cargo-audit` 0.23.0 from its official release archive, pinned by SHA-256, against the current RustSec database, and **Required checks** requires it with the Rust workspace. Only the two reviewed exceptions in `.cargo/audit.toml` are ignored. Its first CI run found RUSTSEC-2026-0592 in `url` 2.5.8; the workspace pin and lock now use 2.5.9 (lock change limited to `url` and `form_urlencoded`). Local Docker: `--locked` workspace clippy `-D warnings --all-features`, and 366 library tests of the URL-using groups (operations, human sessions, worker HTTPS, provider accounts) passed, 1 ignored. The audit binary itself ran only in CI. Workflow change: Owner review required. See [dependency advisories](../development/dependency-advisories.md).
 

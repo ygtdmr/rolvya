@@ -252,28 +252,44 @@ pub(crate) fn run(dist: &Path, sha: &str) -> Result<Value> {
     // configuration, even a well-formed loopback one.
     // The positive control runs the same command on the same loopback
     // configuration, so the marker is the only difference that can refuse it.
+    // RC-09: the offline loopback mail field alone is refused as well.
     let mut offline = original.value.clone();
     offline["canonical_origin"] = json!("https://localhost:8443");
     offline["listen"] = json!("127.0.0.1:8443");
-    for (label, file, marker) in [
+    let control = offline.clone();
+    let mut mail = control.clone();
+    mail["offline_email"] = json!({
+        "smtp":{"host":"localhost","port":2465,"username":"offline-sender",
+            "sender":"control@example.test","credential_file":"/etc/rolvya/smtp.secret",
+            "delivery_public_key":"/etc/rolvya/delivery.pub",
+            "delivery_key_sha256":"00".repeat(32),"provider_id":"offline-smtp"},
+        "ca_certificate":"/etc/rolvya/mail-ca.der",
+    });
+    offline["offline_validation"] = json!(true);
+    for (label, file, value, marker) in [
         (
             "offline-refusal-control-accepted",
             "config/loopback-control.json",
+            &control,
             false,
         ),
         (
             "offline-profile-refused-by-production",
             "config/offline-validation.json",
+            &offline,
+            true,
+        ),
+        (
+            "offline-mail-refused-by-production",
+            "config/offline-mail.json",
+            &mail,
             true,
         ),
     ] {
-        if marker {
-            offline["offline_validation"] = json!(true);
-        }
         let path = original.root.path().join(file);
         private(
             &path,
-            &serde_json::to_vec(&offline).map_err(|_| "fixture config serialization failed")?,
+            &serde_json::to_vec(value).map_err(|_| "fixture config serialization failed")?,
         )?;
         runner.call(
             label,

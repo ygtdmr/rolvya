@@ -307,6 +307,16 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             );
             Ok(())
         }
+        // RC-09: the offline mail receiver's signed delivery statement (stdin JSON).
+        #[cfg(feature = "offline-validation")]
+        ("offline-record-mail-delivery", 2) if profile == Profile::OfflineValidation => {
+            let body: rolvya_persistence_sqlite::controller_keys::human_auth::operational_mail::SignedDelivery =
+                serde_json::from_slice(&input(8192)?)
+                    .map_err(|_| OperationError::InvalidConfiguration)?;
+            op.offline_record_mail_delivery(&body).await?;
+            println!("offline mail delivery recorded");
+            Ok(())
+        }
         // RC-04: simulated AWS account enrollment drafts, offline profile only.
         #[cfg(feature = "offline-validation")]
         ("offline-aws-intake", 2) if profile == Profile::OfflineValidation => {

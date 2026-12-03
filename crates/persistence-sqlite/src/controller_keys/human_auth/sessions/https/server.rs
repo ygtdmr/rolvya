@@ -90,6 +90,19 @@ impl HumanBrowserServer {
             .activity = Some(archive);
         Ok(())
     }
+    /// RC-09: the offline run's loopback mail. Production never does, so email
+    /// sign-in stays unavailable there.
+    #[cfg(feature = "offline-validation")]
+    pub(in crate::controller_keys) fn install_mail(
+        server: &mut Arc<Self>,
+        mail: Arc<super::super::super::operational_mail::OperationalEmail>,
+    ) -> Result<(), AuthError> {
+        let server = Arc::get_mut(server).ok_or(AuthError::Unavailable)?;
+        let auth = Arc::get_mut(&mut server.auth).ok_or(AuthError::Unavailable)?;
+        auth.mail = mail.clone();
+        auth.delivery = mail;
+        Ok(())
+    }
     /// Installs the provider registry used by Owner verification requests.
     /// Production never does, so the route stays unavailable there.
     #[cfg(feature = "offline-validation")]
