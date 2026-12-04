@@ -2,7 +2,11 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## RC-09 Owner waiver of the human security review (2026-12-03; branch, not merged)
+## Offline candidate CodeQL evidence on pushes (2026-12-04; branch, not merged)
+
+Branch `codex/offline-candidate-codeql`, for [#53](https://github.com/ygtdmr/rolvya/issues/53). The first `main` run of **Offline candidate assessment** (`0a4f753`, run `47329423989`, after a rerun of its failed frontend job) reported `offlineEvidenceComplete` false: `ci-codeql.offline` was missing because the job read the **CodeQL** summary check run, which CodeQL default setup creates only on pull requests. The job now requires every completed **Analyze** check run of actions, JavaScript/TypeScript and Rust to be successful, on pull requests and pushes alike. The first attempt of that run also failed one Firefox browser test (`controller.spec.ts:850`, lost approval acknowledgement); the click on "Commit exact ceiling increase" produced no request, message or state change. It passed on rerun; the cause is not yet known and is tracked in [#92](https://github.com/ygtdmr/rolvya/issues/92), not treated as flaky.
+
+## RC-09 Owner waiver of the human security review (2026-12-03; merged in PR #90 at `0a4f753`)
 
 Branch `codex/rc-09-review-waiver`, for [#53](https://github.com/ygtdmr/rolvya/issues/53). After #89 merged, the Owner decided that the human security review of RC-02 to RC-08 ([#86](https://github.com/ygtdmr/rolvya/issues/86)) is not needed. The review is **waived, not performed**: no human reviewed those changes for security, and the gate check `human-security-review` stays unverified in every tool report. The first CI run of **Offline candidate assessment** (PR #89 head `ff02439`, run `47122244795`) reported `offlineEvidenceComplete` true, with `human-security-review` as the only offline check not demonstrated. An offline release candidate therefore needs only the Owner's explicit decision to create the RC tag; no tag or GitHub Release exists yet. Production qualification, paid execution and every live gate are unchanged.
 
