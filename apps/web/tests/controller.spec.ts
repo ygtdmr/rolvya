@@ -4,6 +4,36 @@ import type { Page, Request, Response } from "@playwright/test";
 // No auth traces/automatic screenshots: they retain passwords/cookies/CSRF.
 // Genuine CSP and accessibility assertions remain active.
 test.use({ ignoreHTTPSErrors: true, trace: "off", screenshot: "off" });
+
+/**
+ * A fresh action proof records server events. The panel then revalidates its
+ * snapshot and pauses approval commands for at least the 500 ms coalescing
+ * window, so the commit button turns disabled again shortly after it first
+ * becomes enabled (#92). Watch the connectivity banner from before the proof,
+ * and commit only after it has left and regained `live`; otherwise a click can
+ * land on a button that has just been disabled. Expect polling backs off to
+ * one-second intervals and can miss the pause, so the page records it.
+ */
+async function watchProofRevalidation(page: Page) {
+  await page.evaluate(() => {
+    const banner = document.querySelector('[data-ui="connectivity-banner"]');
+    if (!banner) throw new Error("connectivity banner missing");
+    let left = false;
+    Reflect.set(window, "proofRevalidated", false);
+    new MutationObserver(() => {
+      const live = banner.getAttribute("data-state") === "live";
+      if (!live) left = true;
+      else if (left) Reflect.set(window, "proofRevalidated", true);
+    }).observe(banner, { attributes: true, attributeFilter: ["data-state"] });
+  });
+}
+async function afterProofRevalidation(page: Page) {
+  await page.waitForFunction(
+    () => Reflect.get(window, "proofRevalidated") === true,
+    undefined,
+    { timeout: 8000 },
+  );
+}
 function observeEmailAcceptance(page: Page, project: string) {
   const stages = [
     {
@@ -879,7 +909,9 @@ test.describe("controlled approval acknowledgements", () => {
       dialog.getByLabel("Current password · fresh Owner verification"),
       controller.info.password,
     );
+    await watchProofRevalidation(page);
     await dialog.getByRole("button", { name: "Verify this action" }).click();
+    await afterProofRevalidation(page);
     // Keep the genuine browser TLS/cookie/Fetch-Metadata request. Discard its
     // successful response before the application can observe the receipt.
     await page.evaluate(() => {

@@ -131,7 +131,7 @@ fn offline(id: &str, o: Observed) -> (EvidenceKind, String, bool) {
     match id {
         "rust-controller" => ci("job Rust checks", o.rust),
         "dependency-advisories" => ci("job Dependency audit", o.audit),
-        "ci-codeql" => ci("check run CodeQL", o.codeql),
+        "ci-codeql" => ci("CodeQL Analyze check runs", o.codeql),
         "artifact-reproducibility" => ci(
             "job Release candidate assessment, independent rebuild byte comparison",
             o.reproducible,

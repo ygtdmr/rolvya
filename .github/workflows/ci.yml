@@ -274,16 +274,28 @@ jobs:
         env:
           RUST_VERSION: ${{ needs.repository.outputs.rust_toolchain }}
         run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      # CodeQL default setup reports one "Analyze (<language>)" check run per
+      # language on pull requests and pushes alike; the "CodeQL" summary run
+      # exists only on pull requests.
       - name: Read the CodeQL result of this commit
         id: codeql
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Every Analyze run must be completed and successful, on pull requests
+          # and pushes alike. Kept in env so the shell never sees jq's `$` names.
+          ANALYZE_FILTER: >-
+            ["Analyze (actions)", "Analyze (javascript-typescript)", "Analyze (rust)"] as $want
+            | [.check_runs[] | select(.status == "completed")] as $done
+            | [$want[] as $n | [$done[] | select(.name == $n) | .conclusion]] as $per
+            | if any($per[]; length == 0) then "pending"
+              elif all($per[][]; . == "success") then "success"
+              else "failure" end
         run: |
           conclusion=missing
           for _ in $(seq 1 40); do
-            conclusion="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=CodeQL" \
-              --jq '[.check_runs[] | select(.status == "completed") | .conclusion] | if length == 0 then "pending" elif all(. == "success") then "success" else "failure" end')"
+            conclusion="$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?per_page=100" \
+              --jq "$ANALYZE_FILTER")"
             [ "$conclusion" != pending ] && break
             sleep 30
           done
