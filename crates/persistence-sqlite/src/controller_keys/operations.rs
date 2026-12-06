@@ -10,6 +10,7 @@ mod activity;
 mod backup;
 mod config;
 pub(crate) mod files;
+mod host_checks;
 #[cfg(feature = "offline-validation")]
 mod offline;
 pub(crate) mod operator;
@@ -24,6 +25,7 @@ pub use backup::{
     BackupClass, BackupDestination, BackupManifest, BackupReceipt, FilesystemDestination,
 };
 pub use config::{ActivityConfig, ActivityTarget, DeploymentConfig};
+pub use host_checks::{DirectoryCheck, SqliteCheck, StorageCheck, TlsCheck};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};
 pub use recovery::RestoreReceipt;
 pub use rotation::{RotationReceipt, RotationStep};
