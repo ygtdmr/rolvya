@@ -30,7 +30,7 @@ The existing protected controller-host tool accepts bounded strict JSON on stdin
 - `estimate-exposure CONFIG`: calculate an explicit four-category estimate; never grants spend.
 - `inspect-provider-operations CONFIG`: accept a strict project/after/limit query and read a keyset page of at most 50 authenticated existing AWS/financial journal states, with observation time separate from unavailable external event time. A next cursor prevents silent truncation. It performs no provider request, settlement or retry.
 
-Human panel snapshots expose a bounded redacted Owner-only summary. The existing SSE revision includes qualification/revocation journals; clients revalidate REST. Connections uses shared Elements and distinguishes inspected/simulated/untrusted records from current authority. Viewer/Editor receive no qualification metadata. No infrastructure, provider, spending or restore command is exposed in the browser. The four-file build/CSP contract remains mandatory.
+Human panel snapshots expose a bounded redacted Owner-only summary. The existing SSE revision includes qualification/revocation journals; clients revalidate REST. Connections uses shared Elements and distinguishes inspected/simulated/untrusted records from current authority. Viewer/Editor receive no qualification metadata. No infrastructure, provider, spending or restore command is exposed in the browser. The audited build/CSP contract remains mandatory.
 
 ## Production-deny inventory and remaining work
 

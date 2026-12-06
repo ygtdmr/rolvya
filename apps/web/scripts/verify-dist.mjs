@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { readdir, lstat, readFile } from "node:fs/promises";
-import { join, extname } from "node:path";
+import { join, extname, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync, brotliCompressSync } from "node:zlib";
 import { parse } from "acorn";
@@ -20,7 +21,57 @@ async function inventory(root, prefix = "") {
   }
   return out.sort();
 }
-export async function auditDist(root) {
+const BRAND_DIR = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../assets/brand",
+);
+const BRAND_FILE = /^(rolvya-[a-z]+(?:-[a-z]+)*)\.[\w-]{8,}\.svg$/;
+const LOCALE_FILE = /^locale-(tr|de|es|ja)\.([0-9a-f]{12})\.json$/;
+/**
+ * Brand images must be the reviewed hand-converted SVGs, byte for byte, and
+ * inert: no script, event handler, foreign content or external reference.
+ */
+async function auditBrand(root, file, brandDir) {
+  const name = BRAND_FILE.exec(file)?.[1];
+  const bytes = await readFile(join(root, file));
+  if (bytes.length > 64 * 1024) fail(`oversized brand image ${file}`);
+  let original;
+  try {
+    original = await readFile(join(brandDir, `${name}.svg`));
+  } catch {
+    fail(`brand image without reviewed source ${file}`);
+  }
+  if (!bytes.equals(original)) fail(`brand image differs from source ${file}`);
+  const text = bytes.toString("utf8");
+  if (
+    /<script\b|<foreignObject\b|\son[a-z]+\s*=|(?:xlink:)?href\s*=\s*["'](?!#)|url\(\s*["']?(?!#)|<!ENTITY|@import/i.test(
+      text,
+    )
+  )
+    fail(`active or external content in brand image ${file}`);
+}
+/** Language catalogs: content-addressed, flat string maps, no markup authority. */
+async function auditLocale(root, file) {
+  const [, , digest] = LOCALE_FILE.exec(file);
+  const text = await readFile(join(root, file), "utf8");
+  if (Buffer.byteLength(text) > 256 * 1024) fail(`oversized catalog ${file}`);
+  if (createHash("sha256").update(text).digest("hex").slice(0, 12) !== digest)
+    fail(`catalog hash mismatch ${file}`);
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    fail(`catalog is not JSON ${file}`);
+  }
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.values(value).some((v) => typeof v !== "string" || v.length > 2000)
+  )
+    fail(`catalog must be a flat string map ${file}`);
+}
+export async function auditDist(root, { brandDir = BRAND_DIR } = {}) {
   const files = await inventory(root);
   if (files.some((f) => extname(f).toLowerCase() === ".css"))
     fail("emitted CSS stylesheet");
@@ -29,9 +80,17 @@ export async function auditDist(root) {
   if (executable.length !== 2 || apps.length !== 1 || !files.includes("sw.js"))
     fail("exactly one hashed app JS and one standalone sw.js required");
   const app = apps[0];
+  const brand = files.filter((f) => BRAND_FILE.test(f));
+  const locales = files.filter((f) => LOCALE_FILE.test(f));
   for (const file of files)
-    if (!["index.html", "manifest.webmanifest", "sw.js", app].includes(file))
+    if (
+      !["index.html", "manifest.webmanifest", "sw.js", app].includes(file) &&
+      !brand.includes(file) &&
+      !locales.includes(file)
+    )
       fail(`unapproved asset ${file}`);
+  for (const file of brand) await auditBrand(root, file, brandDir);
+  for (const file of locales) await auditLocale(root, file);
   const [html, code, sw, manifestText] = await Promise.all(
     ["index.html", app, "sw.js", "manifest.webmanifest"].map((f) =>
       readFile(join(root, f), "utf8"),
@@ -158,9 +217,13 @@ export async function auditDist(root) {
     fail("style hash does not authorize actual compiled CSS");
   if (
     /__SHELL_PATHS__|__CACHE_NAME__|importScripts|\beval\s*\(/.test(sw) ||
-    !sw.includes(app)
+    !sw.includes(app) ||
+    [...brand, ...locales].some((f) => !sw.includes(`"/${f}"`))
   )
     fail("invalid standalone SW version/static inventory");
+  // Every catalog must be one the application actually requests.
+  for (const file of locales)
+    if (!code.includes(`/${file}`)) fail(`unreferenced catalog ${file}`);
   const manifest = JSON.parse(manifestText);
   if (
     manifest.id !== "/" ||
@@ -170,8 +233,26 @@ export async function auditDist(root) {
     !Array.isArray(manifest.icons)
   )
     fail("invalid scoped manifest");
-  if (manifest.icons.length)
-    fail("brand icon provenance is unverified; cannot ship invented icons");
+  // Owner-approved app-icon tile only, as a reviewed brand file.
+  if (
+    manifest.icons.length !== 1 ||
+    manifest.icons.some(
+      (icon) =>
+        typeof icon?.src !== "string" ||
+        !/^\/rolvya-app-icon\./.test(icon.src) ||
+        !brand.includes(icon.src.slice(1)) ||
+        icon.type !== "image/svg+xml" ||
+        icon.sizes !== "any",
+    )
+  )
+    fail("manifest icon must be the reviewed app-icon tile");
+  const icons = nodes.filter(
+    (node) =>
+      node.tagName === "link" &&
+      (attributes(node).rel ?? "").toLowerCase().split(/\s+/).includes("icon"),
+  );
+  if (icons.length !== 1 || attributes(icons[0]).href !== manifest.icons[0].src)
+    fail("favicon must be the reviewed app-icon tile");
   return {
     files,
     jsBytes: Buffer.byteLength(code),
@@ -179,8 +260,10 @@ export async function auditDist(root) {
     brotliBytes: brotliCompressSync(code).length,
     cssBytes: Buffer.byteLength(css[0]),
     cssHash,
+    brand,
+    locales,
     brandIcons:
-      "UNVERIFIED — favicon/installability release gate remains blocked",
+      "favicon and manifest icon byte-identical to assets/brand; installability still needs a real browser check",
   };
 }
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)

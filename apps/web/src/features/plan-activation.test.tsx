@@ -25,17 +25,22 @@ it("shows the exact frozen revision and never activates from a demo build", asyn
     parsePlanReview(review()),
   );
   const activate = vi.spyOn(humanSession, "planActivation");
-  render(<PlanActivation project="project-a" onActivated={vi.fn()} />);
+  render(
+    <PlanActivation
+      project="project-a"
+      name="Project A"
+      onActivated={vi.fn()}
+    />,
+  );
   expect(
-    await screen.findByRole("heading", { name: "Frozen plan under review" }),
+    await screen.findByRole("region", { name: "Frozen plan under review" }),
   ).toBeVisible();
-  expect(screen.getByText("a".repeat(64))).toBeVisible();
-  expect(screen.getByText("main · version 1")).toBeVisible();
+  expect(screen.getAllByText("a".repeat(64)).length).toBeGreaterThan(0);
   // Hierarchy alternative is always present; groups and dependencies distinct.
   expect(screen.getAllByText("Deliver the goal").length).toBeGreaterThan(0);
   expect(
     screen.getByRole("table", {
-      name: "Planner cost estimates by scenario and category",
+      name: "Estimated cost scenarios",
     }),
   ).toBeVisible();
   const confirm = screen.getByRole("checkbox", {
@@ -52,7 +57,13 @@ it("non-Owner members see no draft details", async () => {
   vi.spyOn(humanSession, "planReview").mockRejectedValue(
     new BudgetFailure(403),
   );
-  render(<PlanActivation project="project-a" onActivated={vi.fn()} />);
+  render(
+    <PlanActivation
+      project="project-a"
+      name="Project A"
+      onActivated={vi.fn()}
+    />,
+  );
   expect(
     await screen.findByRole("heading", {
       name: "Awaiting Owner plan activation",
@@ -64,7 +75,13 @@ it("non-Owner members see no draft details", async () => {
 it("no head offers a bounded draft request that demo builds cannot send", async () => {
   vi.spyOn(humanSession, "planReview").mockResolvedValue(null);
   const draft = vi.spyOn(humanSession, "planDraft");
-  render(<PlanActivation project="project-a" onActivated={vi.fn()} />);
+  render(
+    <PlanActivation
+      project="project-a"
+      name="Project A"
+      onActivated={vi.fn()}
+    />,
+  );
   const goal = await screen.findByLabelText("Planning goal");
   await userEvent.type(goal, "Deliver the goal");
   await userEvent.click(
@@ -80,7 +97,13 @@ it("an unreadable head (503) is reported, never shown as an empty project", asyn
   vi.spyOn(humanSession, "planReview").mockRejectedValue(
     new BudgetFailure(503),
   );
-  render(<PlanActivation project="project-a" onActivated={vi.fn()} />);
+  render(
+    <PlanActivation
+      project="project-a"
+      name="Project A"
+      onActivated={vi.fn()}
+    />,
+  );
   expect(
     await screen.findByRole("heading", { name: "Plan review unavailable" }),
   ).toBeVisible();
@@ -92,7 +115,13 @@ it("an active head never offers a draft request", async () => {
     parsePlanReview({ ...review(), state: "active" }),
   );
   const reload = vi.fn();
-  render(<PlanActivation project="project-a" onActivated={reload} />);
+  render(
+    <PlanActivation
+      project="project-a"
+      name="Project A"
+      onActivated={reload}
+    />,
+  );
   expect(
     await screen.findByRole("heading", { name: "Plan is active" }),
   ).toBeVisible();

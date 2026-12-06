@@ -58,6 +58,22 @@ dist/
 
 The inventory can expand with **genuine** browser/platform needs. A nonexistent or unused artifact must not be claimed as 'required by all browsers'.
 
+## Implemented distribution (2026-12-06)
+
+[ADR 0049](../decisions/0049-v2-panel-visual-direction.md) adds reviewed brand files and locale catalogs. The verified `dist/` is flat and contains only these files:
+
+| File | Rule |
+| --- | --- |
+| `index.html` | Script SRI, exact style hash in the CSP, a `<link rel="icon">` to the app icon. |
+| `app.<hash>.js` | The only application JS; compiled CSS is inside it. |
+| `sw.js` | Separate Service Worker. Its shell list names every brand and locale file. |
+| `manifest.webmanifest` | Exactly one icon: the app-icon SVG, `sizes: "any"`, `purpose: "any"`. |
+| `rolvya-<name>.<hash>.svg` | Brand files, byte-identical to `assets/brand/`, at most 64 KiB, no script, `foreignObject`, event attributes, external references, entities or `@import`. |
+| `rolvya-app-icon.<sha12>.svg` | Favicon and manifest icon, the Owner-approved light tile. |
+| `locale-<tr\|de\|es\|ja>.<sha12>.json` | Flat string maps, at most 256 KiB, hash checked, referenced by the application JS. |
+
+`scripts/verify-dist.mjs` enforces the table. The Rust browser asset loader (`asset_kind`) and the operational `asset_digest` accept the same names with per-kind content types and size limits (4 to 32 files) and refuse any other name. PNG icons, `apple-touch-icon.png` and `favicon.ico` are not produced: they would need an Owner decision on raster exports. Installability on physical devices is not certified.
+
 ## Compilation and bundling verification requirements
 
 1. Vite+TypeScript build for exactly one browser application entry. The selected, **version-locked** Vite/Rolldown/Rollup output configuration must inline supported internal dynamic imports, disable manual JS chunk splitting and eliminate external runtime JS imports. Beware: output `inlineDynamicImports` is single-input-only and can change dynamic-import execution order; verify lazy initialization behavior.

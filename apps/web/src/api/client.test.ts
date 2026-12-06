@@ -76,12 +76,20 @@ it("preserves shared task context and rejects route injection", () => {
     section: "execution",
     project: "p1",
     task: "task_A",
+    account: null,
   } as const;
   expect(parseRoute(routeHash(route))).toEqual(route);
   expect(parseRoute("#/unknown/..%2Fsecret?task=%3Cscript%3E")).toEqual({
     section: "projects",
     project: null,
     task: null,
+    account: null,
+  });
+  expect(parseRoute(routeHash({ ...route, account: "sessions" }))).toEqual({
+    section: "projects",
+    project: null,
+    task: null,
+    account: "sessions",
   });
 });
 import { demoSnapshot } from "../testing/demo";

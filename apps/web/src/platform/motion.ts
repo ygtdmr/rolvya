@@ -22,3 +22,11 @@ export function transitionView(update: () => void): void {
     once();
   }
 }
+
+/** The system setting or the saved panel preference asks for less motion. */
+export function reducedMotion(): boolean {
+  return (
+    matchMedia("(prefers-reduced-motion: reduce)").matches ||
+    document.documentElement.dataset.motion === "reduce"
+  );
+}

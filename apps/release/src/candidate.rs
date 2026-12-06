@@ -187,7 +187,7 @@ pub(crate) fn decision(commit: &str, o: Observed) -> gate::Decision {
     )];
     for id in [
         "locked-release-build",
-        "four-file-browser",
+        "browser-distribution",
         "sbom-license-inventory",
         "complete-payload",
     ] {
@@ -309,7 +309,14 @@ pub(crate) fn seal(root: &Path, dist: &Path) -> Result<String> {
     let source_tree = Tree::open(root)?;
     let before = Tree::open(dist)?;
     let initial = before.inventory()?;
-    if initial.len() != 8 || initial.iter().any(|e| !manifest::payload_allowed(&e.path)) {
+    if initial
+        .iter()
+        .filter(|e| !e.path.starts_with("web/"))
+        .count()
+        != 4
+        || !manifest::web_complete(initial.iter().map(|e| e.path.as_str()))
+        || initial.iter().any(|e| !manifest::payload_allowed(&e.path))
+    {
         return Err("unexpected unsealed payload".into());
     }
     let source: serde_json::Value = serde_json::from_slice(&before.read("SOURCE.json", 16384)?)

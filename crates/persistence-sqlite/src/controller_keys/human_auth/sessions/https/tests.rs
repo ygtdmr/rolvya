@@ -176,7 +176,11 @@ impl Browser {
 }
 async fn fixture_assets(root: &std::path::Path) -> BrowserAssets {
     let path = root.join("assets");
-    tokio::fs::create_dir(&path).await.unwrap();
+    write_shell(&path).await;
+    BrowserAssets::load(&path).await.unwrap()
+}
+async fn write_shell(path: &std::path::Path) {
+    tokio::fs::create_dir(path).await.unwrap();
     let app = "void 0;";
     let hash =
         base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(app.as_bytes()));
@@ -191,7 +195,74 @@ async fn fixture_assets(root: &std::path::Path) -> BrowserAssets {
     ] {
         tokio::fs::write(path.join(name), content).await.unwrap()
     }
-    BrowserAssets::load(&path).await.unwrap()
+}
+#[tokio::test]
+async fn distribution_serves_brand_images_and_catalogs_and_rejects_anything_else() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("web");
+    write_shell(&path).await;
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    tokio::fs::write(path.join("rolvya-mark.abcdefgh.svg"), svg)
+        .await
+        .unwrap();
+    tokio::fs::write(path.join("locale-tr.0123456789ab.json"), "{}")
+        .await
+        .unwrap();
+    let assets = BrowserAssets::load(&path).await.unwrap();
+    for (file, mime) in [
+        ("/rolvya-mark.abcdefgh.svg", "image/svg+xml"),
+        (
+            "/locale-tr.0123456789ab.json",
+            "application/json; charset=utf-8",
+        ),
+    ] {
+        let r = assets.response(file).unwrap();
+        assert_eq!(r.headers()[header::CONTENT_TYPE], mime);
+        assert_eq!(
+            r.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        assert!(r.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+        assert_eq!(r.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+    assert_eq!(
+        assets.response("/").unwrap().headers()[header::CACHE_CONTROL],
+        "public, max-age=0, must-revalidate"
+    );
+    for bad in [
+        "icon.svg",
+        "locale-tr.json",
+        "locale-tr.0123456789AB.json",
+        "locale-turkish.0123456789ab.json",
+        "rolvya-mark.svg.js",
+        ".rolvya-mark.svg",
+    ] {
+        let dir = root.path().join(format!("bad-{}", bad.replace('.', "_")));
+        write_shell(&dir).await;
+        tokio::fs::write(dir.join(bad), "{}").await.unwrap();
+        assert!(BrowserAssets::load(&dir).await.is_err(), "{bad} accepted");
+    }
+    let nested = root.path().join("nested");
+    write_shell(&nested).await;
+    tokio::fs::create_dir(nested.join("rolvya-dir.abcdefgh.svg"))
+        .await
+        .unwrap();
+    assert!(BrowserAssets::load(&nested).await.is_err());
+    let big = root.path().join("big");
+    write_shell(&big).await;
+    tokio::fs::write(
+        big.join("rolvya-big.abcdefgh.svg"),
+        vec![b' '; 64 * 1024 + 1],
+    )
+    .await
+    .unwrap();
+    assert!(BrowserAssets::load(&big).await.is_err());
+    let second = root.path().join("second-app");
+    write_shell(&second).await;
+    tokio::fs::write(second.join("app.zzzzzzzz.js"), "void 0;")
+        .await
+        .unwrap();
+    assert!(BrowserAssets::load(&second).await.is_err());
 }
 impl Running {
     async fn new(factor: bool) -> Self {

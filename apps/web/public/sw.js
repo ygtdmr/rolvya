@@ -67,9 +67,9 @@ self.addEventListener("fetch", (event) => {
     (async () => {
       const url = new URL(event.request.url);
       const cache = await caches.open(CACHE);
-      // HTML is network-first; hashed JS is immutable. Cache writes require the
+      // HTML is network-first; hashed JS, images and catalogs are immutable. Cache writes require the
       // server's explicit public marker, and network fetches omit all credentials.
-      if (url.pathname.endsWith(".js")) {
+      if (/\.[\w-]{8,}\.(?:js|svg|json)$/.test(url.pathname)) {
         const hit = await cache.match(url.pathname);
         if (hit) return hit;
       }

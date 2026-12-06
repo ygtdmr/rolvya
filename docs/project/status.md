@@ -2,6 +2,20 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## v2 web panel integration (2026-12-06; branch, not merged)
+
+Branch `codex/frontend-v2-projects`. The Owner-approved v2 visual direction ([ADR 0049](../decisions/0049-v2-panel-visual-direction.md)) replaces the panel's visual layer in `apps/web/`. The data core is unchanged: API client, SSE, session, exact-action logic, routes and the demo source. See [panel implementation](../development/connected-control-panel.md#v2-integration-2026-12-06).
+
+- New shell (top bar, project switcher, display settings, account menu and page, status bar, toast) and sign-in (password, email link or code, authenticator, recovery code). The five sections read the real snapshot. The old `ui/`, `features/` views, `graph/` and stylesheets are removed.
+- Brand SVGs from `assets/brand/` ship as separate, byte-checked files; the favicon and manifest icon are the Owner-approved app-icon tile. Turkish, German, Spanish and Japanese catalogs load on demand (563 keys each). See the [artifact contract](../architecture/web-platform-artifact-and-capability-contract.md#implemented-distribution-2026-12-06).
+- Rust: the browser asset loader (`asset_kind`) and the operational `asset_digest` accept the flat brand and locale names with per-kind size limits and refuse every other name. No migration. The release packager (`rolvya-release` manifest and seal) follows the same allowlist: 4 to 32 browser files with exactly one application bundle; its build check is renamed `browser-distribution`.
+- Light and dark tokens were adjusted until axe reported no contrast violation in the five sections and the account page.
+- Features without an endpoint are labeled "not provided by this controller yet" (password change, authenticator enrolment, session list, members and invitations, notifications). No organization entity is introduced.
+- The real-controller browser tests found and fixed four defects in the new layer: the plan review canvas hid its view tabs behind the card, a draft plan was labeled "activated", budget chart segments were 2 px focus targets (WCAG 2.5.8), and a restored database said "Snapshot current". PR CI then found two more, fixed in the same PR: the focused field label faded through a 4.3:1 colour, and in WebKit the live state-machine node kept a box-shadow transition that never ended under its glow animation. An account with an empty project list now sees "No project yet" instead of an access denial.
+- One intermittent failure is unresolved: in 2 of 5 full local runs, the email one-time-code request in `controller.spec.ts` ended with "Authentication was not confirmed"; it passed 5 of 5 when run alone. The test now records the request status and timing on failure. No retry was added.
+
+Local evidence (Docker, non-root uid 1000): see the PR. Not done: physical-device and screen-reader certification (PROD-07), raster icons, CI browser engines other than Chromium. Spend: none.
+
 ## PROD-01 host checks and certificate renewal (2026-12-06; branch, not merged)
 
 Branch `codex/prod-01-tls-storage`, for [#54](https://github.com/ygtdmr/rolvya/issues/54). [Public TLS and qualified storage](../operations/public-tls-and-storage.md) is the runbook.

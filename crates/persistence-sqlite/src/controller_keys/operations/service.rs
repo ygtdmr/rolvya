@@ -1,5 +1,5 @@
 use super::super::{
-    human_auth::sessions::https::{BrowserAssets, HumanBrowserServer},
+    human_auth::sessions::https::{BrowserAssets, HumanBrowserServer, asset_kind},
     worker_auth::https::tls::ServerIdentity,
 };
 use super::*;
@@ -504,14 +504,15 @@ async fn validated_assets(config: &DeploymentConfig) -> Result<BrowserAssets, Op
         .await
         .map_err(|_| OperationError::Integrity)
 }
-/// Nonsecret digest to pin the reviewed four-file build in host configuration.
+/// Nonsecret digest to pin the reviewed browser build in host configuration:
+/// the four shell files plus any brand SVGs and language catalogs.
 pub fn asset_digest(directory: &Path) -> Result<String, OperationError> {
     use std::os::unix::fs::MetadataExt;
     let mut entries = std::fs::read_dir(directory)
         .map_err(|_| OperationError::UnsafeFilesystem)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| OperationError::UnsafeFilesystem)?;
-    if entries.len() != 4 {
+    if !(4..=32).contains(&entries.len()) {
         return Err(OperationError::Integrity);
     }
     entries.sort_by_key(|e| e.file_name());
@@ -532,12 +533,9 @@ pub fn asset_digest(directory: &Path) -> Result<String, OperationError> {
             .file_name()
             .into_string()
             .map_err(|_| OperationError::Integrity)?;
-        if !matches!(
-            name.as_str(),
-            "index.html" | "sw.js" | "manifest.webmanifest"
-        ) && !(name.starts_with("app.") && name.ends_with(".js"))
-        {
-            return Err(OperationError::Integrity);
+        match asset_kind(&name) {
+            Some((_, limit)) if m.len() <= limit => {}
+            _ => return Err(OperationError::Integrity),
         }
         let b = std::fs::read(e.path()).map_err(|_| OperationError::Storage)?;
         if b.len() as u64 != m.len() {
