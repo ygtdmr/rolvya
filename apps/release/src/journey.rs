@@ -233,7 +233,10 @@ impl Browser {
         Ok(())
     }
     async fn consent(&mut self, path: &str, prepare: Value) -> Outcome<()> {
-        let path = format!("{BASE}/connections/{path}");
+        self.consent_at(BASE, path, prepare).await
+    }
+    async fn consent_at(&mut self, base: &str, path: &str, prepare: Value) -> Outcome<()> {
+        let path = format!("{base}/connections/{path}");
         let prepared = self.post(&format!("{path}/prepare"), prepare).await?;
         self.ceremony(
             &path,
@@ -279,6 +282,10 @@ struct Delivered {
 impl<'a> Installation<'a> {
     /// Directories and configuration only; every state change is a host command.
     fn new(inputs: &Inputs<'a>) -> Outcome<Self> {
+        Self::new_on(inputs, None)
+    }
+    /// As `new`, on a chosen loopback port instead of a free one.
+    fn new_on(inputs: &Inputs<'a>, port: Option<u16>) -> Outcome<Self> {
         let root = tempfile::tempdir().map_err(failed("fixture"))?;
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
             .map_err(failed("fixture"))?;
@@ -370,8 +377,8 @@ impl<'a> Installation<'a> {
             &["generate-activity-key", &text(&seed)?, &text(&public)?],
             b"",
         )?;
-        // A free loopback port; the listener is bound by the service itself.
-        let listen = std::net::TcpListener::bind("127.0.0.1:0")
+        // A free loopback port unless one is chosen; the service binds it itself.
+        let listen = std::net::TcpListener::bind(("127.0.0.1", port.unwrap_or(0)))
             .and_then(|l| l.local_addr())
             .map_err(failed("port"))?;
         let origin = format!("https://localhost:{}", listen.port());
@@ -439,6 +446,11 @@ impl<'a> Installation<'a> {
     /// Setup, project and the signed synthetic first human; returns its identifier
     /// and the installation identifier.
     fn enroll(&self) -> Outcome<(String, String)> {
+        self.enroll_with(&[])
+    }
+    /// As `enroll`, with further simulated projects. Project intake is refused
+    /// after the first human enrollment, so they are created here.
+    fn enroll_with(&self, extra: &[&str]) -> Outcome<(String, String)> {
         let (b, c) = (self.binary, self.config.as_str());
         let setup: Value = serde_json::from_slice(&host(b, &["prepare-setup", c], b"")?)
             .map_err(failed("setup"))?;
@@ -456,6 +468,11 @@ impl<'a> Installation<'a> {
             host(b, &["offline-project-intake", c], &project).is_err(),
             "repeated project intake"
         );
+        for other in extra {
+            let project = serde_json::to_vec(&json!({"project":other,"ceiling_minor":100}))
+                .map_err(failed("project"))?;
+            host(b, &["offline-project-intake", c], &project)?;
+        }
         let request = host_json(
             b,
             &["prepare-human", c],
@@ -646,6 +663,163 @@ impl Progress {
         Ok(())
     }
 }
+/// Local preview, not release evidence: the journey's own installation, intakes,
+/// consents, plan activation and simulated execution, after which the service stays
+/// up on `https://localhost:PORT` for a person to sign in. Everything external is
+/// simulated as in the journey; nothing here can spend or reach another host.
+#[cfg_attr(test, allow(dead_code))]
+pub async fn demo(inputs: &Inputs<'_>, port: u16, goal: &str) -> Outcome<()> {
+    let say = |line: &str| eprintln!("demo: {line}");
+    // A second project without a plan, where a new plan can be requested.
+    const SECOND: &str = "project-n";
+    let second_base = format!("/api/control/v1/projects/{SECOND}");
+    let i = Installation::new_on(inputs, Some(port))?;
+    let (human, _) = i.enroll_with(&[SECOND])?;
+    say("installed from empty disk; first Owner enrolled");
+    let (b, c) = (inputs.binary, i.config.as_str());
+    let intake = |name: &str, body: Value| host_json(b, &[name, c], &body);
+    let binding = intake(
+        "prepare-binding",
+        json!({"project":PROJECT,"human":human,"legacy":"offline-project-owner"}),
+    )?;
+    let draft = intake(
+        "offline-provider-intake",
+        json!({"project":PROJECT,"request":"intake-provider","secret":PROVIDER_KEY}),
+    )?;
+    let accounts = intake(
+        "offline-aws-intake",
+        json!({"project":PROJECT,"request":"intake-aws"}),
+    )?;
+    let repository = intake(
+        "offline-git-intake",
+        json!({"project":PROJECT,"request":"intake-git","pkcs8":app_key(i.root.path(), inputs.app_key.as_deref())?}),
+    )?;
+    let accounts = accounts.as_array().ok_or("account list")?.clone();
+    let second_binding = intake(
+        "prepare-binding",
+        json!({"project":SECOND,"human":human,"legacy":"offline-project-owner"}),
+    )?;
+    let second_draft = intake(
+        "offline-provider-intake",
+        json!({"project":SECOND,"request":"intake-provider-n","secret":PROVIDER_KEY}),
+    )?;
+    let mut service = i.serve()?;
+    let mut owner = i.login().await?;
+    owner
+        .post(
+            "/api/control/v1/auth/project-binding",
+            json!({"approval":binding["id"],"confirm":true}),
+        )
+        .await?;
+    owner
+        .consent(
+            "provider",
+            json!({"change":{"operation":"enroll","draft":draft},"confirm":true}),
+        )
+        .await?;
+    owner
+        .post(
+            &format!("{BASE}/connections/provider/verify"),
+            json!({"connection":"offline-connection","expectedVersion":1,"evidence":"offline-evidence-1"}),
+        )
+        .await?;
+    owner
+        .consent(
+            "github/repository",
+            json!({"binding":repository,"confirm":true}),
+        )
+        .await?;
+    owner
+        .post(
+            "/api/control/v1/auth/project-binding",
+            json!({"approval":second_binding["id"],"confirm":true}),
+        )
+        .await?;
+    owner
+        .consent_at(
+            &second_base,
+            "provider",
+            // The connection is installation-wide; the second project gets a
+            // grant. The first verification moved the connection to version 2.
+            json!({"change":{"operation":"grant","expected_grant_version":0,"connection":"offline-connection","expected_version":2,"credential":second_draft["credential"]},"confirm":true}),
+        )
+        .await?;
+    owner
+        .post(
+            &format!("{second_base}/connections/provider/verify"),
+            json!({"connection":"offline-connection","expectedVersion":2,"evidence":"offline-evidence-2"}),
+        )
+        .await?;
+    say("simulated model, GitHub and AWS connections consented by the Owner");
+    let plan = owner
+        .post(
+            &format!("{BASE}/plan/draft"),
+            json!({"goal":goal,"confirm":true}),
+        )
+        .await?;
+    owner
+        .ceremony(
+            &format!("{BASE}/plan/activation"),
+            json!({"planId":"main","version":1,"fingerprint":plan["fingerprint"],"confirm":true}),
+        )
+        .await?;
+    say("plan drafted and activated through the exact-action ceremony");
+    let db = i.database().await?;
+    let consent_to = |prefix: &'static str| {
+        accounts
+            .iter()
+            .filter(move |a| {
+                a["account_ref"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with(prefix))
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for account in consent_to("offline-aws-") {
+        owner
+            .consent("aws/account", json!({"enrollment":account,"confirm":true}))
+            .await?;
+    }
+    wait(
+        &db,
+        "SELECT count(*) FROM worker_sessions WHERE json_extract(state,'$.phase')='ResultReceived'",
+        2,
+    )
+    .await?;
+    say("two independent tasks ran in parallel on simulated workers");
+    for account in consent_to("offline-verifier-") {
+        owner
+            .consent("aws/account", json!({"enrollment":account,"confirm":true}))
+            .await?;
+    }
+    wait(&db, "SELECT count(*) FROM attempt_recovery", 1).await?;
+    say("independent verification accepted them; the dependent task failed once");
+    for account in consent_to("offline-retry-") {
+        owner
+            .consent("aws/account", json!({"enrollment":account,"confirm":true}))
+            .await?;
+    }
+    wait(&db, "SELECT count(*) FROM task_acceptances", 4).await?;
+    wait(
+        &db,
+        "SELECT count(*) FROM git_publication_events WHERE kind='pr_created'",
+        2,
+    )
+    .await?;
+    say("the consented retry succeeded; results published as simulated pull requests");
+    println!(
+        "\nRolvya local demo is running.\n  Open:     {}\n  Email:    {EMAIL}\n  Password: {PASSWORD}\n  Projects: {PROJECT} (finished plan), {SECOND} (no plan yet: request one)\nThe certificate is self-signed for localhost: accept the browser warning.\nModel, AWS, GitHub and charges are simulated; nothing can spend or reach another host.\nStop with Ctrl-C.",
+        i.origin
+    );
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if let Ok(Some(status)) = service.0.try_wait() {
+            return Err(format!("service stopped: {status}"));
+        }
+    }
+}
+
 pub async fn run(inputs: &Inputs<'_>) -> Result<Report, Failure> {
     let mut progress = Progress {
         done: Vec::new(),

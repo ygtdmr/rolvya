@@ -209,6 +209,12 @@ async fn installed_owner_login_bind_plan_review_activate_and_loop_handoff() {
             Some(serde_json::json!({"goal":"g","confirm":true})),
         ),
         (Method::GET, format!("{BASE}/plan/review"), None),
+        (Method::GET, format!("{BASE}/plan/conversations"), None),
+        (
+            Method::POST,
+            format!("{BASE}/plan/conversations/delete"),
+            Some(serde_json::json!({"planId":"main","version":1,"fingerprint":fp,"confirm":true})),
+        ),
         (
             Method::POST,
             format!("{BASE}/plan/activation"),
@@ -282,6 +288,93 @@ async fn installed_owner_login_bind_plan_review_activate_and_loop_handoff() {
     assert_eq!(review["budget"]["ceiling"], "1");
     assert_eq!(review["budget"]["version"], 1);
     assert!(review["expected"]["total"].as_str().is_some());
+    assert_eq!(review["head"], true);
+    assert_eq!(review["goal"], "Deliver the reviewed synthetic goal");
+    // RC-10 plan conversations: list, exact version read and reversible archive.
+    let (status, list) = owner
+        .json(
+            Method::GET,
+            &format!("{BASE}/plan/conversations"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["canDraft"], true);
+    assert_eq!(list["conversations"][0]["version"], 1);
+    assert_eq!(
+        list["conversations"][0]["goal"],
+        "Deliver the reviewed synthetic goal"
+    );
+    let (status, exact) = owner
+        .json(
+            Method::GET,
+            &format!("{BASE}/plan/review/main/1"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, &exact["fingerprint"]),
+        (200, &review["fingerprint"])
+    );
+    for bad in [
+        "plan/review/main/01",
+        "plan/review/main/+1",
+        "plan/review/main",
+    ] {
+        let (status, _) = owner
+            .json(Method::GET, &format!("{BASE}/{bad}"), None, None)
+            .await;
+        assert_eq!(status, 400, "{bad}");
+    }
+    let (status, _) = owner
+        .json(
+            Method::GET,
+            &format!("{BASE}/plan/review/main/9"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 404);
+    for archived in [true, false] {
+        let (status, body) = owner
+            .json(
+                Method::POST,
+                &format!("{BASE}/plan/conversations/archive"),
+                Some(serde_json::json!({"planId":"main","version":1,"archived":archived,"confirm":true})),
+                Some(&csrf),
+            )
+            .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    // Deletion needs explicit confirmation and the exact fingerprint.
+    for body in [
+        serde_json::json!({"planId":"main","version":1,"fingerprint":fingerprint,"confirm":false}),
+        serde_json::json!({"planId":"main","version":1,"fingerprint":fingerprint}),
+    ] {
+        let (status, _) = owner
+            .json(
+                Method::POST,
+                &format!("{BASE}/plan/conversations/delete"),
+                Some(body),
+                Some(&csrf),
+            )
+            .await;
+        assert_eq!(status, 400);
+    }
+    let (status, body) = owner
+        .json(
+            Method::POST,
+            &format!("{BASE}/plan/conversations/delete"),
+            Some(serde_json::json!({"planId":"main","version":1,"fingerprint":"b".repeat(64),"confirm":true})),
+            Some(&csrf),
+        )
+        .await;
+    assert_eq!(
+        (status, &body["error"]),
+        (409, &serde_json::json!("plan_head_changed"))
+    );
     // Drafting created no activation or execution state.
     let count = |sql: &'static str| {
         let store = store.clone();

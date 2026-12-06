@@ -330,6 +330,18 @@ impl HumanBrowserServer {
         } else {
             None
         };
+        let mut conversation_archive =
+            if project_resource == Some("plan/conversations/archive") && post {
+                Some(decode::<super::plan::ArchiveInput>(&body)?)
+            } else {
+                None
+            };
+        let mut conversation_delete =
+            if project_resource == Some("plan/conversations/delete") && post {
+                Some(decode::<super::plan::DeleteInput>(&body)?)
+            } else {
+                None
+            };
         let login = matches!(
             path.as_str(),
             "/api/control/v1/auth/password"
@@ -372,6 +384,8 @@ impl HumanBrowserServer {
             "/api/control/v1/auth/project-binding" => Operation::Write,
             _ if budget_command.is_some()
                 || plan_draft.is_some()
+                || conversation_archive.is_some()
+                || conversation_delete.is_some()
                 || provider_prepare.is_some()
                 || infrastructure_prepare.is_some()
                 || repository_prepare.is_some()
@@ -794,7 +808,25 @@ impl HumanBrowserServer {
                     return self.plan_draft(handle, &p, input, context).await;
                 }
                 if kind == "plan/review" {
-                    return self.plan_review(handle, &p, context).await;
+                    return self.plan_review(handle, &p, None, context).await;
+                }
+                if let Some(target) = super::plan::review_target(kind) {
+                    return self.plan_review(handle, &p, Some(target?), context).await;
+                }
+                if kind == "plan/conversations" {
+                    return self.plan_conversations(handle, &p, context).await;
+                }
+                if kind == "plan/conversations/archive" {
+                    let input = conversation_archive.take().ok_or(AuthError::InvalidInput)?;
+                    return self
+                        .plan_conversation_archive(handle, &p, input, context)
+                        .await;
+                }
+                if kind == "plan/conversations/delete" {
+                    let input = conversation_delete.take().ok_or(AuthError::InvalidInput)?;
+                    return self
+                        .plan_conversation_delete(handle, &p, input, context)
+                        .await;
                 }
                 if let Some(id) = kind.strip_prefix("budget/") {
                     return self

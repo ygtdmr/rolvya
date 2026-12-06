@@ -1,6 +1,6 @@
 //! RC-03 browser planning: Owner draft request, review read and the exact-action
 //! first activation, which reuses the shared fresh-proof ceremony.
-use super::super::owner::{OwnerAction, PanelActionKind, PlanReviewRead};
+use super::super::owner::{OwnerAction, PanelActionKind, PlanConversationsRead, PlanReviewRead};
 use super::budget::ActionProposal;
 use super::*;
 use rolvya_domain::ids::{PlanId, ProjectId};
@@ -33,6 +33,50 @@ pub(super) struct DraftInput {
     confirm: bool,
 }
 
+/// RC-10: archive or restore one conversation. `confirm` must be explicit.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct ArchiveInput {
+    plan_id: String,
+    version: u64,
+    archived: bool,
+    confirm: bool,
+}
+
+/// RC-10: delete the exact never-activated draft the Owner saw.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct DeleteInput {
+    plan_id: String,
+    version: u64,
+    fingerprint: String,
+    confirm: bool,
+}
+
+/// `plan/review/{planId}/{version}`; `None` for anything else.
+pub(super) fn review_target(kind: &str) -> Option<Result<(&str, u64), AuthError>> {
+    let rest = kind.strip_prefix("plan/review/")?;
+    Some(
+        rest.split_once('/')
+            .and_then(|(plan, v)| {
+                // Canonical decimal only: no sign, no leading zero.
+                if v.is_empty() || v.starts_with('0') || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let v: u64 = v.parse().ok()?;
+                (!plan.is_empty() && v > 0 && v <= 9_007_199_254_740_991).then_some((plan, v))
+            })
+            .ok_or(AuthError::InvalidInput),
+    )
+}
+
+fn plan_changed() -> Response<Body> {
+    json(
+        StatusCode::CONFLICT,
+        &serde_json::json!({"schema":1,"error":"plan_head_changed"}),
+    )
+}
+
 fn denied() -> Response<Body> {
     json(
         StatusCode::FORBIDDEN,
@@ -59,9 +103,74 @@ impl HumanBrowserServer {
                 Ok(json(StatusCode::OK, &value))
             }
             Err(AuthError::Denied) => Ok(denied()),
-            Err(AuthError::Conflict | AuthError::StaleVersion) => Ok(json(
+            Err(AuthError::Conflict | AuthError::StaleVersion) => Ok(plan_changed()),
+            Err(e) => Err(e),
+        }
+    }
+    pub(super) async fn plan_conversations(
+        &self,
+        h: &SessionHandle,
+        p: &ProjectId,
+        c: &BrowserContext,
+    ) -> Result<Response<Body>, AuthError> {
+        match self.auth.plan_conversations(h, p, c).await? {
+            PlanConversationsRead::List(list) => {
+                let mut value = serde_json::to_value(list).map_err(|_| AuthError::Storage)?;
+                value["schema"] = serde_json::json!(1);
+                Ok(json(StatusCode::OK, &value))
+            }
+            PlanConversationsRead::Denied => Ok(denied()),
+        }
+    }
+    pub(super) async fn plan_conversation_archive(
+        &self,
+        h: &SessionHandle,
+        p: &ProjectId,
+        input: ArchiveInput,
+        c: &BrowserContext,
+    ) -> Result<Response<Body>, AuthError> {
+        if !input.confirm {
+            return Err(AuthError::InvalidInput);
+        }
+        match self
+            .auth
+            .archive_plan_conversation(h, p, &input.plan_id, input.version, input.archived, c)
+            .await
+        {
+            Ok(()) => Ok(json(
+                StatusCode::OK,
+                &serde_json::json!({"schema":1,"archived":input.archived}),
+            )),
+            Err(AuthError::Denied) => Ok(denied()),
+            Err(AuthError::StaleVersion) => Ok(plan_changed()),
+            Err(e) => Err(e),
+        }
+    }
+    pub(super) async fn plan_conversation_delete(
+        &self,
+        h: &SessionHandle,
+        p: &ProjectId,
+        input: DeleteInput,
+        c: &BrowserContext,
+    ) -> Result<Response<Body>, AuthError> {
+        if !input.confirm {
+            return Err(AuthError::InvalidInput);
+        }
+        match self
+            .auth
+            .delete_plan_draft(h, p, &input.plan_id, input.version, &input.fingerprint, c)
+            .await
+        {
+            Ok(()) => Ok(json(
+                StatusCode::OK,
+                &serde_json::json!({"schema":1,"deleted":true}),
+            )),
+            Err(AuthError::Denied) => Ok(denied()),
+            Err(AuthError::StaleVersion) => Ok(plan_changed()),
+            // An activated plan is frozen; it can only be archived.
+            Err(AuthError::Conflict) => Ok(json(
                 StatusCode::CONFLICT,
-                &serde_json::json!({"schema":1,"error":"plan_head_changed"}),
+                &serde_json::json!({"schema":1,"error":"plan_active"}),
             )),
             Err(e) => Err(e),
         }
@@ -70,9 +179,10 @@ impl HumanBrowserServer {
         &self,
         h: &SessionHandle,
         p: &ProjectId,
+        at: Option<(&str, u64)>,
         c: &BrowserContext,
     ) -> Result<Response<Body>, AuthError> {
-        match self.auth.plan_review(h, p, c).await? {
+        match self.auth.plan_review_at(h, p, at, c).await? {
             PlanReviewRead::Review(review) => {
                 let mut value = serde_json::to_value(review).map_err(|_| AuthError::Storage)?;
                 value["schema"] = serde_json::json!(1);

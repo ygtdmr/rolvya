@@ -52,6 +52,16 @@ The release job runs after existing repository, secret, Rust and frontend gates,
 
 `buildCandidateQualified` can describe a successfully sealed build. `offlineEvidenceComplete` and `offlineReleaseCandidateQualified` are described in the [offline candidate gate](#offline-candidate-gate). Live AWS/charging/email/PKI/off-host evidence has separate production requirements and explicit offline-protocol counterpart checks. Missing real provider proof alone cannot make a fully demonstrated offline simulator journey fail. `productionReleaseQualified` and `paidExecutionAuthorized` remain false; no imported report or configuration override can grant execution authority.
 
+### Local demo (preview only)
+
+`scripts/local-demo.sh` runs the same offline journey on the developer's machine and then keeps the service open for manual use at `https://localhost:9443` (`ROLVYA_DEMO_PORT` changes the port). It builds the web panel and both binaries in Docker as uid 1000, in the volumes `rolvya-demo-work` and `rolvya-demo-cargo`, and runs `rolvya-release offline-demo OFFLINE_BINARY WEB_DIR PORT` (feature `journey`).
+
+The demo installs from an empty disk and prints the sign-in details. It sets up two projects:
+- `project-o` runs the whole journey: consents, an activated plan, parallel work, one consented retry, verification and simulated pull requests.
+- `project-n` has a model connection grant but no plan, so the Owner can request a plan conversation there ([ADR 0050](../decisions/0050-plan-conversations.md)).
+
+Model, AWS, GitHub and charges are simulated; the certificate is self-signed for `localhost`. The demo is a preview, not evidence: it writes no report, and nothing it does counts toward any release check.
+
 ## Offline candidate gate
 
 RC-09 (Owner decisions of 2026-12-03, [#53](https://github.com/ygtdmr/rolvya/issues/53)). The distributed binary deliberately refuses `serve` and offline configuration, so it can never supply evidence for an offline release candidate. Each domain therefore has two checks:

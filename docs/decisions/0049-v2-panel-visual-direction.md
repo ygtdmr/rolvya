@@ -19,7 +19,7 @@ Owner instruction: Redesign the whole web panel visual layer from two reference 
    - A top bar holds the project switcher, the five section links, display settings and the account menu.
 2. This replaces ADR 0048's **Connected Control palette, layout and component look**. ADR 0048's delegation, its Elements-first rule, motion and reduced-motion rules, progressive CSS, Inter / IBM Plex Mono typography and external Lucide icons remain in force. Ordinary refinements still need no new Owner approval loop. Logo placement still does: every new logo placement is asked first.
 3. **Logo placement (Owner decision):**
-   - The top bar shows the mark followed by "Rolvya" in Inter. The dark theme uses the reversed mark.
+   - The top bar shows the same horizontal lockup as sign-in; the dark theme uses the reversed lockup. (Amended by the Owner on 2026-12-07: "login ekranındaki logoyu baz alalım". Before, the top bar showed the mark followed by "Rolvya" in Inter.)
    - Sign-in uses the horizontal lockup.
    - The favicon and the PWA manifest use the light app-icon tile.
    - The serif wordmark is reserved for the loading screen, README and social images, and email headers.

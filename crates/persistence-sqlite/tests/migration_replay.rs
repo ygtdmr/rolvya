@@ -49,7 +49,7 @@ async fn migrations_replay_reopen_and_consistent_snapshot_restore() {
             .fetch_one(&raw)
             .await
             .unwrap(),
-        28
+        29
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT sqlite_version()")
@@ -123,7 +123,7 @@ async fn failed_migration_rolls_back_ddl_and_data() {
     let f = Fixture::new().await;
     let raw = f.raw().await;
     let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(scripts.path().join("0029_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
+    std::fs::write(scripts.path().join("0030_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
     // Replay real migrations, then verify failing v29 executes and rolls back atomically.
     std::fs::write(
         scripts.path().join("0001_plan_store.sql"),
@@ -267,10 +267,15 @@ async fn failed_migration_rolls_back_ddl_and_data() {
         include_str!("../migrations/0028_activity_storage.sql"),
     )
     .unwrap();
+    std::fs::write(
+        scripts.path().join("0029_plan_conversations.sql"),
+        include_str!("../migrations/0029_plan_conversations.sql"),
+    )
+    .unwrap();
     let migrator = Migrator::new(scripts.path()).await.unwrap();
     let error = migrator.run(&raw).await.unwrap_err();
     assert!(
-        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 29)),
+        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 30)),
         "must execute the injected next migration, not reject migration metadata"
     );
     assert_eq!(
@@ -437,7 +442,7 @@ async fn real_v1_upgrade_preserves_projects_and_failed_v2_leaves_v1_intact() {
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            28
+            29
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM financial_events")
@@ -2189,7 +2194,7 @@ async fn v22_operations_upgrade_is_forward_only_and_injected_failure_preserves_a
 
 /// Removes what 0028 and 0027 added, so that they can be applied again on top of an
 /// older schema.
-const UNDO_KEK_ROTATION: &str = "DROP TABLE activity_storage_events; DROP TABLE activity_migrations; DROP TABLE activity_migration_objects; DROP TABLE activity_storage_targets; DROP TABLE activity_storage_proposals; DELETE FROM _sqlx_migrations WHERE version=28; DROP TRIGGER secret_version_kek; DROP TRIGGER human_factor_kek; DROP TRIGGER aws_protected_kek; DROP TRIGGER aws_verifier_bootstrap_kek; DROP TRIGGER aws_verifier_bootstrap_update; ALTER TABLE aws_verifier_bootstrap DROP COLUMN wrap_key_version; CREATE TRIGGER aws_verifier_bootstrap_update BEFORE UPDATE ON aws_verifier_bootstrap BEGIN SELECT RAISE(ABORT,'immutable verifier custody'); END; DROP TABLE controller_kek_versions; DELETE FROM _sqlx_migrations WHERE version=27;";
+const UNDO_KEK_ROTATION: &str = "DROP TABLE plan_conversations; DELETE FROM _sqlx_migrations WHERE version=29; DROP TABLE activity_storage_events; DROP TABLE activity_migrations; DROP TABLE activity_migration_objects; DROP TABLE activity_storage_targets; DROP TABLE activity_storage_proposals; DELETE FROM _sqlx_migrations WHERE version=28; DROP TRIGGER secret_version_kek; DROP TRIGGER human_factor_kek; DROP TRIGGER aws_protected_kek; DROP TRIGGER aws_verifier_bootstrap_kek; DROP TRIGGER aws_verifier_bootstrap_update; ALTER TABLE aws_verifier_bootstrap DROP COLUMN wrap_key_version; CREATE TRIGGER aws_verifier_bootstrap_update BEFORE UPDATE ON aws_verifier_bootstrap BEGIN SELECT RAISE(ABORT,'immutable verifier custody'); END; DROP TABLE controller_kek_versions; DELETE FROM _sqlx_migrations WHERE version=27;";
 #[tokio::test]
 async fn v26_kek_rotation_upgrade_preserves_host_records_and_rolls_back_failed_schema() {
     for fail in [false, true] {
@@ -2355,7 +2360,7 @@ async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 23 } else { 28 }
+            if fail { 23 } else { 29 }
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tasks")
@@ -2449,7 +2454,7 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 24 } else { 28 }
+            if fail { 24 } else { 29 }
         );
         assert_eq!(
             heartbeat_tables().fetch_one(&raw).await.unwrap(),
@@ -2543,11 +2548,11 @@ async fn v25_activity_checkpoint_upgrade_preserves_plans_and_rolls_back_failed_s
             .await
             .unwrap()
         };
-        assert_eq!(schema().await, if fail { (25, 0) } else { (28, 4) });
+        assert_eq!(schema().await, if fail { (25, 0) } else { (29, 4) });
         if fail {
             std::fs::write(&script, original).unwrap();
             run().await.unwrap();
-            assert_eq!(schema().await, (28, 4));
+            assert_eq!(schema().await, (29, 4));
         }
         let project = receipt.revision.key().project_id.as_str().to_owned();
         let digest = "a".repeat(64);

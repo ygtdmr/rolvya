@@ -351,3 +351,238 @@ async fn legacy_plan_authority_cannot_draft_or_activate_a_human_bound_project() 
     assert!(matches!(activated, Err(crate::StoreError::Forbidden)));
     assert_eq!(f.s.a.count("activation_events").await, 0);
 }
+
+impl Fixture {
+    async fn conversations(&self, s: &SessionTicket) -> Option<super::super::PlanConversations> {
+        match self
+            .s
+            .a
+            .auth
+            .plan_conversations(&s.handle, &self.project, &self.ctx(s, Operation::Read, 9))
+            .await
+            .unwrap()
+        {
+            super::super::PlanConversationsRead::List(l) => Some(l),
+            super::super::PlanConversationsRead::Denied => None,
+        }
+    }
+    async fn archive(&self, s: &SessionTicket, version: u64, on: bool) -> Result<(), AuthError> {
+        self.s
+            .a
+            .auth
+            .archive_plan_conversation(
+                &s.handle,
+                &self.project,
+                "main",
+                version,
+                on,
+                &self.ctx(s, Operation::Write, 10),
+            )
+            .await
+    }
+    async fn delete(&self, s: &SessionTicket, version: u64, fp: &str) -> Result<(), AuthError> {
+        self.s
+            .a
+            .auth
+            .delete_plan_draft(
+                &s.handle,
+                &self.project,
+                "main",
+                version,
+                fp,
+                &self.ctx(s, Operation::Write, 11),
+            )
+            .await
+    }
+    async fn review_at(&self, version: u64) -> PlanReview {
+        match self
+            .s
+            .a
+            .auth
+            .plan_review_at(
+                &self.owner.handle,
+                &self.project,
+                Some(("main", version)),
+                &self.ctx(&self.owner, Operation::Read, 12),
+            )
+            .await
+            .unwrap()
+        {
+            PlanReviewRead::Review(r) => *r,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn plan_conversations_keep_goals_archive_reversibly_and_delete_only_drafts() {
+    let mut f = Fixture::new().await;
+    planner(&mut f);
+    let first = f.draft(&f.owner).await.unwrap();
+    let second = f.draft(&f.owner).await.unwrap();
+    assert_eq!((first.version, second.version), (1, 2));
+    let list = f.conversations(&f.owner).await.unwrap();
+    assert!(list.can_draft && list.blocked.is_none() && !list.truncated);
+    let shown: Vec<_> = list
+        .conversations
+        .iter()
+        .map(|c| (c.version, c.state, c.head, c.archived, c.goal.as_deref()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (
+                2,
+                "draft",
+                true,
+                false,
+                Some("Deliver the reviewed synthetic goal")
+            ),
+            (
+                1,
+                "draft",
+                false,
+                false,
+                Some("Deliver the reviewed synthetic goal")
+            ),
+        ]
+    );
+    let events = |kind: &'static str| {
+        let f = &f;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM human_governance_events WHERE event=?",
+            )
+            .bind(kind)
+            .fetch_one(&f.s.a.store.pool)
+            .await
+            .unwrap()
+        }
+    };
+    // Archive is reversible, idempotent and recorded once per change.
+    f.archive(&f.owner, 1, true).await.unwrap();
+    f.archive(&f.owner, 1, true).await.unwrap();
+    assert!(f.conversations(&f.owner).await.unwrap().conversations[1].archived);
+    assert_eq!(events("plan_archived").await, 1);
+    f.archive(&f.owner, 1, false).await.unwrap();
+    assert!(!f.conversations(&f.owner).await.unwrap().conversations[1].archived);
+    assert_eq!(events("plan_unarchived").await, 1);
+    assert!(matches!(
+        f.archive(&f.owner, 7, true).await,
+        Err(AuthError::StaleVersion)
+    ));
+    // Deleting needs the exact draft; the head falls back to the newest version.
+    assert!(matches!(
+        f.delete(&f.owner, 2, &first.fingerprint).await,
+        Err(AuthError::StaleVersion)
+    ));
+    f.delete(&f.owner, 2, &second.fingerprint).await.unwrap();
+    assert_eq!(events("plan_draft_deleted").await, 1);
+    let review = f.review(&f.owner).await.unwrap().unwrap();
+    assert_eq!((review.version, review.head), (1, true));
+    assert_eq!(
+        review.goal.as_deref(),
+        Some("Deliver the reviewed synthetic goal")
+    );
+    assert_eq!(
+        scalar(&f, "SELECT count(*) FROM tasks WHERE version=2").await,
+        0
+    );
+    assert_eq!(
+        scalar(
+            &f,
+            "SELECT count(*) FROM plan_conversations WHERE version=2 AND goal IS NULL AND deleted_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    assert!(matches!(
+        f.delete(&f.owner, 2, &second.fingerprint).await,
+        Err(AuthError::StaleVersion)
+    ));
+    // A deleted version number is never reused.
+    let third = f.draft(&f.owner).await.unwrap();
+    assert_eq!(third.version, 3);
+    let older = f.review_at(1).await;
+    assert_eq!((older.state, older.head), ("draft", false));
+    // The active plan can be archived but never deleted, and blocks new drafts.
+    let a = activation(&third);
+    let id = f.prepare(&a).await;
+    f.prove(&id).await;
+    f.execute(&id, &a).await.unwrap();
+    assert!(matches!(
+        f.delete(&f.owner, 3, &third.fingerprint).await,
+        Err(AuthError::Conflict)
+    ));
+    assert!(
+        sqlx::query("UPDATE plan_conversations SET deleted_at=1,goal=NULL WHERE version=3")
+            .execute(&f.s.a.store.pool)
+            .await
+            .is_err(),
+        "the schema itself keeps an active plan's conversation"
+    );
+    f.archive(&f.owner, 3, true).await.unwrap();
+    let list = f.conversations(&f.owner).await.unwrap();
+    assert_eq!((list.can_draft, list.blocked), (false, Some("active_plan")));
+    assert_eq!(
+        (list.conversations[0].version, list.conversations[0].state),
+        (3, "active")
+    );
+    // An older draft beside the active plan can still be deleted; the head stays.
+    let v1 = f.review_at(1).await.fingerprint;
+    f.delete(&f.owner, 1, &v1).await.unwrap();
+    let review = f.review(&f.owner).await.unwrap().unwrap();
+    assert_eq!(
+        (review.version, review.state, review.head),
+        (3, "active", true)
+    );
+    // The panel snapshot now carries the goal the plan was requested with.
+    let snapshot =
+        f.s.a
+            .auth
+            .panel_snapshot(
+                &f.owner.handle,
+                &f.project,
+                &f.ctx(&f.owner, Operation::Read, 13),
+            )
+            .await
+            .unwrap();
+    assert_eq!(snapshot.project.goal, "Deliver the reviewed synthetic goal");
+    // Tombstones and conversations are never removed.
+    assert!(
+        sqlx::query("DELETE FROM plan_conversations")
+            .execute(&f.s.a.store.pool)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn only_the_owner_lists_archives_or_deletes_plan_conversations() {
+    let mut f = Fixture::new().await;
+    planner(&mut f);
+    let draft = f.draft(&f.owner).await.unwrap();
+    for (n, role) in [(2, ProjectRole::Editor), (3, ProjectRole::Viewer)] {
+        let member = f.account(n, true).await;
+        let t = f.invite(&member, role).await;
+        f.redeem(&member, &t).await.unwrap();
+        assert!(f.conversations(&member.session).await.is_none());
+        assert!(matches!(
+            f.archive(&member.session, 1, true).await,
+            Err(AuthError::Denied)
+        ));
+        assert!(matches!(
+            f.delete(&member.session, 1, &draft.fingerprint).await,
+            Err(AuthError::Denied)
+        ));
+    }
+    assert_eq!(f.s.a.count("plan_versions").await, 1);
+    assert_eq!(
+        scalar(
+            &f,
+            "SELECT count(*) FROM plan_conversations WHERE archived_at IS NOT NULL OR deleted_at IS NOT NULL"
+        )
+        .await,
+        0
+    );
+}

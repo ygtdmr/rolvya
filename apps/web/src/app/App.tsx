@@ -39,8 +39,8 @@ import { PlanActivation } from "../features/plan-activation";
 import { Button, EmptyState, Icon, Skeleton } from "../ui/kit";
 // The approved mark, hand-converted to SVG (assets/brand), served as separate
 // files. Light theme: original colours; dark theme: the reversed mark.
-import markUrl from "../../../../assets/brand/rolvya-mark.svg?url";
-import markReversedUrl from "../../../../assets/brand/rolvya-mark-reversed.svg?url";
+import lockupUrl from "../../../../assets/brand/rolvya-lockup.svg?url";
+import lockupReversedUrl from "../../../../assets/brand/rolvya-lockup-reversed.svg?url";
 
 const source = __DEMO__ ? demoSource : controllerSource;
 const NAV: { id: Section; key: MessageKey; icon: string }[] = [
@@ -175,21 +175,21 @@ function Panel({
             go("projects");
           }}
         >
+          {/* The same horizontal lockup as sign-in (Owner decision 2026-12-07). */}
           <img
             className="rv-mark rv-mark-light"
-            src={markUrl}
-            alt=""
-            width={26}
-            height={25}
+            src={lockupUrl}
+            alt="Rolvya"
+            width={94}
+            height={28}
           />
           <img
             className="rv-mark rv-mark-dark"
-            src={markReversedUrl}
-            alt=""
-            width={26}
-            height={25}
+            src={lockupReversedUrl}
+            alt="Rolvya"
+            width={94}
+            height={28}
           />
-          Rolvya
         </a>
         <WorkspaceSwitcher
           projects={projects}

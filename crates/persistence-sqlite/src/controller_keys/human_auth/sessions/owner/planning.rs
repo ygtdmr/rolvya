@@ -17,7 +17,7 @@ use rolvya_domain::{
 use rolvya_plan_validator::Limits;
 
 /// Fixed plan identifier for human-requested main plans.
-const MAIN_PLAN: &str = "main";
+pub(super) const MAIN_PLAN: &str = "main";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,6 +88,12 @@ pub struct PlanReview {
     pub version: u64,
     pub fingerprint: String,
     pub state: &'static str,
+    /// Whether this version is the project's current head; only the head draft
+    /// can be activated.
+    pub head: bool,
+    /// The Owner's goal for this version, when it was recorded (RC-10 plan
+    /// conversations). Never instructions to the controller.
+    pub goal: Option<String>,
     pub tasks: Vec<ReviewTask>,
     pub optimistic: ReviewCosts,
     pub expected: ReviewCosts,
@@ -155,6 +161,15 @@ impl HumanAuth {
                 | crate::StoreError::Conflict => AuthError::StaleVersion,
                 _ => AuthError::Denied,
             })?;
+        // The goal behind this version; a retried identical draft keeps its row.
+        sqlx::query("INSERT INTO plan_conversations(project_id,plan_id,version,goal,created_at) VALUES(?,?,?,?,?) ON CONFLICT(project_id,plan_id,version) DO NOTHING")
+            .bind(p.as_str())
+            .bind(revision.key().plan_id.as_str())
+            .bind(i64::try_from(revision.key().version.get()).map_err(|_| AuthError::Storage)?)
+            .bind(&request.goal)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
         self.governance_event(
             &mut tx,
             p,
@@ -192,6 +207,18 @@ impl HumanAuth {
         p: &ProjectId,
         c: &BrowserContext,
     ) -> Result<PlanReviewRead, AuthError> {
+        self.plan_review_at(h, p, None, c).await
+    }
+
+    /// Owner-only review of one stored version, the head when `at` is `None`.
+    /// A version that does not exist (or was deleted) reads as `NoPlan`.
+    pub async fn plan_review_at(
+        &self,
+        h: &SessionHandle,
+        p: &ProjectId,
+        at: Option<(&str, u64)>,
+        c: &BrowserContext,
+    ) -> Result<PlanReviewRead, AuthError> {
         let (mut tx, f, now) = self.browser_transaction(c, Operation::Read).await?;
         self.session_row(&mut tx, h, &f, now, false).await?;
         let s = match self
@@ -202,7 +229,25 @@ impl HumanAuth {
             Ok(_) | Err(AuthError::Denied) => return Ok(PlanReviewRead::Denied),
             Err(e) => return Err(e),
         };
-        let Some(key) = head_key(&mut tx, p).await? else {
+        let head = head_key(&mut tx, p).await?;
+        let key = match at {
+            None => head.clone(),
+            Some((plan, version)) => {
+                let key = PlanKey {
+                    project_id: p.clone(),
+                    plan_id: PlanId::new(plan).map_err(|_| AuthError::InvalidInput)?,
+                    version: PlanVersion::new(version).map_err(|_| AuthError::InvalidInput)?,
+                };
+                let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plan_versions WHERE project_id=? AND plan_id=? AND version=?)")
+                    .bind(p.as_str())
+                    .bind(key.plan_id.as_str())
+                    .bind(i64::try_from(version).map_err(|_| AuthError::InvalidInput)?)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                exists.then_some(key)
+            }
+        };
+        let Some(key) = key else {
             self.session_checkpoint(
                 c,
                 Operation::Read,
@@ -226,13 +271,24 @@ impl HumanAuth {
             }),
             _ => None,
         };
-        let review = review(
+        let goal: Option<String> = sqlx::query_scalar(
+            "SELECT goal FROM plan_conversations WHERE project_id=? AND plan_id=? AND version=?",
+        )
+        .bind(p.as_str())
+        .bind(key.plan_id.as_str())
+        .bind(i64::try_from(key.version.get()).map_err(|_| AuthError::Storage)?)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        let mut review = review(
             self.planning.mode(),
             &stored.content,
             stored.revision.fingerprint(),
             stored.active,
             budget,
         )?;
+        review.head = head.as_ref() == Some(&key);
+        review.goal = goal;
         self.session_checkpoint(
             c,
             Operation::Read,
@@ -285,26 +341,29 @@ async fn next_key(
         return Err(AuthError::Conflict);
     }
     let head = crate::head(tx, p).await.map_err(|_| AuthError::Denied)?;
-    let key = match &head {
-        Some(h) if h.key().plan_id.as_str() == MAIN_PLAN => PlanKey {
-            project_id: p.clone(),
-            plan_id: h.key().plan_id.clone(),
-            version: PlanVersion::new(
-                h.key()
-                    .version
-                    .get()
-                    .checked_add(1)
-                    .ok_or(AuthError::Unavailable)?,
-            )
-            .map_err(|_| AuthError::Unavailable)?,
-        },
-        // A different existing draft identity is never silently replaced.
-        Some(_) => return Err(AuthError::Conflict),
-        None => PlanKey {
-            project_id: p.clone(),
-            plan_id: PlanId::new(MAIN_PLAN).map_err(|_| AuthError::Storage)?,
-            version: PlanVersion::new(1).map_err(|_| AuthError::Storage)?,
-        },
+    // A different existing draft identity is never silently replaced.
+    if head
+        .as_ref()
+        .is_some_and(|h| h.key().plan_id.as_str() != MAIN_PLAN)
+    {
+        return Err(AuthError::Conflict);
+    }
+    // Past the highest stored or deleted version: a number is never reused.
+    let highest: i64 = sqlx::query_scalar(
+        "SELECT max(coalesce((SELECT max(version) FROM plan_versions WHERE project_id=?1 AND plan_id=?2),0),coalesce((SELECT max(version) FROM plan_conversations WHERE project_id=?1 AND plan_id=?2),0))",
+    )
+    .bind(p.as_str())
+    .bind(MAIN_PLAN)
+    .fetch_one(&mut **tx)
+    .await?;
+    let next = u64::try_from(highest)
+        .map_err(|_| AuthError::Storage)?
+        .checked_add(1)
+        .ok_or(AuthError::Unavailable)?;
+    let key = PlanKey {
+        project_id: p.clone(),
+        plan_id: PlanId::new(MAIN_PLAN).map_err(|_| AuthError::Storage)?,
+        version: PlanVersion::new(next).map_err(|_| AuthError::Unavailable)?,
     };
     Ok((head, key))
 }
@@ -379,6 +438,8 @@ fn review(
         version: plan.key.version.get(),
         fingerprint: fingerprint.to_owned(),
         state: if active { "active" } else { "draft" },
+        head: false,
+        goal: None,
         tasks,
         optimistic: ReviewCosts::from(&optimistic)?,
         expected: ReviewCosts::from(&expected)?,

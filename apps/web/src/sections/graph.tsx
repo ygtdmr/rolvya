@@ -523,8 +523,7 @@ export function Canvas(props: CanvasProps) {
             onMoveEnd={onMoveEnd}
             minZoom={0.25}
             maxZoom={2.6}
-            proOptions={{ hideAttribution: false }}
-            attributionPosition="bottom-center"
+            proOptions={{ hideAttribution: true }}
           >
             <Background
               variant={BackgroundVariant.Dots}

@@ -7,7 +7,7 @@ import { review } from "../testing/plan-review";
 import { humanSession } from "../auth/session";
 import { PlanActivation } from "./plan-activation";
 
-// Phone-width: the accessible hierarchy renders without the React Flow canvas.
+// Every media query matches, so reduced motion applies and nothing animates.
 beforeEach(() =>
   vi.stubGlobal("matchMedia", () => ({
     matches: true,
@@ -36,8 +36,10 @@ it("shows the exact frozen revision and never activates from a demo build", asyn
     await screen.findByRole("region", { name: "Frozen plan under review" }),
   ).toBeVisible();
   expect(screen.getAllByText("a".repeat(64)).length).toBeGreaterThan(0);
-  // Hierarchy alternative is always present; groups and dependencies distinct.
-  expect(screen.getAllByText("Deliver the goal").length).toBeGreaterThan(0);
+  // React Flow renders its node labels after it initializes, so wait for them.
+  expect(
+    (await screen.findAllByText("Deliver the goal")).length,
+  ).toBeGreaterThan(0);
   expect(
     screen.getByRole("table", {
       name: "Estimated cost scenarios",

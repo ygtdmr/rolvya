@@ -231,6 +231,14 @@ impl HumanAuth {
         let fingerprint: String = plan.try_get("fingerprint")?;
         // Enforce the panel budget before SQLx materializes definition strings.
         // length(BLOB) measures bytes; substr(TEXT) would only bound characters.
+        // RC-10: the goal the Owner requested this plan with, when recorded.
+        let goal: String = sqlx::query_scalar("SELECT goal FROM plan_conversations WHERE project_id=? AND plan_id=? AND version=? AND goal IS NOT NULL")
+            .bind(p.as_str())
+            .bind(&plan_id)
+            .bind(version)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_default();
         let bounds=sqlx::query("SELECT count(*) AS n,coalesce(max(length(CAST(definition AS BLOB))),0) AS maximum,coalesce(sum(length(CAST(definition AS BLOB))),0) AS total FROM tasks WHERE project_id=? AND plan_id=? AND version=?").bind(p.as_str()).bind(&plan_id).bind(version).fetch_one(&mut *tx).await?;
         resource_bounds(
             bounds.try_get("n")?,
@@ -410,7 +418,7 @@ impl HumanAuth {
             project: PanelProjectIdentity {
                 id: p.as_str().to_owned(),
                 name: p.as_str().to_owned(),
-                goal: String::new(),
+                goal,
                 repository: None,
                 repository_id: None,
             },

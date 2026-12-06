@@ -2,9 +2,24 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## v2 web panel integration (2026-12-06; branch, not merged)
+## Plan conversations, top bar lockup and local demo (2026-12-07; branch, not merged)
 
-Branch `codex/frontend-v2-projects`. The Owner-approved v2 visual direction ([ADR 0049](../decisions/0049-v2-panel-visual-direction.md)) replaces the panel's visual layer in `apps/web/`. The data core is unchanged: API client, SSE, session, exact-action logic, routes and the demo source. See [panel implementation](../development/connected-control-panel.md#v2-integration-2026-12-06).
+Owner decisions of 2026-12-07 after using the local demo ([ADR 0050](../decisions/0050-plan-conversations.md)): conversation management in the Projects panel means **plan conversations**, and a new plan stays refused in a project with an active plan.
+
+- Migration `0029_plan_conversations.sql` records each plan version's goal (at most 1024 bytes), creation time, archive and deletion. Triggers keep a deleted row final, never rewrite a goal except by deletion, and refuse to mark an active plan deleted.
+- New Owner-only routes: `GET …/plan/conversations`, `POST …/plan/conversations/archive`, `POST …/plan/conversations/delete` (exact fingerprint and `confirm`), and `GET …/plan/review/{planId}/{version}`. Archive is reversible and writes `plan_archived`/`plan_unarchived`. Delete removes only a never-activated draft, keeps a tombstone so its version number is never reused, and writes `plan_draft_deleted`. An active plan answers `409 plan_active`.
+- The snapshot's `project.goal` now carries the active plan's recorded goal; before, it was always empty and the panel drew an empty bubble.
+- Panel: the plan review shows the conversation list beside the plan (new plan, current/archived tabs, archive, restore, delete with confirmation). Earlier drafts open read-only; only the head draft can be activated. In an active project, "New plan" is disabled with its reason, and the list opens from the project panel.
+- Logo (Owner decision 2026-12-07, [ADR 0049](../decisions/0049-v2-panel-visual-direction.md) amended): the top bar now shows the sign-in horizontal lockup, reversed in the dark theme, instead of the mark followed by "Rolvya" in Inter. The mark files are no longer shipped in the browser distribution.
+- Demo fixes from Owner screenshots: the React Flow attribution is hidden, an empty goal is no longer drawn, and the account menu buttons have full-width styling.
+- `scripts/local-demo.sh` and `rolvya-release offline-demo` run the offline journey locally and keep the service open, with a second project without a plan ([local demo](../development/release-candidate-validation.md#local-demo-preview-only)).
+- Plan-version supersession stays open ([#97](https://github.com/ygtdmr/rolvya/issues/97)); it is not implemented.
+
+Not done: physical-device and screen-reader certification of the list. Spend: none.
+
+## v2 web panel integration (2026-12-06; merged in PR #96 at `c824763`)
+
+The Owner-approved v2 visual direction ([ADR 0049](../decisions/0049-v2-panel-visual-direction.md)) replaces the panel's visual layer in `apps/web/`. The data core is unchanged: API client, SSE, session, exact-action logic, routes and the demo source. See [panel implementation](../development/connected-control-panel.md#v2-integration-2026-12-06).
 
 - New shell (top bar, project switcher, display settings, account menu and page, status bar, toast) and sign-in (password, email link or code, authenticator, recovery code). The five sections read the real snapshot. The old `ui/`, `features/` views, `graph/` and stylesheets are removed.
 - Brand SVGs from `assets/brand/` ship as separate, byte-checked files; the favicon and manifest icon are the Owner-approved app-icon tile. Turkish, German, Spanish and Japanese catalogs load on demand (563 keys each). See the [artifact contract](../architecture/web-platform-artifact-and-capability-contract.md#implemented-distribution-2026-12-06).
@@ -16,9 +31,9 @@ Branch `codex/frontend-v2-projects`. The Owner-approved v2 visual direction ([AD
 
 Local evidence (Docker, non-root uid 1000): see the PR. Not done: physical-device and screen-reader certification (PROD-07), raster icons, CI browser engines other than Chromium. Spend: none.
 
-## PROD-01 host checks and certificate renewal (2026-12-06; branch, not merged)
+## PROD-01 host checks and certificate renewal (2026-12-06; merged in PR #95 at `10331ca`)
 
-Branch `codex/prod-01-tls-storage`, for [#54](https://github.com/ygtdmr/rolvya/issues/54). [Public TLS and qualified storage](../operations/public-tls-and-storage.md) is the runbook.
+For [#54](https://github.com/ygtdmr/rolvya/issues/54). [Public TLS and qualified storage](../operations/public-tls-and-storage.md) is the runbook.
 
 - `check-tls CONFIG` verifies the configured DER chain and key as `serve` would: host name, validity, public WebPKI chain, and a private key that matches the leaf. It opens no database or listener, and it reports `valid_until`, the earliest expiry in the chain, found by a binary search over verification times. It also reports `remaining_seconds` and `renewal_due` (30 days or less). Private roots stay refused.
 - `qualify-storage CONFIG` reports, for the database, custody, scratch, backup destination and backup-key directories, the filesystem type and mount options from `/proc/self/mountinfo` and the recognized persistent type. It refuses `ro`/`nobarrier`/`barrier=0` and times a durable publication with readback. It also commits to a WAL-mode SQLite database with `synchronous=FULL` and checks its integrity. `power_loss_verified` is always false: the provider's storage guarantee must be recorded separately.

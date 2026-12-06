@@ -15,6 +15,8 @@ export function review(): Record<string, unknown> {
     version: 1,
     fingerprint: "a".repeat(64),
     state: "draft",
+    head: true,
+    goal: "Deliver the reviewed goal",
     tasks: [
       {
         id: "group-g",
@@ -60,5 +62,37 @@ export function review(): Record<string, unknown> {
     expected: costs,
     pessimistic: costs,
     budget: { version: 1, currency: "USD", ceiling: "100", headroom: "100" },
+  };
+}
+
+/** RC-10 conversation list fixture, shaped like the controller response. */
+export function conversations(): Record<string, unknown> {
+  return {
+    schema: 1,
+    canDraft: true,
+    blocked: null,
+    truncated: false,
+    conversations: [
+      {
+        planId: "main",
+        version: 2,
+        fingerprint: "a".repeat(64),
+        state: "draft",
+        head: true,
+        goal: "Deliver the reviewed goal",
+        createdAt: "2026-12-07T10:00:00Z",
+        archived: false,
+      },
+      {
+        planId: "main",
+        version: 1,
+        fingerprint: "b".repeat(64),
+        state: "draft",
+        head: false,
+        goal: null,
+        createdAt: null,
+        archived: true,
+      },
+    ],
   };
 }

@@ -7,6 +7,14 @@ import { layout as computeLayout, type LayoutMode } from "./layout";
 import { Canvas, Icon, StatusMark, kindIcon } from "./graph";
 import { useFormat, useT, type MessageKey } from "../i18n/locale";
 import { reducedMotion } from "../platform/motion";
+import {
+  Conversations,
+  sameConversation,
+  type ConversationKey,
+} from "../features/conversations";
+import type { PlanReview } from "../api/plan";
+import { humanSession } from "../auth/session";
+import { Notice, Skeleton } from "../ui/kit";
 
 const STEP_MS = 520;
 const REVEAL_START = 600;
@@ -292,6 +300,13 @@ function PlanPanel(props: {
       />
     ) : null;
   };
+  const [conversations, setConversations] = useState(false);
+  const [peek, setPeek] = useState<ConversationKey | null>(null);
+  const owner = props.snapshot.role === "owner";
+  const active: ConversationKey = {
+    planId: view.plan.id,
+    version: view.plan.version,
+  };
   const leaves = view.tasks.filter((x) => x.kind === "leaf");
   const groups = view.tasks.filter((x) => x.kind === "group");
   const fp = view.plan.fingerprint;
@@ -336,90 +351,130 @@ function PlanPanel(props: {
     <section className="rv-panel" aria-label={view.project.name}>
       <header className="rv-panel-head">
         <ProjectMenu snapshot={props.snapshot} onCosts={props.onCosts} />
-        <button
-          className="rv-icon-button"
-          aria-label={t("panel.collapse")}
-          onClick={props.onClose}
-        >
-          <Icon name="x" />
-        </button>
-      </header>
-      <div className="rv-thread">
-        <p className="rv-bubble">{view.project.goal}</p>
-        {reading || recordOpen ? (
-          <div className="rv-steps">
+        <div className="rv-panel-tools">
+          {owner && (
             <button
-              className="rv-steps-toggle"
-              onClick={() => !reading && setRecordOpen(false)}
-              aria-expanded
+              className="rv-icon-button"
+              aria-label={t("conv.open")}
+              title={t("conv.title")}
+              aria-pressed={conversations}
+              onClick={() => {
+                setConversations((open) => !open);
+                setPeek(null);
+              }}
             >
-              {t("panel.record")}
-              <Icon name="chevron-down" />
+              <Icon name="messages-square" />
             </button>
-            {record.map((s, i) =>
-              i > linesDone ? null : (
-                <div
-                  className="rv-step"
-                  key={s.label}
-                  data-state={i < linesDone ? "done" : "active"}
-                >
-                  <div className="rv-step-title">
-                    <span className="rv-step-mark" aria-hidden="true" />
-                    {s.label}
-                  </div>
-                  <pre>
-                    <code>{s.code}</code>
-                  </pre>
-                </div>
-              ),
-            )}
-          </div>
-        ) : (
+          )}
           <button
-            className="rv-steps-toggle"
-            aria-expanded={false}
-            onClick={() => setRecordOpen(true)}
+            className="rv-icon-button"
+            aria-label={t("panel.collapse")}
+            onClick={props.onClose}
           >
-            {t("panel.record")}
-            <Icon name="chevron-right" />
+            <Icon name="x" />
           </button>
-        )}
-        {props.tokens.length > 0 && (
-          <div className="rv-answer" data-streaming={props.streaming}>
-            <p>
-              {props.tokens.map((s, i) =>
-                "task" in s ? (
-                  <span key={i}> {chip(s.task)} </span>
-                ) : (
-                  <Bold key={i} text={s.text} />
+        </div>
+      </header>
+      {conversations ? (
+        <div className="rv-thread rv-thread-conv">
+          {peek ? (
+            <DraftPeek
+              project={props.snapshot.project.id}
+              target={peek}
+              onBack={() => setPeek(null)}
+            />
+          ) : (
+            <Conversations
+              project={props.snapshot.project.id}
+              selected={active}
+              onNew={() => undefined}
+              onSelect={(c) => {
+                if (sameConversation(c, active)) setConversations(false);
+                else setPeek({ planId: c.planId, version: c.version });
+              }}
+            />
+          )}
+        </div>
+      ) : (
+        <div className="rv-thread">
+          {view.project.goal.trim() && (
+            <p className="rv-bubble">{view.project.goal}</p>
+          )}
+          {reading || recordOpen ? (
+            <div className="rv-steps">
+              <button
+                className="rv-steps-toggle"
+                onClick={() => !reading && setRecordOpen(false)}
+                aria-expanded
+              >
+                {t("panel.record")}
+                <Icon name="chevron-down" />
+              </button>
+              {record.map((s, i) =>
+                i > linesDone ? null : (
+                  <div
+                    className="rv-step"
+                    key={s.label}
+                    data-state={i < linesDone ? "done" : "active"}
+                  >
+                    <div className="rv-step-title">
+                      <span className="rv-step-mark" aria-hidden="true" />
+                      {s.label}
+                    </div>
+                    <pre>
+                      <code>{s.code}</code>
+                    </pre>
+                  </div>
                 ),
               )}
-            </p>
-            {answerDone && (
-              <div className="rv-sections">
-                {sections.map((g) => (
-                  <div key={g.key}>
-                    <h4>{g.title}</h4>
-                    {g.items.map((task) => (
-                      <div className="rv-row" key={task.id}>
-                        <span className="rv-muted">
-                          {t(`kind.${task.kind}` as MessageKey)}
-                        </span>
-                        {chip(task.id)}
-                        <span className="rv-status" data-status={task.status}>
-                          <StatusMark status={task.status} />
-                          {t(`status.${task.status}` as MessageKey)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-                <p className="rv-muted">{t("panel.footer")}</p>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+            </div>
+          ) : (
+            <button
+              className="rv-steps-toggle"
+              aria-expanded={false}
+              onClick={() => setRecordOpen(true)}
+            >
+              {t("panel.record")}
+              <Icon name="chevron-right" />
+            </button>
+          )}
+          {props.tokens.length > 0 && (
+            <div className="rv-answer" data-streaming={props.streaming}>
+              <p>
+                {props.tokens.map((s, i) =>
+                  "task" in s ? (
+                    <span key={i}> {chip(s.task)} </span>
+                  ) : (
+                    <Bold key={i} text={s.text} />
+                  ),
+                )}
+              </p>
+              {answerDone && (
+                <div className="rv-sections">
+                  {sections.map((g) => (
+                    <div key={g.key}>
+                      <h4>{g.title}</h4>
+                      {g.items.map((task) => (
+                        <div className="rv-row" key={task.id}>
+                          <span className="rv-muted">
+                            {t(`kind.${task.kind}` as MessageKey)}
+                          </span>
+                          {chip(task.id)}
+                          <span className="rv-status" data-status={task.status}>
+                            <StatusMark status={task.status} />
+                            {t(`status.${task.status}` as MessageKey)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                  <p className="rv-muted">{t("panel.footer")}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <footer className="rv-panel-foot">
         <p>
           <Icon name="lock" />
@@ -443,4 +498,74 @@ function PlanPanel(props: {
 function Bold({ text }: { text: string }) {
   const parts = text.split("**");
   return <>{parts.map((p, i) => (i % 2 ? <strong key={i}>{p}</strong> : p))}</>;
+}
+
+/**
+ * RC-10: a read-only look at an earlier draft beside the active plan. It can
+ * never be activated from here; supersession is not implemented.
+ */
+function DraftPeek(props: {
+  project: string;
+  target: ConversationKey;
+  onBack: () => void;
+}) {
+  const t = useT();
+  const [review, setReview] = useState<PlanReview | null | "failed">(null);
+  const [loaded, setLoaded] = useState(false);
+  const { project, target } = props;
+  useEffect(() => {
+    let live = true;
+    setLoaded(false);
+    humanSession
+      .planReviewAt(project, target.planId, target.version)
+      .then((r) => live && setReview(r))
+      .catch(() => live && setReview("failed"))
+      .finally(() => live && setLoaded(true));
+    return () => {
+      live = false;
+    };
+  }, [project, target]);
+  return (
+    <div className="rv-peek">
+      <button className="rv-steps-toggle" onClick={props.onBack}>
+        <Icon name="arrow-left" />
+        {t("conv.back")}
+      </button>
+      {!loaded ? (
+        <Skeleton label={t("conv.loading")} />
+      ) : review === "failed" ? (
+        <Notice tone="fail" role="alert">
+          {t("conv.failed")}
+        </Notice>
+      ) : review === null ? (
+        <p className="rv-muted">{t("conv.gone")}</p>
+      ) : (
+        <>
+          <p className="rv-bubble" data-missing={review.goal === null}>
+            {review.goal ?? t("conv.noGoal")}
+          </p>
+          <p className="rv-muted">
+            {t("conv.meta", {
+              v: review.version,
+              state: t(review.head ? "conv.state.head" : "conv.state.draft"),
+            })}
+          </p>
+          <Notice tone="wait" role="status">
+            {t("conv.peek.note")}
+          </Notice>
+          <h4>{t("conv.peek.tasks", { n: review.tasks.length })}</h4>
+          <ul className="rv-peek-tasks">
+            {review.tasks.map((task) => (
+              <li key={task.id}>
+                <span className="rv-muted">
+                  {t(`kind.${task.kind}` as MessageKey)}
+                </span>
+                <span>{task.title}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
 }

@@ -319,6 +319,65 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
   await expect(
     page.getByRole("region", { name: "Frozen plan under review" }),
   ).toBeVisible();
+  // RC-10 plan conversations: the request and its goal are listed.
+  const conversations = page.getByRole("complementary", {
+    name: "Plan conversations",
+  });
+  const row = (goal: string) =>
+    conversations.getByRole("listitem").filter({ hasText: goal });
+  await expect(row("Deliver the reviewed goal")).toContainText(
+    "v1 · Current draft",
+  );
+  // A new plan request becomes the current draft; the first stays listed.
+  await conversations.getByRole("button", { name: "New plan" }).click();
+  await page.getByLabel("Planning goal").fill("Second reviewed goal");
+  await page
+    .getByRole("checkbox", { name: /Request a new frozen draft/ })
+    .check();
+  await page.getByRole("button", { name: "Request frozen plan" }).click();
+  await expect(
+    page.getByText("Plan v2 · draft", { exact: true }),
+  ).toBeVisible();
+  await expect(row("Second reviewed goal")).toContainText("v2 · Current draft");
+  await expect(row("Deliver the reviewed goal")).toContainText(
+    "v1 · Earlier draft",
+  );
+  // An earlier draft opens read-only: only the current draft can be activated.
+  await row("Deliver the reviewed goal").getByRole("button").first().click();
+  await expect(
+    page.getByText(/Only the current draft can be activated/),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("checkbox", { name: /I reviewed this exact project/ }),
+  ).toBeDisabled();
+  // Archive is reversible.
+  await row("Deliver the reviewed goal")
+    .getByRole("button", { name: "Archive" })
+    .click();
+  await expect(row("Deliver the reviewed goal")).toHaveCount(0);
+  await conversations.getByRole("tab", { name: "Archived" }).click();
+  await row("Deliver the reviewed goal")
+    .getByRole("button", { name: "Restore from archive" })
+    .click();
+  await expect(row("Deliver the reviewed goal")).toHaveCount(0);
+  await conversations.getByRole("tab", { name: "Conversations" }).click();
+  // Deleting the current draft needs a confirmation; the first becomes current.
+  await row("Second reviewed goal")
+    .getByRole("button", { name: "Delete draft" })
+    .click();
+  await expect(row("Second reviewed goal")).toContainText(
+    "Delete this draft permanently?",
+  );
+  await row("Second reviewed goal")
+    .getByRole("button", { name: "Delete draft" })
+    .click();
+  await expect(row("Second reviewed goal")).toHaveCount(0);
+  await expect(row("Deliver the reviewed goal")).toContainText(
+    "v1 · Current draft",
+  );
+  await expect(
+    page.getByText("Plan v1 · draft", { exact: true }),
+  ).toBeVisible();
   const review = await page.evaluate(async () =>
     (await fetch("/api/control/v1/projects/project-b/plan/review")).json(),
   );
@@ -363,6 +422,28 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
     (await fetch("/api/control/v1/projects/project-b/snapshot")).json(),
   );
   expect(JSON.stringify(snapshot)).toContain(review.fingerprint);
+  // The panel shows the recorded goal and lists the active plan's conversation;
+  // a new plan cannot be requested beside an active plan.
+  await expect(
+    page.locator(".rv-bubble", { hasText: "Deliver the reviewed goal" }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Show plan conversations", exact: true })
+    .click();
+  await expect(row("Deliver the reviewed goal")).toContainText(
+    "v1 · Active plan",
+  );
+  await expect(
+    row("Deliver the reviewed goal").getByRole("button", {
+      name: "Delete draft",
+    }),
+  ).toHaveCount(0);
+  await expect(
+    conversations.getByRole("button", { name: "New plan" }),
+  ).toBeDisabled();
+  await expect(
+    conversations.getByText(/Replacing an active plan is not available yet/),
+  ).toBeVisible();
   // A second draft after activation is refused.
   expect(
     await page.evaluate(

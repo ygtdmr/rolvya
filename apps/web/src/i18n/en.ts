@@ -663,6 +663,48 @@ export const en = {
   "ws.yours": "Your projects",
   "canvas.labelDraft": "Draft plan {plan}",
   "canvas.draft": "draft · under review",
+  "conv.title": "Plan conversations",
+  "conv.open": "Show plan conversations",
+  "conv.new": "New plan",
+  "conv.blocked.active_plan":
+    "This project already has an active plan. Replacing an active plan is not available yet.",
+  "conv.blocked.other_plan":
+    "Another plan is pending in this project, so a new plan cannot be requested.",
+  "conv.tab.current": "Conversations",
+  "conv.tab.archived": "Archived",
+  "conv.empty": "No plan conversations yet.",
+  "conv.emptyArchived": "Nothing is archived.",
+  "conv.noGoal": "Goal not recorded",
+  "conv.state.active": "Active plan",
+  "conv.state.head": "Current draft",
+  "conv.state.draft": "Earlier draft",
+  "conv.meta": "v{v} · {state}",
+  "conv.archive": "Archive",
+  "conv.unarchive": "Restore from archive",
+  "conv.delete": "Delete draft",
+  "conv.delete.confirm":
+    "Delete this draft permanently? The activity history keeps a record that it existed.",
+  "conv.cancel": "Cancel",
+  "conv.actions": "Actions for {goal}",
+  "conv.failed": "Plan conversations could not be loaded.",
+  "conv.retry": "Try again",
+  "conv.changed":
+    "This conversation changed meanwhile. The list was refreshed.",
+  "conv.activeKept": "An activated plan cannot be deleted. You can archive it.",
+  "conv.actionFailed": "The change was not confirmed. Nothing was changed.",
+  "conv.ownerOnly": "Only the project Owner can see plan conversations.",
+  "conv.demo":
+    "Plan conversations come from the controller and are not part of this demo.",
+  "conv.back": "Back to the active plan",
+  "conv.peek.note":
+    "This draft was never activated. Drafts cannot be activated while the project has an active plan.",
+  "conv.peek.tasks": "{n} tasks in this draft",
+  "conv.stale":
+    "Only the current draft can be activated. Request a new plan to continue from this goal.",
+  "conv.gone": "This conversation no longer exists.",
+  "conv.truncated": "Only the newest 200 conversations are shown.",
+  "conv.loading": "Loading plan conversations",
+  "conv.goalLabel": "Goal",
 };
 export type MessageKey = keyof typeof en;
 export type Messages = Record<MessageKey, string>;
