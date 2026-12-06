@@ -359,7 +359,22 @@ impl HostOperator {
     }
 }
 /// Read-only schema, FK and complete per-table inventory. Data stays in encrypted manifests.
+/// The migration history must equal this build's embedded migrations exactly.
 pub(super) async fn inventory(path: &Path) -> Result<(i64, Vec<TableInventory>), OperationError> {
+    inventory_with(path, false).await
+}
+/// As [`inventory`], but also accepts a strict prefix of the embedded migrations: a
+/// database written by an earlier controller. Every recorded migration must still match
+/// this build's version and checksum and must have succeeded; a newer schema is refused.
+pub(super) async fn older_inventory(
+    path: &Path,
+) -> Result<(i64, Vec<TableInventory>), OperationError> {
+    inventory_with(path, true).await
+}
+async fn inventory_with(
+    path: &Path,
+    older: bool,
+) -> Result<(i64, Vec<TableInventory>), OperationError> {
     super::files::bounded_file(path, MAX_BACKUP_BYTES)?;
     let mut c = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(path)
@@ -382,7 +397,9 @@ pub(super) async fn inventory(path: &Path) -> Result<(i64, Vec<TableInventory>),
         sqlx::query("SELECT version,checksum,success FROM _sqlx_migrations ORDER BY version")
             .fetch_all(&mut c)
             .await?;
-    if migrations.len() != crate::MIGRATOR.iter().count()
+    let known = crate::MIGRATOR.iter().count();
+    if migrations.len() > known
+        || (!older && migrations.len() != known)
         || migrations.iter().zip(crate::MIGRATOR.iter()).any(|(r, m)| {
             r.get::<i64, _>("version") != m.version
                 || r.get::<Vec<u8>, _>("checksum") != m.checksum.as_ref()

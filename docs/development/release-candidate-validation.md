@@ -1,5 +1,5 @@
 ---
-status: Implemented build tooling, installed offline journey and CI offline candidate assessment; offline qualification needs the Owner's human review and RC tag
+status: Implemented build tooling, installed offline journey and CI offline candidate assessment; offline release candidate v0.1.0-rc.1 tagged on the Owner's instruction (human review waived)
 ---
 
 # Release candidate validation
@@ -94,7 +94,7 @@ Limits: the environment of a CI job is the trust root, as for **Required checks*
 | Dependency advisories | Dependabot #1 (`aws-smithy-json`) is patched; `rsa` is a lock-only reviewed exception; bundled SQLite RUSTSEC-2026-0459 is an Owner-approved exception until an upstream SQLx release. CI runs `cargo audit` in **Dependency audit**. See [dependency advisories](dependency-advisories.md). |
 | CI/CodeQL | Only exact-head completed analyses count; skipped/missing jobs do not pass. |
 | Artifact reproducibility | Independent clean-target rebuild and complete byte comparison are required, not two cache hits. |
-| Browser/accessibility | Four-file CSP/PWA/browser gates remain; final icons, physical devices and manual screen-reader certification are outstanding. |
+| Browser/accessibility | Four-file CSP/PWA/browser gates remain; final icons, physical devices and manual screen-reader certification are outstanding. The protocol is [device and screen-reader certification](device-and-screen-reader-certification.md); no run is recorded. |
 | Production operations | The project activity archive with signed checkpoints exists over local storage only (RC-06); the Owner chooses among allowed archive targets and approves resumable, bounded migration of its history, over local directories only (RC-07); the KEK rotates with retained versions (RC-08). Lawful expiry, source cleanup and independently protected or paid storage are not implemented; routine protected smoke requires Owner re-verification. |
 
-Next dependency: the Owner's explicit decision to create the RC tag; the human security review ([#86](https://github.com/ygtdmr/rolvya/issues/86)) was waived by the Owner. Production evidence from the distributed binary stays required. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.
+Offline release candidate: on 2026-12-06 the Owner explicitly instructed the creation of the annotated tag `v0.1.0-rc.1` on `1b730b1` (main CI run `47363015262`, `offlineEvidenceComplete` true); the human security review ([#86](https://github.com/ygtdmr/rolvya/issues/86)) was waived by the Owner, not performed. No GitHub Release exists. Next dependencies are the production gates of [#62](https://github.com/ygtdmr/rolvya/issues/62). Production evidence from the distributed binary stays required. Real identity, mail, PKI, off-host storage, provider/IAM and financial qualification require separate authentic authorization/evidence. No live operation is authorized by this tooling.

@@ -244,3 +244,4 @@ Use explicit labels: **Approved**, **Proposed**, **Open**, **Implemented**, **Ve
 - [Activity archive and audit checkpoints](development/activity-archive.md) — RC-06 copied project activity, signed checkpoints outside SQLite, verification and Owner retrieval.
 - [Activity archive storage targets and migration](operations/activity-storage-migration.md) — RC-07 Owner-chosen targets, resumable bounded migration, budget pauses and integrity blocks.
 - [Offline-validation profile](development/offline-validation-profile.md) — RC-04 separate offline binary, two-way configuration refusal, offline planner/runtime/verifier, host credential intake with Owner consent, first task admission.
+- [Physical-device and screen-reader certification](development/device-and-screen-reader-certification.md) — PROD-07 protocol: final icons from the Owner master, device install/offline runs, VoiceOver/TalkBack/NVDA pass and report template; no run recorded yet.

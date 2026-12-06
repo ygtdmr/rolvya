@@ -49,7 +49,8 @@ export function BudgetApproval({
     <div className="rv-section-stack" data-ui="budget-approval">
       {!active && (
         <p role="status">
-          Revalidating current project authority. Approval commands are paused.
+          Revalidating current project authority. Approval commands are paused
+          and resume when the snapshot is current; nothing was submitted.
         </p>
       )}
       <p className="rv-note">
@@ -135,7 +136,8 @@ export function BudgetApproval({
         </>
       )}
       {message && <p role={uncertain ? "alert" : "status"}>{message}</p>}
-      {!allowed && (
+      {/* A revalidation pause is announced above; it is not a missing permission (#92). */}
+      {!allowed && active && (
         <p className="rv-note">
           This is a read-only preview. A current authenticated Owner and the
           trusted browser command adapter are required.

@@ -89,7 +89,7 @@ Kits in the earlier format (version 1 only) stay readable. If an older backup is
 
 Keep kits and backups together by key version. If a retired key file is missing or damaged, `export-kit` fails, because the new kit would silently lose older backups.
 
-An older limit still applies: a backup restores only with a controller whose schema matches exactly. A backup from before migration 0027 needs the earlier controller version.
+A backup from an earlier schema, for example one taken before migration 0027, restores with the current controller ([#91](https://github.com/ygtdmr/rolvya/issues/91)). `restore-db` migrates it forward before activation; see [controller installation](controller-installation.md). The matching kit is still required. A backup from a newer controller is refused: downgrade restores are not supported.
 
 ## Evidence
 
