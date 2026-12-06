@@ -107,7 +107,7 @@
   --tok-l: #a26300;
   --tok-r: #0a7366;
   --tok-s: #3b3b46;
-  --focus: #2f6fe0;
+  --focus: #2a63cc;
 }
 
 * {
@@ -544,10 +544,10 @@ kbd {
   line-height: 20px;
   color: var(--muted);
   transform-origin: 0 0;
+  /* Colour switches at once: interpolating grey to blue passes below 4.5:1. */
   transition:
     translate 0.18s var(--ease),
-    scale 0.18s var(--ease),
-    color 0.18s;
+    scale 0.18s var(--ease);
 }
 .rv-float[data-reveal="true"] label {
   max-inline-size: calc(100% - 56px);
@@ -3044,6 +3044,9 @@ kbd {
 }
 .rv-sm-state[data-live="true"] {
   animation: rv-glow 2.4s ease-in-out infinite;
+  /* The glow animation owns box-shadow; a competing transition never ends in
+     WebKit. */
+  transition-property: border-color, background, opacity;
 }
 @keyframes rv-glow {
   50% {
