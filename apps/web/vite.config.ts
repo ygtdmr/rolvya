@@ -151,7 +151,7 @@ export default defineConfig(({ mode, command }) => {
           throw Error("Exactly one application chunk is required");
         const code = app[0].code,
           name = app[0].fileName;
-        // Build-only provenance, outside the four-file deployment directory.
+        // Build-only provenance, outside the deployment directory.
         // Track rendered modules rather than classifying every npm lock entry as shipped.
         const packages = renderedPackages(app[0].modules, base);
         mkdirSync(resolve(base, ".artifacts"), { recursive: true });

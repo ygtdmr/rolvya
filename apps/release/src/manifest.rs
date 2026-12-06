@@ -17,9 +17,6 @@ pub(crate) fn payload_allowed(path: &str) -> bool {
     matches!(
         path,
         "bin/rolvya-controller"
-            | "web/index.html"
-            | "web/sw.js"
-            | "web/manifest.webmanifest"
             | "config/deployment.example.json"
             | "systemd/rolvya.service"
             | "SOURCE.json"
@@ -28,11 +25,53 @@ pub(crate) fn payload_allowed(path: &str) -> bool {
             | "THIRD-PARTY-NOTICES.txt"
             | "EVIDENCE.json"
             | "COVERAGE.json"
-    ) || (path.starts_with("web/app.")
-        && path.ends_with(".js")
-        && path.matches('/').count() == 1
-        && path.len() < 100
-        && crate::files::canonical(path))
+    ) || path
+        .strip_prefix("web/")
+        .is_some_and(|name| web_asset(name) && crate::files::canonical(path))
+}
+
+/// Browser files the controller serves (ADR 0043 and ADR 0049): the three fixed
+/// shell files, one application bundle, reviewed brand SVGs and locale catalogs.
+/// Mirrors the controller's `asset_kind` allowlist; sizes are checked there.
+pub(crate) fn web_asset(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 96
+        || name.starts_with('.')
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return false;
+    }
+    matches!(name, "index.html" | "sw.js" | "manifest.webmanifest")
+        || (name.starts_with("app.") && name.ends_with(".js"))
+        || (name.starts_with("rolvya-") && name.ends_with(".svg"))
+        || name
+            .strip_prefix("locale-")
+            .and_then(|r| r.strip_suffix(".json"))
+            .is_some_and(|r| {
+                let b = r.as_bytes();
+                b.len() == 15
+                    && b[..2].iter().all(u8::is_ascii_lowercase)
+                    && b[2] == b'.'
+                    && b[3..]
+                        .iter()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+            })
+}
+
+/// The controller accepts 4 to 32 browser files with exactly one bundle.
+pub(crate) fn web_complete<'a>(paths: impl Iterator<Item = &'a str>) -> bool {
+    let web: Vec<&str> = paths.filter_map(|p| p.strip_prefix("web/")).collect();
+    (4..=32).contains(&web.len())
+        && web
+            .iter()
+            .filter(|n| n.starts_with("app.") && n.ends_with(".js"))
+            .count()
+            == 1
+        && ["index.html", "sw.js", "manifest.webmanifest"]
+            .iter()
+            .all(|f| web.contains(f))
 }
 
 fn valid(m: &Manifest) -> bool {
@@ -46,8 +85,9 @@ fn valid(m: &Manifest) -> bool {
             .bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         && paths.len() == m.files.len()
-        && paths.len() == 13
         && paths.iter().all(|p| payload_allowed(p))
+        && web_complete(paths.iter().copied())
+        && paths.iter().filter(|p| !p.starts_with("web/")).count() == 9
         && [
             "bin/rolvya-controller",
             "SOURCE.json",
@@ -64,7 +104,6 @@ fn valid(m: &Manifest) -> bool {
         ]
         .iter()
         .all(|p| paths.contains(p))
-        && paths.iter().filter(|p| p.starts_with("web/")).count() == 4
         && m.files.iter().all(|f| {
             f.mode
                 == if f.path == "bin/rolvya-controller" {
@@ -121,6 +160,8 @@ pub(crate) mod tests {
             "web/sw.js",
             "web/manifest.webmanifest",
             "web/app.abc.js",
+            "web/rolvya-mark.Ab1_-xyz.svg",
+            "web/locale-tr.0123456789ab.json",
             "config/deployment.example.json",
             "systemd/rolvya.service",
             "SOURCE.json",
@@ -243,5 +284,56 @@ pub(crate) mod tests {
             }
             assert!(verify(d.path(), &sha).is_err(), "mutation {mutation}");
         }
+    }
+
+    #[test]
+    fn browser_payload_follows_the_controller_allowlist() {
+        for ok in [
+            "index.html",
+            "sw.js",
+            "manifest.webmanifest",
+            "app.Fr_gu-6D.js",
+            "rolvya-app-icon.59ca4fbc8fa8.svg",
+            "locale-ja.09e65083f481.json",
+        ] {
+            assert!(web_asset(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".sw.js",
+            "style.css",
+            "vendor.js",
+            "rolvya-mark.png",
+            "locale-tr.json",
+            "locale-tur.0123456789ab.json",
+            "locale-tr.0123456789AB.json",
+            "brand/rolvya-mark.svg",
+            "app.a b.js",
+        ] {
+            assert!(!web_asset(bad), "{bad}");
+        }
+        let shell = ["web/index.html", "web/sw.js", "web/manifest.webmanifest"];
+        let with = |extra: &[&'static str]| {
+            shell
+                .iter()
+                .copied()
+                .chain(extra.iter().copied())
+                .collect::<Vec<_>>()
+        };
+        assert!(web_complete(with(&["web/app.a.js"]).into_iter()));
+        assert!(!web_complete(with(&[]).into_iter()));
+        assert!(!web_complete(
+            with(&["web/app.a.js", "web/app.b.js"]).into_iter()
+        ));
+        assert!(!web_complete(
+            shell[1..].iter().copied().chain(["web/app.a.js"])
+        ));
+        let many: Vec<String> = (0..29).map(|i| format!("web/rolvya-{i}.svg")).collect();
+        let mut paths = with(&["web/app.a.js"]);
+        paths.extend(many.iter().map(String::as_str));
+        assert!(
+            !web_complete(paths.into_iter()),
+            "33 files exceed the controller limit"
+        );
     }
 }

@@ -5,7 +5,7 @@ issue: https://github.com/ygtdmr/rolvya/issues/60
 
 # Physical-device and screen-reader certification (PROD-07)
 
-PROD-07 ([#60](https://github.com/ygtdmr/rolvya/issues/60)) closes the release blocker *Browser/accessibility* in [release-candidate validation](release-candidate-validation.md#offline-candidate-gate). The automated frontend suite already covers Chromium, Firefox and WebKit, axe audits, keyboard flows and the four-file production artifact. It does not cover three things, and this page defines how a person certifies them:
+PROD-07 ([#60](https://github.com/ygtdmr/rolvya/issues/60)) closes the release blocker *Browser/accessibility* in [release-candidate validation](release-candidate-validation.md#offline-candidate-gate). The automated frontend suite already covers Chromium, Firefox and WebKit, axe audits, keyboard flows and the production artifact. It does not cover three things, and this page defines how a person certifies them:
 
 1. **Final icons**, from the Owner's approved master asset.
 2. **PWA install and offline behavior** on real iOS, Android and desktop devices.

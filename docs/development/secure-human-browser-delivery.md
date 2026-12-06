@@ -47,7 +47,7 @@ SSE cursors are a checked, monotonic per-project high-water revision from existi
 
 Every stream rechecks session and membership, has a two-frame bounded queue and a 90-second lifetime, and emits only versioned invalidations. Keepalives are comments. Revocation terminates access; cancellation invalidates request authority immediately while capacity remains held until SQLite work completes. Shutdown drains tracked producers. There are no writer locks during network waits. Normal rollover and replay gaps trigger REST revalidation; transport disconnection does not imply worker failure.
 
-The Rust server serves the audited four-file production distribution with correct MIME, script SRI, strict hashed-style CSP, frame restrictions, no-referrer and nosniff. Private APIs are no-store. Only public shell files may enter the existing Service Worker cache; registration also works before sign-in. No offline authentication or mutation queue exists. `browser_panel_routes()` remains a closed bare-router compatibility boundary: mounting it cannot manufacture accepted TLS facts.
+The Rust server serves the audited production distribution (see the [artifact contract](../architecture/web-platform-artifact-and-capability-contract.md#implemented-distribution-2026-12-06)) with correct MIME, script SRI, strict hashed-style CSP, frame restrictions, no-referrer and nosniff. Private APIs are no-store. Only public shell files may enter the existing Service Worker cache; registration also works before sign-in. No offline authentication or mutation queue exists. `browser_panel_routes()` remains a closed bare-router compatibility boundary: mounting it cannot manufacture accepted TLS facts.
 
 ## Executable evidence and remaining gates
 

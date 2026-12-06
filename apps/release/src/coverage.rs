@@ -152,7 +152,7 @@ fn mapping(n: usize) -> (&'static str, &'static str, &'static str, &'static str)
             "partially_implemented",
             "apps/web/src/app/App.tsx",
             "apps/web/tests/panel.spec.ts",
-            "Working four-file panel and browser fixtures; installed release journey, final icons, physical devices and manual screen-reader certification remain unverified.",
+            "Working panel (one application bundle plus reviewed brand and locale files) and browser fixtures; installed release journey, final icons, physical devices and manual screen-reader certification remain unverified.",
         ),
         33..=36 => (
             "partially_implemented",
