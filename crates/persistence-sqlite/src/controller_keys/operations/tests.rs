@@ -390,3 +390,27 @@ async fn encrypted_snapshot_and_separate_key_kit_restore_matching_installation()
     op.close().await;
     f.op.close().await;
 }
+#[test]
+fn asset_digest_pins_brand_images_and_catalogs_and_rejects_other_names() {
+    let root = tempfile::tempdir().unwrap();
+    let web = root.path().join("web");
+    std::fs::create_dir(&web).unwrap();
+    for (name, bytes) in [
+        ("index.html", b"<p>".as_slice()),
+        ("app.abcdefgh.js", b"void 0;"),
+        ("sw.js", b"void 0;"),
+        ("manifest.webmanifest", b"{}"),
+    ] {
+        write_private(&web.join(name), bytes);
+    }
+    let shell = service::asset_digest(&web).unwrap();
+    write_private(&web.join("rolvya-mark.abcdefgh.svg"), b"<svg/>");
+    write_private(&web.join("locale-tr.0123456789ab.json"), b"{}");
+    let full = service::asset_digest(&web).unwrap();
+    assert_ne!(shell, full, "every served file is covered by the pin");
+    write_private(&web.join("notes.txt"), b"x");
+    assert!(matches!(
+        service::asset_digest(&web),
+        Err(OperationError::Integrity)
+    ));
+}

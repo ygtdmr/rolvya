@@ -20,7 +20,7 @@ mod routes;
 mod server;
 #[cfg(test)]
 mod tests;
-pub use assets::BrowserAssets;
+pub use assets::{BrowserAssets, asset_kind};
 use context::*;
 pub use server::HumanBrowserServer;
 

@@ -4,11 +4,16 @@ export const ready = async (page: Page) => {
   await expect(
     page.getByRole("heading", {
       name: "Atlas / developer platform",
-      exact: true,
+      level: 1,
     }),
   ).toBeVisible();
 };
-export async function chooseOption(page: Page, label: string, option: string) {
-  await page.getByRole("combobox", { name: label, exact: true }).click();
-  await page.getByRole("option", { name: option, exact: true }).click();
+/** Opens the shared display-settings popover and returns it. */
+export async function openSettings(page: Page) {
+  await page.getByRole("button", { name: "Display settings" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Display settings" }),
+  ).toBeVisible();
+  // Its accessible name follows the chosen language, so return it by role.
+  return page.locator(".rv-settings-panel");
 }

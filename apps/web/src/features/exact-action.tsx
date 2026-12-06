@@ -10,7 +10,9 @@ import {
   type ActionCommand,
   type ActionReceipt,
 } from "../api/budget";
-import { Button, TextField } from "../ui/controls";
+import { Button, Notice } from "../ui/kit";
+import { Field as TextField } from "../ui/form";
+import { useT } from "../i18n/locale";
 
 /**
  * The one shared exact-action ceremony: prepare → fresh proof → commit, with
@@ -42,6 +44,7 @@ export function useExactAction<P>({
   committedMessage: string;
   deniedMessage: string;
 }): ExactAction<P> {
+  const t = useT();
   const [receipt, setReceipt] = useState<ActionReceipt | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -91,16 +94,10 @@ export function useExactAction<P>({
     } catch (error) {
       if (!mounted.current) return;
       if (error instanceof BudgetFailure && error.status < 500) {
-        setMessage(
-          error.status === 422
-            ? "Fresh verification was denied. Check the current password and any required authenticator code."
-            : deniedMessage,
-        );
+        setMessage(error.status === 422 ? t("exact.denied") : deniedMessage);
       } else {
         setUncertain(true);
-        setMessage(
-          "The response was lost or could not be verified. The effect is unconfirmed. Inspect its recorded status; do not repeat the approval.",
-        );
+        setMessage(t("exact.lost"));
       }
     } finally {
       inFlight.current = false;
@@ -135,6 +132,7 @@ export function ExactActionSteps<P>({
   commitLabel: string;
   heldVerb: string;
 }): ReactNode {
+  const t = useT();
   const { receipt, busy, uncertain, proof, remaining, run } = action;
   const [emailKind, setEmailKind] = useState<"otp" | "magic_link">(
     "magic_link",
@@ -158,18 +156,18 @@ export function ExactActionSteps<P>({
       {receipt?.state === "pending" && !proof && !stale && !uncertain && (
         <>
           {receipt.password ? (
-            <form className="rv-section-stack" onSubmit={submitProof}>
+            <form className="rv-exact-form" onSubmit={submitProof}>
               <TextField
-                label="Current password · fresh Owner verification"
+                label={t("exact.password")}
+                reveal
                 name="password"
-                type="password"
                 autoComplete="current-password"
                 required
                 maxLength={1024}
               />
               {receipt.totp && (
                 <TextField
-                  label="Fresh authenticator code"
+                  label={t("exact.totp")}
                   name="totp"
                   inputMode="numeric"
                   autoComplete="one-time-code"
@@ -184,15 +182,12 @@ export function ExactActionSteps<P>({
                 disabled={!allowed}
                 variant="primary"
               >
-                Verify this action
+                {t("exact.verify")}
               </Button>
             </form>
           ) : receipt.email ? (
-            <div className="rv-section-stack">
-              <p>
-                Your email-only account requires a newly delivered
-                action-specific challenge.
-              </p>
+            <div className="rv-exact-form">
+              <p className="rv-muted">{t("exact.emailOnly")}</p>
               <Button
                 loading={busy}
                 onClick={() => {
@@ -205,7 +200,7 @@ export function ExactActionSteps<P>({
                   });
                 }}
               >
-                Send action confirmation
+                {t("exact.sendLink")}
               </Button>
               <Button
                 loading={busy}
@@ -220,20 +215,19 @@ export function ExactActionSteps<P>({
                   });
                 }}
               >
-                Use email code instead
+                {t("exact.sendCode")}
               </Button>
             </div>
           ) : (
-            <p role="status">
-              No approved fresh verification method is operationally available.
-              No approval has been granted.
-            </p>
+            <Notice tone="wait" role="status">
+              {t("exact.noMethod")}
+            </Notice>
           )}
         </>
       )}
       {receipt?.state === "email_pending" && !stale && !uncertain && (
         <form
-          className="rv-section-stack"
+          className="rv-exact-form"
           onSubmit={(e) => {
             e.preventDefault();
             const form = e.currentTarget,
@@ -251,38 +245,34 @@ export function ExactActionSteps<P>({
           }}
         >
           <TextField
-            label={
-              emailKind === "otp"
-                ? "Action email code"
-                : "Action confirmation token"
-            }
+            label={t(
+              emailKind === "otp" ? "exact.emailCode" : "exact.emailToken",
+            )}
             name="secret"
             autoComplete="off"
-            type="password"
+            reveal
             required
             maxLength={128}
           />
           <TextField
-            label="Authenticator code, if already enrolled"
+            label={t("exact.totpOptional")}
             name="totp"
             inputMode="numeric"
             autoComplete="one-time-code"
             maxLength={6}
           />
           <Button type="submit" loading={busy} disabled={!allowed}>
-            Confirm delivered proof
+            {t("exact.confirmProof")}
           </Button>
         </form>
       )}
       {proof && !stale && (
         <>
-          <p role="status">
-            Fresh action proof:{" "}
+          <Notice tone={remaining > 0 ? "ok" : "wait"} role="status">
             {remaining > 0
-              ? `${remaining} seconds remaining`
-              : "expired; prepare a new action"}
-            . Session renewal cannot extend this deadline.
-          </p>
+              ? t("exact.proofLeft", { s: remaining })
+              : t("exact.proofExpired")}
+          </Notice>
           <Button
             variant="primary"
             loading={busy}
@@ -301,9 +291,11 @@ export function ExactActionSteps<P>({
         </>
       )}
       {receipt && ["held", "revoked"].includes(receipt.state) && (
-        <p role="alert">
-          This action is {receipt.state}. It cannot authorize {heldVerb}.
-        </p>
+        <Notice tone="fail" role="alert">
+          {t(receipt.state === "held" ? "exact.held" : "exact.revoked", {
+            what: heldVerb,
+          })}
+        </Notice>
       )}
       {uncertain && receipt && (
         <Button
@@ -311,7 +303,7 @@ export function ExactActionSteps<P>({
           disabled={!allowed}
           onClick={() => void run({ status: receipt.action })}
         >
-          Inspect recorded approval status
+          {t("exact.inspect")}
         </Button>
       )}
       {!receipt && !busy && (
@@ -319,7 +311,7 @@ export function ExactActionSteps<P>({
           disabled={!allowed}
           onClick={() => void run({ stage: "prepare", proposal })}
         >
-          Recover prepared proposal
+          {t("exact.recover")}
         </Button>
       )}
     </>

@@ -1,6 +1,33 @@
 import { test, expect, privateInput } from "./human-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import type { Page, Request, Response } from "@playwright/test";
+/** Section links live in the top bar (a bottom bar on phones). */
+const section = (page: Page, name: string) =>
+  page
+    .getByRole("navigation", { name: "Sections" })
+    .getByRole("link", { name, exact: true })
+    .click();
+async function accountAction(page: Page, name: "Sign out" | "Renew session") {
+  await page.getByRole("button", { name: "Your account", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Your account" })
+    .getByRole("button", { name, exact: true })
+    .click();
+}
+/** Task status text is shown in the accessible task hierarchy. */
+async function showHierarchy(page: Page) {
+  await page.getByRole("tab", { name: "Task hierarchy", exact: true }).click();
+}
+/** The ceiling field takes major units in the snapshot's currency. */
+function major(minor: bigint, currency: string) {
+  const digits = new Intl.NumberFormat("en", {
+    style: "currency",
+    currency,
+  }).resolvedOptions().maximumFractionDigits!;
+  if (digits === 0) return minor.toString();
+  const scale = 10n ** BigInt(digits);
+  return `${minor / scale}.${(minor % scale).toString().padStart(digits, "0")}`;
+}
 // No auth traces/automatic screenshots: they retain passwords/cookies/CSRF.
 // Genuine CSP and accessibility assertions remain active.
 test.use({ ignoreHTTPSErrors: true, trace: "off", screenshot: "off" });
@@ -112,12 +139,13 @@ test("installation bootstrap uses independently evidenced enrollment and exact h
 }) => {
   await controller.signIn(page, false, false);
   await expect(
-    page.getByRole("button", { name: "Session", exact: true }),
+    page.getByRole("button", { name: "Your account", exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByText(
-      /contact the instance administrator for a verified host-approved binding/,
-    ),
+    page.getByRole("heading", { name: "No project yet" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/contact the instance administrator/),
   ).toBeVisible();
   const status = await page.evaluate(async (approval) => {
     const session = await (
@@ -145,11 +173,11 @@ test("installation bootstrap uses independently evidenced enrollment and exact h
     page.getByText("Synthetic bounded task", { exact: true }).first(),
   ).toBeVisible();
   await controller.command("emit");
+  await showHierarchy(page);
   await expect(
     page.getByText("Awaiting verification", { exact: true }).first(),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Session", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await accountAction(page, "Sign out");
   await expect(
     page.getByRole("heading", { name: "Sign in to Rolvya" }),
   ).toBeVisible();
@@ -168,8 +196,10 @@ test("real Rust password, scoped plan, durable SSE and committed logout", async 
   await expect(
     page.getByText("Bounded panel task", { exact: true }).first(),
   ).toBeVisible();
-  await expect(page.locator(".rv-sidebar nav a")).toHaveCount(5);
-  await expect(page.getByText("DEMO WORKSPACE", { exact: true })).toHaveCount(
+  await expect(
+    page.getByRole("navigation", { name: "Sections" }).getByRole("link"),
+  ).toHaveCount(5);
+  await expect(page.getByText("Demo workspace", { exact: true })).toHaveCount(
     0,
   );
   expect(
@@ -186,11 +216,11 @@ test("real Rust password, scoped plan, durable SSE and committed logout", async 
     false,
   );
   await controller.command("emit");
+  await showHierarchy(page);
   await expect(
     page.getByText("Awaiting verification", { exact: true }).first(),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Session", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await accountAction(page, "Sign out");
   await expect(
     page.getByRole("heading", { name: "Sign in to Rolvya" }),
   ).toBeVisible();
@@ -244,10 +274,7 @@ test("real Viewer cannot read another project or authorize money", async ({
         (await fetch("/api/control/v1/projects/project-b/snapshot")).status,
     ),
   ).toBe(403);
-  await page
-    .locator(".rv-sidebar")
-    .getByRole("link", { name: /Costs/ })
-    .click();
+  await section(page, "Costs & Approvals");
   await expect(
     page.getByText("Financial view unavailable", { exact: true }),
   ).toBeVisible();
@@ -290,16 +317,18 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
     .check();
   await page.getByRole("button", { name: "Request frozen plan" }).click();
   await expect(
-    page.getByRole("heading", { name: "Frozen plan under review" }),
+    page.getByRole("region", { name: "Frozen plan under review" }),
   ).toBeVisible();
   const review = await page.evaluate(async () =>
     (await fetch("/api/control/v1/projects/project-b/plan/review")).json(),
   );
   expect(review.state).toBe("draft");
   await expect(
-    page.getByText(review.fingerprint, { exact: true }),
+    page.getByText(review.fingerprint, { exact: true }).first(),
   ).toBeVisible();
-  await expect(page.getByText("main · version 1")).toBeVisible();
+  await expect(
+    page.getByText("Plan v1 · draft", { exact: true }),
+  ).toBeVisible();
   // The accessible hierarchy and the dependency graph are both available.
   await page.getByRole("tab", { name: "Task hierarchy" }).click();
   await expect(
@@ -329,7 +358,7 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
   await expect(
     page.getByRole("heading", { name: "project-b", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("Plan v1 · immutable")).toBeVisible();
+  await expect(page.getByText(/^PLAN \S+\(v1\)/).first()).toBeVisible();
   const snapshot = await page.evaluate(async () =>
     (await fetch("/api/control/v1/projects/project-b/snapshot")).json(),
   );
@@ -399,8 +428,12 @@ test("login accessibility and mobile composition", async ({
     ),
   ).toBe(true);
   for (const theme of ["Light", "Dark"]) {
-    await page.getByRole("combobox", { name: "Theme", exact: true }).click();
-    await page.getByRole("option", { name: theme, exact: true }).click();
+    await page.getByRole("button", { name: "Display settings" }).click();
+    await page
+      .getByRole("dialog", { name: "Display settings" })
+      .getByRole("radio", { name: theme })
+      .click();
+    await page.keyboard.press("Escape");
     // Text and its surface must retain AA contrast throughout a theme change,
     // including frames before an optional animation has finished.
     const contrast = await page.evaluate(async () => {
@@ -420,7 +453,7 @@ test("login accessibility and mobile composition", async ({
       const samples: number[] = [];
       for (let frame = 0; frame < 12; frame++) {
         const button = document.querySelector<HTMLButtonElement>(
-          '.rv-auth-form button[type="submit"]',
+          '.rv-signin-form button[type="submit"]',
         )!;
         const style = getComputedStyle(button);
         const a = luminance(style.color),
@@ -458,7 +491,7 @@ test("HTTP cannot establish trust or fall back to demo", async ({ page }) => {
       })
       .first(),
   ).toBeVisible();
-  await expect(page.getByText("DEMO WORKSPACE", { exact: true })).toHaveCount(
+  await expect(page.getByText("Demo workspace", { exact: true })).toHaveCount(
     0,
   );
 });
@@ -481,10 +514,7 @@ test("real renewal and cross-tab logout share authority without sharing credenti
   await expect(
     sibling.getByText("Bounded panel task", { exact: true }).first(),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Session", exact: true }).click();
-  await page
-    .getByRole("menuitem", { name: "Renew session", exact: true })
-    .click();
+  await accountAction(page, "Renew session");
   await expect(
     page.getByText("Bounded panel task", { exact: true }).first(),
   ).toBeVisible();
@@ -501,8 +531,7 @@ test("real renewal and cross-tab logout share authority without sharing credenti
   await expect(
     sibling.getByText("Bounded panel task", { exact: true }).first(),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Session", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await accountAction(page, "Sign out");
   await expect(
     sibling.getByRole("heading", { name: "Sign in to Rolvya" }),
   ).toBeVisible();
@@ -513,20 +542,27 @@ test("verified private email OTP uses the actual challenge and browser confirmat
   controller,
 }) => {
   await page.goto(controller.info.url);
-  await page.getByRole("button", { name: "Other sign-in methods" }).click();
+  await page.getByRole("radio", { name: "Email link or code" }).click();
   await page.getByLabel("Email address").fill(controller.info.email);
-  await page
-    .getByRole("combobox", { name: "Email method", exact: true })
-    .click();
-  await page
-    .getByRole("option", { name: "One-time email code", exact: true })
-    .click();
-  await page
-    .getByRole("button", { name: "Continue with email", exact: true })
-    .click();
-  await expect(page.getByLabel("Email code")).toBeVisible();
+  await page.getByRole("radio", { name: /A one-time code/ }).check();
+  // Keep only the status and timing of the real request as evidence: an
+  // intermittent "not confirmed" failure was seen in full local runs.
+  const started = Date.now();
+  const sent = page.waitForResponse(
+    (r) =>
+      new URL(r.url()).pathname === "/api/control/v1/auth/email" &&
+      r.request().method() === "POST",
+    { timeout: 12_000 },
+  );
+  await page.getByRole("button", { name: "Email me", exact: true }).click();
+  const response = await sent;
+  expect(
+    { status: response.status(), elapsedMs: Date.now() - started },
+    "Email OTP request must be accepted by the real Rust authority",
+  ).toMatchObject({ status: 200 });
+  await expect(page.getByLabel("Code from the email")).toBeVisible();
   const delivered = await controller.deliveredMessage("otp");
-  await privateInput(page.getByLabel("Email code"), delivered.token);
+  await privateInput(page.getByLabel("Code from the email"), delivered.token);
   const acceptance = observeEmailAcceptance(page, controller.info.project);
   try {
     await page.getByRole("button", { name: "Verify and sign in" }).click();
@@ -543,13 +579,11 @@ test("Magic Link opening cannot authenticate until explicit same-browser confirm
   controller,
 }) => {
   await page.goto(controller.info.url);
-  await page.getByRole("button", { name: "Other sign-in methods" }).click();
+  await page.getByRole("radio", { name: "Email link or code" }).click();
   await page.getByLabel("Email address").fill(controller.info.email);
-  await page
-    .getByRole("button", { name: "Continue with email", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Email me", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Continue with email" }),
+    page.getByRole("heading", { name: "Check your inbox" }),
   ).toBeVisible();
   const { reference, token } = await controller.deliveredMessage("magic_link");
   // No trace or URL-bearing diagnostics are retained for this private fixture.
@@ -648,15 +682,12 @@ test.describe("controlled network responses", () => {
         headers: { "Cache-Control": "no-store" },
       }),
     );
-    await page
-      .locator("[data-ui=connectivity-banner]")
-      .getByRole("button", { name: "Refresh", exact: true })
-      .click();
+    // The quiet live status bar has no refresh control; reload instead.
+    await page.reload();
+    await showHierarchy(page);
     await expect(page.getByText(text, { exact: true }).last()).toBeVisible();
     const notice = page.locator("[data-ui=connectivity-banner]");
-    await expect(notice).toContainText(
-      "External state requires reconciliation",
-    );
+    await expect(notice).toContainText("external state needs reconciliation");
     await expect(notice).not.toContainText("Snapshot current");
     await page.setViewportSize({ width: 320, height: 700 });
     expect(
@@ -686,7 +717,7 @@ test.describe("controlled network responses", () => {
     await expect(
       page.getByText("Bounded panel task", { exact: true }),
     ).toHaveCount(0);
-    await expect(page.getByText("DEMO WORKSPACE", { exact: true })).toHaveCount(
+    await expect(page.getByText("Demo workspace", { exact: true })).toHaveCount(
       0,
     );
   });
@@ -712,56 +743,40 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
     initial.results.filter((r: { published: boolean }) => r.published),
   ).toHaveLength(1);
   expect(BigInt(initial.finance.reserved)).toBeGreaterThan(0n);
-  await page
-    .locator(".rv-sidebar")
-    .getByRole("link", { name: /Execution/ })
-    .click();
+  await section(page, "Execution");
   await expect(
-    page.getByText("Raw logs have no approved redacted projection", {
-      exact: false,
-    }),
-  ).toHaveCount(2);
-  await page
-    .locator(".rv-sidebar")
-    .getByRole("link", { name: /Connections/ })
-    .click();
+    page
+      .getByText("Raw logs have no approved redacted projection", {
+        exact: false,
+      })
+      .first(),
+  ).toBeVisible();
+  await section(page, "Connections");
   await expect(
     page.getByText("GitHub App", { exact: true }).first(),
   ).toBeVisible();
-  await page
-    .locator(".rv-sidebar")
-    .getByRole("link", { name: /Results/ })
-    .click();
+  await section(page, "Results & Activity");
+  const results = page.getByRole("region", { name: "Results", exact: true });
   await expect(
-    page
-      .locator(".rv-result-evidence")
-      .getByText("Independently accepted", { exact: true })
-      .first(),
+    results.getByText("Accepted", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(
+    results.getByText("Unverified", { exact: true }).first(),
   ).toBeVisible();
   await expect(
     page
-      .locator(".rv-result-evidence")
-      .getByText("Unaccepted candidate", { exact: true })
+      .getByText("Published to the remote repository", { exact: true })
       .first(),
   ).toBeVisible();
-  await expect(
-    page.getByText("Isolated reference reconciled", { exact: true }),
-  ).toBeVisible();
-  await page
-    .locator(".rv-sidebar")
-    .getByRole("link", { name: /Costs/ })
-    .click();
-  await page
-    .getByRole("button", { name: "Increase ceiling", exact: true })
-    .click();
-  const dialog = page.getByRole("dialog", {
-    name: "Exact-action approval preview",
-  });
+  await section(page, "Costs & Approvals");
+  const dialog = page.getByRole("region", { name: "Raise the budget ceiling" });
   const total = (BigInt(initial.finance.ceiling) + 5000n).toString();
   await dialog
-    .getByLabel("New total ceiling · integer minor units")
-    .fill(total);
-  await dialog.getByRole("checkbox").check();
+    .getByLabel("New total ceiling", { exact: true })
+    .fill(major(BigInt(total), initial.finance.currency));
+  await dialog
+    .getByRole("checkbox", { name: /I confirm this exact project/ })
+    .check();
   await dialog.getByRole("button", { name: "Prepare exact approval" }).click();
   // Real journal invalidations must not discard an unfinished ceremony.
   await page.waitForTimeout(2200);
@@ -794,7 +809,6 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
   expect(after.plan.fingerprint).toBe(initial.plan.fingerprint);
   expect(after.cursor).toBeGreaterThan(initial.cursor);
   expect(after.finance.approvals[0].total).toBe(total);
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
   expect(
     (
       await new AxeBuilder({ page })
@@ -802,8 +816,7 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
         .analyze()
     ).violations,
   ).toEqual([]);
-  await page.getByRole("button", { name: "Session", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+  await accountAction(page, "Sign out");
   await expect(
     page.getByRole("heading", { name: "Sign in to Rolvya" }),
   ).toBeVisible();
@@ -837,15 +850,12 @@ test("operational Viewer sees candidate versus acceptance but no financial or co
         base + "/" + resource,
       ),
     ).toBe(403);
-  await page
-    .locator(".rv-sidebar")
-    .getByRole("link", { name: /Costs/ })
-    .click();
+  await section(page, "Costs & Approvals");
   await expect(
     page.getByText("Financial view unavailable", { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole("button", { name: "Increase ceiling", exact: true }),
+    page.getByRole("button", { name: "Prepare exact approval" }),
   ).toHaveCount(0);
 });
 
@@ -863,7 +873,9 @@ test("operational membership version change closes an open SSE and clears the ol
   await expect(
     page.getByRole("heading", { name: "Project access denied" }),
   ).toBeVisible();
-  await expect(page.locator(".rv-result-evidence")).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Results", exact: true }),
+  ).toHaveCount(0);
   const current = await page.evaluate(
     async (project) =>
       (await fetch(`/api/control/v1/projects/${project}/snapshot`)).json(),
@@ -887,21 +899,17 @@ test.describe("controlled approval acknowledgements", () => {
       async (p) => (await fetch(p + "/snapshot")).json(),
       base,
     );
-    await page
-      .locator(".rv-sidebar")
-      .getByRole("link", { name: /Costs/ })
-      .click();
-    await page
-      .getByRole("button", { name: "Increase ceiling", exact: true })
-      .click();
-    const dialog = page.getByRole("dialog", {
-      name: "Exact-action approval preview",
+    await section(page, "Costs & Approvals");
+    const dialog = page.getByRole("region", {
+      name: "Raise the budget ceiling",
     });
     const total = (BigInt(initial.finance.ceiling) + 50n).toString();
     await dialog
-      .getByLabel("New total ceiling · integer minor units")
-      .fill(total);
-    await dialog.getByRole("checkbox").check();
+      .getByLabel("New total ceiling", { exact: true })
+      .fill(major(BigInt(total), initial.finance.currency));
+    await dialog
+      .getByRole("checkbox", { name: /I confirm this exact project/ })
+      .check();
     await dialog
       .getByRole("button", { name: "Prepare exact approval" })
       .click();
@@ -943,7 +951,7 @@ test.describe("controlled approval acknowledgements", () => {
       .click();
     await expect(dialog.getByText(/effect is unconfirmed/)).toBeVisible();
     await dialog
-      .getByRole("button", { name: "Inspect recorded approval status" })
+      .getByRole("button", { name: "Inspect recorded status" })
       .click();
     await expect(dialog.getByText(/Ceiling increase committed/)).toBeVisible();
     expect(
@@ -963,15 +971,9 @@ test.describe("controlled approval acknowledgements", () => {
     controller,
   }) => {
     await controller.signIn(page);
-    await page
-      .locator(".rv-sidebar")
-      .getByRole("link", { name: /Costs/ })
-      .click();
-    await page
-      .getByRole("button", { name: "Increase ceiling", exact: true })
-      .click();
-    const dialog = page.getByRole("dialog", {
-      name: "Exact-action approval preview",
+    await section(page, "Costs & Approvals");
+    const dialog = page.getByRole("region", {
+      name: "Raise the budget ceiling",
     });
     const path = `/api/control/v1/projects/${controller.info.project}/snapshot`;
     const initial = await page.evaluate(
@@ -979,9 +981,13 @@ test.describe("controlled approval acknowledgements", () => {
       path,
     );
     await dialog
-      .getByLabel("New total ceiling · integer minor units")
-      .fill((BigInt(initial.finance.ceiling) + 50n).toString());
-    await dialog.getByRole("checkbox").check();
+      .getByLabel("New total ceiling", { exact: true })
+      .fill(
+        major(BigInt(initial.finance.ceiling) + 50n, initial.finance.currency),
+      );
+    await dialog
+      .getByRole("checkbox", { name: /I confirm this exact project/ })
+      .check();
     await dialog
       .getByRole("button", { name: "Prepare exact approval" })
       .click();
@@ -990,7 +996,7 @@ test.describe("controlled approval acknowledgements", () => {
     ).toBeVisible();
     await page.reload();
     await expect(
-      page.getByRole("button", { name: "Increase ceiling", exact: true }),
+      page.getByRole("button", { name: "Prepare exact approval" }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Commit exact ceiling increase" }),

@@ -1,42 +1,37 @@
-import type { Locale } from "../i18n/locale";
+import { browserLocale, isLocale, type Locale } from "../i18n/locale";
 export interface Preferences {
   theme: "dark" | "light" | "system";
   locale: Locale;
   motion: "system" | "reduce";
 }
-const defaults: Preferences = {
-  theme: "dark",
-  locale: "en-US",
+const KEY = "rolvya-display-v2";
+const defaults = (): Preferences => ({
+  theme: "system",
+  locale: browserLocale(),
   motion: "system",
-};
+});
+/** Display preferences only. Nothing here affects authority or data. */
 export function loadPreferences(): Preferences {
   try {
     const v = JSON.parse(
-      localStorage.getItem("rolvya-display-v1") ?? "null",
+      localStorage.getItem(KEY) ?? "null",
     ) as Partial<Preferences> | null;
+    const d = defaults();
     return {
       theme:
         v && ["dark", "light", "system"].includes(v.theme ?? "")
           ? v.theme!
-          : defaults.theme,
-      locale:
-        v &&
-        [
-          "en-US",
-          "en-GB",
-          ...(__DEMO__ ? ["qps-ploc", "qps-rtl"] : []),
-        ].includes(v.locale ?? "")
-          ? v.locale!
-          : defaults.locale,
+          : d.theme,
+      locale: v && isLocale(v.locale) ? v.locale : d.locale,
       motion: v?.motion === "reduce" ? "reduce" : "system",
     };
   } catch {
-    return defaults;
+    return defaults();
   }
 }
 export function savePreferences(v: Preferences): void {
   try {
-    localStorage.setItem("rolvya-display-v1", JSON.stringify(v));
+    localStorage.setItem(KEY, JSON.stringify(v));
   } catch {
     /* Display preferences are optional. */
   }

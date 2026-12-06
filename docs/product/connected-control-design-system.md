@@ -8,6 +8,8 @@ tags: [ui, design-system, motion, css, responsive, accessibility, performance]
 
 # Rolvya Connected Control — the single visual and interaction language
 
+> **2026-12-06:** [ADR 0049](../decisions/0049-v2-panel-visual-direction.md) replaces this document's palette, layout and component look with the Owner-approved v2 direction. Element, motion, accessibility, responsive and progressive-CSS rules here still apply.
+
 ## Authority and scope
 
 **Owner direction — 2026-10-25:** The Owner delegates Rolvya's UI **creative design choices** to the implementation/design agent; requests a **distinctive** high-quality design, unusually polished transitions/animation, current modern CSS features, strong optimization and excellent responsive behavior. **Create shared UI Elements first**, then compose all five screens from them so **every visual and interaction decision is coherent across the product**. The agent should fill in reasonable missing UX details rather than repeatedly requesting micro-approvals.

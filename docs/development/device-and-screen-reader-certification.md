@@ -31,7 +31,7 @@ Device install runs depend on the icons: Chromium does not offer installation wi
 
 Binding rules: [brand provenance](../product/brand-history-license-governance.md) and the [browser artifact contract](../architecture/web-platform-artifact-and-capability-contract.md).
 
-- The Owner supplies the approved master (SVG, or a PNG of at least 1024 × 1024 px). The existing logo sheet `assets/logo_variations.png` is not a master. No agent draws, traces or recolors the logo.
+- The master is `assets/brand/rolvya-app-icon.svg`: the Owner-selected light app-icon tile, hand-converted to SVG from `assets/logo_variations.png` at the Owner's request on 2026-12-06 (see [SVG logo assets](../product/brand-history-license-governance.md#svg-logo-assets-2026-12-06)). PNG and ICO exports are rendered from it. No agent redesigns or recolors the logo.
 - Required exports, all external files and never inlined: `favicon.ico`, `apple-touch-icon.png` (180 × 180), `icons/pwa-192.png`, `icons/pwa-512.png`, and a maskable 512 px icon if the safe zone holds the mark.
 - `apps/web/scripts/verify-dist.mjs` currently fails any build that declares icons ("brand icon provenance is unverified"). That guard changes only in the PR that adds the Owner's exports. That PR also verifies PNG dimensions, MIME types and references, and keeps the application output at exactly one app JS, one `sw.js`, `index.html` and the manifest. Icon files are allowed in addition to these four.
 

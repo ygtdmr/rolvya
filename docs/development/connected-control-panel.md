@@ -1,5 +1,7 @@
 # Connected Control panel implementation
 
+> **2026-12-06:** The visual layer was replaced by the Owner-approved v2 direction ([ADR 0049](../decisions/0049-v2-panel-visual-direction.md)). The sections "v2 integration" and "Production artifacts and CSP" describe the current state; older paragraphs record the G1-07 to G1-09 history.
+
 G1-07 implements `apps/web/` with React, strict TypeScript, Vite/Rolldown and read-only React Flow. It preserves ADRs 0042/0043/0048 and the [Connected Control design system](../product/connected-control-design-system.md). This is a browser foundation, not production activation or MVP release certification.
 
 ## Run and build
@@ -38,6 +40,18 @@ The demo uses synthetic A/B/G/C data. Advancing it simulates receipt of independ
 
 Dark/light themes, English locale variants, demo-only expanded/RTL QA labels, external Inter/IBM Plex Mono/Lucide resources and system-font/labeled-control fallbacks share one implementation. Native dialogs trap and restore focus. The shared select-only combobox keeps focus and supports arrows, boundaries, typeahead, touch and nested dismissal without the native select creation path that emitted strict-CSP violations in WebKit; no policy permission is relaxed. Motion uses common CSS tokens and optional native View Transitions, with reduced-motion fallbacks. Phone layouts start with the hierarchy and use drawers. Browser reflow simulations do not establish physical-device or assistive-technology certification.
 
+## v2 integration (2026-12-06)
+
+The application shell (`src/app/App.tsx`) keeps the existing data core: `api/` (client, events, budget, plan), `auth/session.ts`, the exact-action hook, `platform/`, hash routes and the demo source. Only the visual layer changed.
+
+- `src/shell/`: sign-in (password, email link or code, authenticator, recovery code), project switcher, display settings, account menu and account page.
+- `src/sections/`: the five sections, reading the real `Snapshot`. `src/ui/`: shared kit (buttons, segmented controls, tabs, switches, fields, notices, empty states, load-older paging, popovers).
+- `src/styles/app.css`: the only stylesheet, with light and dark tokens. Contrast was measured with axe in both themes.
+- One status bar under the top bar reports offline, stale and recovery states. While the snapshot is live it stays in the document for assistive technology but takes no space.
+- Real features: sign-in, renew, sign-out, plan draft, review and activation, the budget-increase exact action, paging and SSE.
+- Features without an endpoint are labeled "not provided by this controller yet": password change, authenticator enrolment, the session list, members and invitations, notifications.
+- Languages: English bundled; Turkish, German, Spanish and Japanese load on demand. Every catalog has the same 563 keys and placeholders (unit test).
+
 ## Rust and browser authority
 
 `human_auth::sessions::owner::panel` reads bounded complete plan/task projections in the existing session/membership transaction. It rechecks current browser evidence, session/security state and binding before commit; reads do not extend human activity. It omits instructions, context bytes, credential references, legacy Owner strings and unsupported metadata. A runtime success without independent acceptance is displayed as unknown. Project listing is scoped and paginated (1–100). Plans over 5,000 tasks, 64 KiB per definition or 1 MB combined definitions are refused before materialization; response bytes are also bounded.
@@ -48,7 +62,7 @@ The client rejects incomplete/cyclic/overdeep plans, cross-project connection sc
 
 ## Production artifacts and CSP
 
-The audited output has exactly four files: `index.html`, one minified content-hashed `app.*.js`, standalone `sw.js`, and `manifest.webmanifest`. Compiled CSS is a string in that single JS, mounted with an exact SHA-256 CSP authorization. HTML carries script SRI. No vendor/lazy chunk, stylesheet, font binary, bundled icon library, source map, `unsafe-inline` or `unsafe-eval` is permitted. The auditor examines actual recursive output, parsed HTML, JavaScript AST, CSS commitment, CSP, manifest and references; negative tests reject extra executables/assets, unusual script endings and broken integrity. HTML parsing executes no scripts and loads no resources.
+The audited output has `index.html`, one minified content-hashed `app.*.js`, standalone `sw.js`, `manifest.webmanifest`, and the reviewed brand SVGs and locale catalogs listed in the [artifact contract](../architecture/web-platform-artifact-and-capability-contract.md#implemented-distribution-2026-12-06). Compiled CSS is a string in that single JS, mounted with an exact SHA-256 CSP authorization. HTML carries script SRI. No vendor/lazy chunk, stylesheet, font binary, bundled icon library, source map, `unsafe-inline` or `unsafe-eval` is permitted. The auditor examines actual recursive output, parsed HTML, JavaScript AST, CSS commitment, CSP, manifest and references; negative tests reject extra executables/assets, unusual script endings and broken integrity. HTML parsing executes no scripts and loads no resources.
 
 React Flow vendor CSS is placed in the first cascade layer. Its positioning uses browser CSSOM; genuine browser tests check the strict policy without widening it for inline attributes. Graph SVG geometry is distinct from functional icon payloads; functional icons are external images with text fallbacks.
 
@@ -56,9 +70,9 @@ Vite preview applies tested CSP, no-referrer, nosniff, frame restrictions and an
 
 ## PWA and recovery
 
-Only the four exact public static shell paths can enter the versioned cache. All cache fetches omit credentials. APIs, queries, foreign origins, authenticated bearer requests and mutations are excluded. No private snapshots, source, billing records, challenges or offline command queue are stored. A worker preserves its coherent HTML/JS generation until a new shell is ready; explicit activation requires matching message and client origins, then cleans only older Rolvya caches. Initial installation does not reload the page. Offline/reconnection state never implies task failure or settled charges.
+Only the exact public static shell paths (the four core files plus the brand and locale files) can enter the versioned cache. All cache fetches omit credentials. APIs, queries, foreign origins, authenticated bearer requests and mutations are excluded. No private snapshots, source, billing records, challenges or offline command queue are stored. A worker preserves its coherent HTML/JS generation until a new shell is ready; explicit activation requires matching message and client origins, then cleans only older Rolvya caches. Initial installation does not reload the page. Offline/reconnection state never implies task failure or settled charges.
 
-The existing logo sheet does not establish a canonical release icon/master. It is unchanged. The application uses the Rolvya text name, and the manifest has no fabricated icons. Favicon/PWA asset approval and installability certification remain release gates.
+The favicon and manifest icon are the Owner-approved light app-icon tile SVG. Raster icons and physical installability certification remain release gates.
 
 ## Evidence and limits
 
