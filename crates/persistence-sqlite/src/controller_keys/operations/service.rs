@@ -448,6 +448,20 @@ fn persistent_storage(config: &DeploymentConfig) -> Result<bool, OperationError>
     Ok(true)
 }
 fn tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationError> {
+    let (chain, key, host) = tls_files(config)?;
+    ServerIdentity::from_der(chain, key, &host).map_err(|_| OperationError::Unauthorized)
+}
+/// The configured certificate chain, private key and canonical host name, as read by `serve`.
+pub(super) fn tls_files(
+    config: &DeploymentConfig,
+) -> Result<
+    (
+        Vec<rustls::pki_types::CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+        String,
+    ),
+    OperationError,
+> {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let mut chain = Vec::new();
     for path in &config.certificate_chain {
@@ -461,14 +475,11 @@ fn tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationEr
         .clone_key();
     let origin = url::Url::parse(&config.canonical_origin)
         .map_err(|_| OperationError::InvalidConfiguration)?;
-    ServerIdentity::from_der(
-        chain,
-        key,
-        origin
-            .host_str()
-            .ok_or(OperationError::InvalidConfiguration)?,
-    )
-    .map_err(|_| OperationError::Unauthorized)
+    let host = origin
+        .host_str()
+        .ok_or(OperationError::InvalidConfiguration)?
+        .to_owned();
+    Ok((chain, key, host))
 }
 #[cfg(feature = "offline-validation")]
 fn offline_tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationError> {

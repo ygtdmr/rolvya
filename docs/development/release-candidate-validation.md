@@ -89,7 +89,7 @@ Limits: the environment of a CI job is the trust root, as for **Required checks*
 | External charging bounds | Provider stopping/billing evidence remains absent; estimates are not enforceable bounds. |
 | Restore/reconciliation | Actual encrypted prefix restore retains a permanent hold; external state is never assumed rolled back. |
 | Email delivery | Synthetic signed delivery fixtures and the offline journey's loopback receiver are not genuine operational delivery or an identity issuer. |
-| TLS/PKI | Production server requires public PKI and qualified persistent storage. Private CA constructors remain test-only; overlay/tmpfs is not certified controller storage. |
+| TLS/PKI | Production server requires public PKI and qualified persistent storage. Private CA constructors remain test-only; overlay/tmpfs is not certified controller storage. `check-tls`, `qualify-storage` and the certbot renewal hook exist ([runbook](../operations/public-tls-and-storage.md)); no real domain, certificate or host has been qualified. |
 | Off-host recovery | Local fixture destinations, including the journey's separated drill directories, do not prove independent off-host custody. |
 | Dependency advisories | Dependabot #1 (`aws-smithy-json`) is patched; `rsa` is a lock-only reviewed exception; bundled SQLite RUSTSEC-2026-0459 is an Owner-approved exception until an upstream SQLx release. CI runs `cargo audit` in **Dependency audit**. See [dependency advisories](dependency-advisories.md). |
 | CI/CodeQL | Only exact-head completed analyses count; skipped/missing jobs do not pass. |

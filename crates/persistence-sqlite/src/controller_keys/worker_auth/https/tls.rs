@@ -30,18 +30,18 @@ impl ServerIdentity {
         key: PrivateKeyDer<'static>,
         name: &str,
     ) -> Result<Self, ErrorCode> {
-        let name = ServerName::try_from(name.to_owned()).map_err(|_| ErrorCode::InvalidProtocol)?;
-        let leaf = chain.first().ok_or(ErrorCode::InvalidProtocol)?;
-        if chain.len() > 8 || chain.iter().any(|c| c.len() > 16384) {
-            return Err(ErrorCode::InvalidProtocol);
-        }
-        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots()), provider())
-            .build()
-            .map_err(|_| ErrorCode::Unavailable)?;
-        verifier
-            .verify_server_cert(leaf, &chain[1..], &name, &[], UnixTime::now())
-            .map_err(|_| ErrorCode::Unauthenticated)?;
+        public_validity_with(roots(), &chain, name, now()?)?;
         Self::build(chain, key)
+    }
+    /// Verifies a public chain for `name` exactly as [`Self::from_der`] does, and returns
+    /// the last second (Unix time) at which it still verifies: the earliest expiry in the
+    /// chain. Used to check renewed files before a restart and to report renewal need.
+    pub fn public_validity(
+        chain: &[CertificateDer<'static>],
+        key: PrivateKeyDer<'static>,
+        name: &str,
+    ) -> Result<u64, ErrorCode> {
+        checked_validity(roots(), chain, key, name, now()?)
     }
     fn build(
         chain: Vec<CertificateDer<'static>>,
@@ -80,6 +80,78 @@ impl ServerIdentity {
         Self::build(chain, key).unwrap()
     }
 }
+fn now() -> Result<u64, ErrorCode> {
+    Ok(UnixTime::now().as_secs())
+}
+fn checked_validity(
+    roots: RootCertStore,
+    chain: &[CertificateDer<'static>],
+    key: PrivateKeyDer<'static>,
+    name: &str,
+    now: u64,
+) -> Result<u64, ErrorCode> {
+    let until = public_validity_with(roots, chain, name, now)?;
+    // Also proves the private key matches the leaf certificate.
+    ServerIdentity::build(chain.to_vec(), key)?;
+    Ok(until)
+}
+fn public_validity_with(
+    roots: RootCertStore,
+    chain: &[CertificateDer<'static>],
+    name: &str,
+    now: u64,
+) -> Result<u64, ErrorCode> {
+    let name = ServerName::try_from(name.to_owned()).map_err(|_| ErrorCode::InvalidProtocol)?;
+    let leaf = chain.first().ok_or(ErrorCode::InvalidProtocol)?;
+    if chain.len() > 8 || chain.iter().any(|c| c.len() > 16384) {
+        return Err(ErrorCode::InvalidProtocol);
+    }
+    let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider())
+        .build()
+        .map_err(|_| ErrorCode::Unavailable)?;
+    let verifies = |at: u64| {
+        verifier
+            .verify_server_cert(
+                leaf,
+                &chain[1..],
+                &name,
+                &[],
+                UnixTime::since_unix_epoch(std::time::Duration::from_secs(at)),
+            )
+            .is_ok()
+    };
+    valid_until(now, verifies).ok_or(ErrorCode::Unauthenticated)
+}
+/// The last second at which `verifies` holds, given that it holds at `now` and validity is
+/// one interval. Publicly trusted certificates last at most 398 days, so a chain still
+/// valid ten years from now is refused rather than searched further.
+fn valid_until(now: u64, verifies: impl Fn(u64) -> bool) -> Option<u64> {
+    let mut low = now;
+    let mut high = now.checked_add(10 * 366 * 86400)?;
+    if !verifies(low) || verifies(high) {
+        return None;
+    }
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if verifies(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Some(low)
+}
+#[cfg(test)]
+pub(in crate::controller_keys) fn fixture_validity(
+    root: CertificateDer<'static>,
+    chain: &[CertificateDer<'static>],
+    name: &str,
+    now: u64,
+) -> Result<u64, ErrorCode> {
+    let mut r = RootCertStore::empty();
+    r.add(root).map_err(|_| ErrorCode::InvalidProtocol)?;
+    public_validity_with(r, chain, name, now)
+}
 pub(in crate::controller_keys::worker_auth) fn client() -> Result<Arc<ClientConfig>, ErrorCode> {
     client_with_roots(roots())
 }
@@ -117,5 +189,115 @@ pub(in crate::controller_keys::worker_auth) struct SecretBytes(pub zeroize::Zero
 impl AsRef<[u8]> for SecretBytes {
     fn as_ref(&self) -> &[u8] {
         &self.0
+    }
+}
+#[cfg(test)]
+mod validity_tests {
+    use super::*;
+    fn roots_with(root: CertificateDer<'static>) -> RootCertStore {
+        let mut r = RootCertStore::empty();
+        r.add(root).unwrap();
+        r
+    }
+    fn seconds(year: i32) -> u64 {
+        // 00:00:00 UTC on 1 January of `year`, for years after 1970.
+        let days: i64 = (1970..year)
+            .map(|y| {
+                if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                    366
+                } else {
+                    365
+                }
+            })
+            .sum();
+        (days * 86400) as u64
+    }
+    #[test]
+    fn the_search_finds_the_last_valid_second_and_refuses_implausible_chains() {
+        assert_eq!(valid_until(10, |t| t <= 1_000), Some(1_000));
+        assert_eq!(valid_until(10, |t| t <= 10), Some(10));
+        assert_eq!(valid_until(10, |t| t <= 9), None);
+        assert_eq!(valid_until(10, |_| true), None);
+        assert_eq!(valid_until(u64::MAX - 1, |_| true), None);
+    }
+    #[test]
+    fn the_earliest_expiry_in_a_verified_chain_is_reported_to_the_second() {
+        let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca.not_before = rcgen::date_time_ymd(2030, 1, 1);
+        ca.not_after = rcgen::date_time_ymd(2040, 1, 1);
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let root = ca.self_signed(&ca_key).unwrap().der().clone();
+        let issuer = rcgen::Issuer::new(ca, ca_key);
+        let leaf = |name: &str, until: i32| {
+            let mut p = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+            p.not_before = rcgen::date_time_ymd(2030, 1, 1);
+            p.not_after = rcgen::date_time_ymd(until, 1, 1);
+            let k = rcgen::KeyPair::generate().unwrap();
+            let cert = p.signed_by(&k, &issuer).unwrap().der().clone();
+            (cert, PrivateKeyDer::Pkcs8(k.serialize_der().into()))
+        };
+        let chain = vec![leaf("control.example.org", 2031).0];
+        let now = seconds(2030) + 86400;
+        assert_eq!(
+            fixture_validity(root.clone(), &chain, "control.example.org", now),
+            Ok(seconds(2031))
+        );
+        // Wrong name, expired, not yet valid, empty and untrusted chains are refused.
+        assert!(fixture_validity(root.clone(), &chain, "other.example.org", now).is_err());
+        assert!(
+            fixture_validity(
+                root.clone(),
+                &chain,
+                "control.example.org",
+                seconds(2031) + 1
+            )
+            .is_err()
+        );
+        assert!(
+            fixture_validity(root.clone(), &chain, "control.example.org", seconds(2029)).is_err()
+        );
+        assert!(fixture_validity(root.clone(), &[], "control.example.org", now).is_err());
+        let stranger = rcgen::KeyPair::generate().unwrap();
+        let other = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&stranger)
+            .unwrap()
+            .der()
+            .clone();
+        assert!(fixture_validity(other, &chain, "control.example.org", now).is_err());
+        // The private key must belong to the leaf.
+        let (cert, key) = leaf("control.example.org", 2031);
+        let (_, other_key) = leaf("control.example.org", 2031);
+        let chain = vec![cert];
+        assert_eq!(
+            checked_validity(
+                roots_with(root.clone()),
+                &chain,
+                key,
+                "control.example.org",
+                now
+            ),
+            Ok(seconds(2031))
+        );
+        assert!(
+            checked_validity(
+                roots_with(root.clone()),
+                &chain,
+                other_key,
+                "control.example.org",
+                now
+            )
+            .is_err()
+        );
+        // Production verification never trusts a private root.
+        assert!(
+            ServerIdentity::public_validity(
+                &chain,
+                PrivateKeyDer::Pkcs8(rcgen::KeyPair::generate().unwrap().serialize_der().into()),
+                "control.example.org"
+            )
+            .is_err()
+        );
     }
 }

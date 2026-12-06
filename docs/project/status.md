@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Offline release candidate tag, older-schema restore, approval pause notice and PROD-07 protocol (2026-12-06; branch, not merged)
+## PROD-01 host checks and certificate renewal (2026-12-06; branch, not merged)
+
+Branch `codex/prod-01-tls-storage`, for [#54](https://github.com/ygtdmr/rolvya/issues/54). [Public TLS and qualified storage](../operations/public-tls-and-storage.md) is the runbook.
+
+- `check-tls CONFIG` verifies the configured DER chain and key as `serve` would: host name, validity, public WebPKI chain, and a private key that matches the leaf. It opens no database or listener, and it reports `valid_until`, the earliest expiry in the chain, found by a binary search over verification times. It also reports `remaining_seconds` and `renewal_due` (30 days or less). Private roots stay refused.
+- `qualify-storage CONFIG` reports, for the database, custody, scratch, backup destination and backup-key directories, the filesystem type and mount options from `/proc/self/mountinfo` and the recognized persistent type. It refuses `ro`/`nobarrier`/`barrier=0` and times a durable publication with readback. It also commits to a WAL-mode SQLite database with `synchronous=FULL` and checks its integrity. `power_loss_verified` is always false: the provider's storage guarantee must be recorded separately.
+- `deploy/controller/renew-tls.sh` is a certbot deploy hook. It converts the renewed PEM files to DER, installs them with service ownership and mode 0600, runs `check-tls` as the service user, and restarts only on success. On failure it restores the previous files, leaves the running service untouched and exits non-zero. Renewal deliberately restarts the service; the existing design loads certificates at startup only. The hook is installed from the reviewed source commit and is not part of the 13-file distribution.
+
+Not done: no domain, public certificate or host exists. The Owner provides them and approves each step on the real host. Issuing a certificate contacts Let's Encrypt and is published in Certificate Transparency logs. Spend: none.
+
+## Offline release candidate tag, older-schema restore, approval pause notice and PROD-07 protocol (2026-12-06; merged in PR #94 at `ddec345`)
 
 Branch `codex/restore-pause-device-prep`.
 

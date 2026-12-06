@@ -156,6 +156,28 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
         );
         return Ok(());
     }
+    // PROD-01 host checks. Neither opens the database or changes controller state.
+    if command == "check-tls" && args.len() == 2 {
+        let r = HostOperator::check_tls(&config)?;
+        println!(
+            "{}",
+            serde_json::to_string(&r).map_err(|_| OperationError::Integrity)?
+        );
+        return Ok(());
+    }
+    if command == "qualify-storage" && args.len() == 2 {
+        let r = HostOperator::qualify_storage(&config).await?;
+        println!(
+            "{}",
+            serde_json::to_string(&r).map_err(|_| OperationError::Integrity)?
+        );
+        // The report is printed either way; a failed probe still exits unsuccessfully.
+        return if r.qualified {
+            Ok(())
+        } else {
+            Err(OperationError::UnsafeFilesystem)
+        };
+    }
     let op = HostOperator::open(config).await?;
     let result = match (command, args.len()) {
         ("inspect", 2) => {
