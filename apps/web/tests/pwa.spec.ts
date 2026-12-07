@@ -1,9 +1,10 @@
 import { test, expect } from "@playwright/test";
+import { openAt } from "./support";
 test("static shell works offline and private API responses never enter caches", async ({
   page,
   context,
 }) => {
-  await page.goto("/");
+  await openAt(page, "/");
   await expect(page.locator("h1")).toBeVisible();
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
@@ -60,6 +61,8 @@ test("static shell works offline and private API responses never enter caches", 
   expect(paths.some((p) => /^\/locale-tr\.[0-9a-f]{12}\.json$/.test(p))).toBe(
     true,
   );
+  // Lazy section chunks are precached, so every section opens offline.
+  expect(paths.some((p) => /^\/chunk-[\w-]{8,}\.js$/.test(p))).toBe(true);
   // The private-response fixture is finished. Remove browser-level interception
   // before testing native Service Worker/offline navigation (not a routed request).
   await context.unroute("**/api/**");
@@ -70,6 +73,17 @@ test("static shell works offline and private API responses never enter caches", 
     page.getByText("Offline. Current project state cannot be confirmed."),
   ).toBeVisible();
   await expect(page.locator("h1")).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Sections" })
+    .getByRole("link", { name: "Results & Activity" })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Results & Activity", level: 1 }),
+  ).toBeVisible();
+  await page.goto("/p/prj_atlas/connections");
+  await expect(
+    page.getByRole("heading", { name: "Connections", level: 1 }),
+  ).toBeVisible();
   await context.setOffline(false);
 });
 test("blocked external fonts and icons retain labeled controls and system font fallback", async ({

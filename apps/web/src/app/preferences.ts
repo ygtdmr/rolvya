@@ -2,13 +2,11 @@ import { browserLocale, isLocale, type Locale } from "../i18n/locale";
 export interface Preferences {
   theme: "dark" | "light" | "system";
   locale: Locale;
-  motion: "system" | "reduce";
 }
 const KEY = "rolvya-display-v2";
 const defaults = (): Preferences => ({
   theme: "system",
   locale: browserLocale(),
-  motion: "system",
 });
 /** Display preferences only. Nothing here affects authority or data. */
 export function loadPreferences(): Preferences {
@@ -23,7 +21,6 @@ export function loadPreferences(): Preferences {
           ? v.theme!
           : d.theme,
       locale: v && isLocale(v.locale) ? v.locale : d.locale,
-      motion: v?.motion === "reduce" ? "reduce" : "system",
     };
   } catch {
     return defaults();

@@ -157,19 +157,11 @@ impl Fixture {
         }
         if !c.assets.join("index.html").exists() {
             // Rust-only CI has no web build; browser CI supplies the audited production build.
-            use base64::Engine;
-            let app = b"void 0;";
-            let sri = base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(app));
-            let html = format!(
-                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src &#39;none&#39;; script-src &#39;self&#39;; style-src-attr &#39;none&#39;; connect-src &#39;self&#39;; object-src &#39;none&#39;\"><script src=\"/app.fixture.js\" integrity=\"sha384-{sri}\"></script>"
-            );
-            for (name, bytes) in [
-                ("index.html", html.as_bytes()),
-                ("app.fixture.js", app.as_slice()),
-                ("sw.js", b"void 0;"),
-                ("manifest.webmanifest", b"{}"),
-            ] {
-                write_private(&c.assets.join(name), bytes);
+            let csp = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'none'; font-src 'self'; connect-src 'self'; object-src 'none'";
+            for (name, bytes) in
+                crate::controller_keys::human_auth::sessions::https::fixture_shell(csp, true)
+            {
+                write_private(&c.assets.join(name), &bytes);
             }
         }
         c.asset_sha256 = service::asset_digest(&c.assets).unwrap();
@@ -398,6 +390,7 @@ fn asset_digest_pins_brand_images_and_catalogs_and_rejects_other_names() {
     for (name, bytes) in [
         ("index.html", b"<p>".as_slice()),
         ("app.abcdefgh.js", b"void 0;"),
+        ("app.abcdefgh.css", b"a{}"),
         ("sw.js", b"void 0;"),
         ("manifest.webmanifest", b"{}"),
     ] {
@@ -409,6 +402,35 @@ fn asset_digest_pins_brand_images_and_catalogs_and_rejects_other_names() {
     let full = service::asset_digest(&web).unwrap();
     assert_ne!(shell, full, "every served file is covered by the pin");
     write_private(&web.join("notes.txt"), b"x");
+    assert!(matches!(
+        service::asset_digest(&web),
+        Err(OperationError::Integrity)
+    ));
+}
+#[test]
+fn asset_digest_pins_chunks_css_and_fonts() {
+    let root = tempfile::tempdir().unwrap();
+    let web = root.path().join("web");
+    std::fs::create_dir(&web).unwrap();
+    for (name, bytes) in [
+        ("index.html", b"<p>".as_slice()),
+        ("app.abcdefgh.js", b"void 0;"),
+        ("app.abcdefgh.css", b"a{}"),
+        ("sw.js", b"void 0;"),
+        ("manifest.webmanifest", b"{}"),
+    ] {
+        write_private(&web.join(name), bytes);
+    }
+    let shell = service::asset_digest(&web).unwrap();
+    write_private(&web.join("chunk-Ab_9.js"), b"void 0;");
+    write_private(&web.join("font-Ab_9.woff2"), b"wOF2");
+    let full = service::asset_digest(&web).unwrap();
+    assert_ne!(shell, full, "chunks and fonts are covered by the pin");
+    for i in 0..121 {
+        write_private(&web.join(format!("chunk-{i}.js")), b"void 0;");
+    }
+    assert!(service::asset_digest(&web).is_ok(), "128 files are allowed");
+    write_private(&web.join("chunk-extra.js"), b"void 0;");
     assert!(matches!(
         service::asset_digest(&web),
         Err(OperationError::Integrity)

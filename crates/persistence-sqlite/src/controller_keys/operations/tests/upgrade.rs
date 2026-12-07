@@ -2,9 +2,11 @@
 //!
 //! The fixture turns a real verified backup into one taken just before the newest
 //! migration. It applies the earlier embedded migrations to an empty reference database and
-//! requires every object they create to be identical in the backup. Then it removes the
-//! objects the newest migration added and its history row. A newest migration that alters an
-//! existing object cannot be reversed that way: the fixture then fails and must be updated.
+//! requires every object they create to be identical in the backup, except tables the newest
+//! migration extended with `ADD COLUMN`. Then it removes the objects and columns the newest
+//! migration added and its history row, and requires the result to match the reference. A newest
+//! migration that alters an existing object in any other way cannot be reversed like this: the
+//! fixture then fails and must be updated.
 use super::super::backup::inventory;
 use super::*;
 use sqlx::{ConnectOptions, Connection};
@@ -48,32 +50,73 @@ fn untouched(c: &DeploymentConfig) {
     assert!(empty(&c.custody), "target keys changed");
 }
 
-/// The newest migration's added objects, after checking it only adds objects.
-async fn added_by_newest(f: &Fixture, db: &Path) -> Vec<(String, String)> {
+async fn columns(c: &mut sqlx::SqliteConnection, table: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+        .bind(table)
+        .fetch_all(c)
+        .await
+        .unwrap()
+}
+/// What the newest migration added: new objects, and columns appended to existing tables.
+struct Added {
+    objects: Vec<(String, String)>,
+    columns: Vec<(String, String)>,
+    /// The schema one migration earlier, which the downgrade must reproduce.
+    earlier: Vec<(String, String, Option<String>)>,
+}
+/// The newest migration's additions, after checking it only adds objects and columns.
+async fn added_by_newest(f: &Fixture, db: &Path) -> Added {
     let reference = f.root.path().join("reference.sqlite");
     let mut r = connect(&reference, true).await;
     for m in crate::MIGRATOR.iter().filter(|m| m.version <= previous()) {
         sqlx::raw_sql(&m.sql).execute(&mut r).await.unwrap();
     }
     let earlier = objects(&mut r).await;
-    r.close().await.unwrap();
-    std::fs::remove_file(&reference).unwrap();
     let mut c = connect(db, false).await;
     let now = objects(&mut c).await;
-    c.close().await.unwrap();
+    let mut added_columns = Vec::new();
     for object in &earlier {
+        if now.contains(object) {
+            continue;
+        }
+        // Only a table the newest migration extended with ADD COLUMN may differ.
+        let extended =
+            object.0 == "table" && now.iter().any(|o| o.0 == object.0 && o.1 == object.1);
+        let (before, after) = if extended {
+            (
+                columns(&mut r, &object.1).await,
+                columns(&mut c, &object.1).await,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         assert!(
-            now.contains(object),
+            extended && after.len() > before.len() && after.starts_with(&before),
             "migration {} changes {} {}; update this fixture",
             current(),
             object.0,
             object.1
         );
+        for column in &after[before.len()..] {
+            added_columns.push((object.1.clone(), column.clone()));
+        }
     }
-    now.into_iter()
-        .filter(|o| !earlier.contains(o))
-        .map(|(kind, name, _)| (kind, name))
-        .collect()
+    r.close().await.unwrap();
+    std::fs::remove_file(&reference).unwrap();
+    c.close().await.unwrap();
+    let names: Vec<_> = earlier.iter().map(|o| (&o.0, &o.1)).collect();
+    Added {
+        objects: now
+            .into_iter()
+            .filter(|o| !names.contains(&(&o.0, &o.1)))
+            .map(|(kind, name, _)| (kind, name))
+            .collect(),
+        columns: added_columns,
+        earlier,
+    }
+}
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// Publishes a verified backup of `f` as it would have been written one migration earlier.
@@ -108,22 +151,51 @@ async fn older_backup(f: &Fixture, before_manifest: &str, after_manifest: &str) 
 /// Rewrites the database at `path` to its state one migration earlier.
 async fn downgrade(f: &Fixture, path: &Path, before_manifest: &str) {
     let added = added_by_newest(f, path).await;
-    assert!(!added.is_empty());
+    assert!(!added.objects.is_empty() || !added.columns.is_empty());
     let mut c = connect(path, false).await;
-    for (kind, name) in added.iter().rev() {
-        let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+    // Objects first: a new trigger or index may name a new column.
+    for (kind, name) in added.objects.iter().rev() {
+        let q = quoted(name);
         if kind == "table" {
-            let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {quoted}"))
+            let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {q}"))
                 .fetch_one(&mut c)
                 .await
                 .unwrap();
             assert_eq!(rows, 0, "{name} holds rows the earlier schema cannot keep");
         }
-        sqlx::raw_sql(&format!("DROP {} IF EXISTS {quoted}", kind.to_uppercase()))
+        sqlx::raw_sql(&format!("DROP {} IF EXISTS {q}", kind.to_uppercase()))
             .execute(&mut c)
             .await
             .unwrap();
     }
+    for (table, column) in added.columns.iter().rev() {
+        let (t, col) = (quoted(table), quoted(column));
+        let values: i64 =
+            sqlx::query_scalar(&format!("SELECT count(*) FROM {t} WHERE {col} IS NOT NULL"))
+                .fetch_one(&mut c)
+                .await
+                .unwrap();
+        assert_eq!(
+            values, 0,
+            "{table}.{column} holds values the earlier schema cannot keep"
+        );
+        sqlx::raw_sql(&format!("ALTER TABLE {t} DROP COLUMN {col}"))
+            .execute(&mut c)
+            .await
+            .unwrap();
+    }
+    // The same objects with the same definitions; a backup may list them in another order.
+    let (mut now, mut earlier) = (objects(&mut c).await, added.earlier);
+    now.sort();
+    earlier.sort();
+    assert!(
+        now == earlier,
+        "the downgrade does not reproduce the earlier schema: {:?}",
+        now.iter()
+            .filter(|o| !earlier.contains(o))
+            .map(|o| &o.1)
+            .collect::<Vec<_>>()
+    );
     sqlx::query("DELETE FROM _sqlx_migrations WHERE version>?")
         .bind(previous())
         .execute(&mut c)
@@ -298,7 +370,7 @@ async fn an_older_backup_with_a_different_history_or_inventory_is_refused() {
 async fn a_failing_migration_is_refused_and_leaves_no_partial_target() {
     let f = Fixture::new().await;
     f.initialize().await;
-    // An object the newest migration creates already exists, so that migration fails.
+    // Something the newest migration creates already exists, so that migration fails.
     let point = f.op.backup(BackupClass::Daily).await.unwrap();
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
@@ -307,13 +379,20 @@ async fn a_failing_migration_is_refused_and_leaves_no_partial_target() {
     write_private(&probe, &db);
     let added = added_by_newest(&f, &probe).await;
     std::fs::remove_file(&probe).unwrap();
-    let (_, table) = added.iter().find(|(kind, _)| kind == "table").unwrap();
-    let id = older_backup(
-        &f,
-        &format!("CREATE TABLE \"{table}\"(conflict INTEGER)"),
-        "",
-    )
-    .await;
+    // A table or column the newest migration adds is already there.
+    let conflict = if let Some((_, table)) = added.objects.iter().find(|(kind, _)| kind == "table")
+    {
+        format!("CREATE TABLE {}(conflict INTEGER)", quoted(table))
+    } else if let Some((table, column)) = added.columns.first() {
+        format!(
+            "ALTER TABLE {} ADD COLUMN {} BLOB",
+            quoted(table),
+            quoted(column)
+        )
+    } else {
+        panic!("the newest migration adds no table or column; update this test")
+    };
+    let id = older_backup(&f, &conflict, "").await;
     let (_target, c) = f.restored_config().await;
     assert_eq!(
         restore_point(&f, &c, &id).await.err(),

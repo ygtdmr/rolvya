@@ -3,12 +3,13 @@ use base64::Engine;
 use std::path::Path;
 
 /// Upper bound on files in one reviewed distribution directory.
-const MAX_FILES: usize = 32;
+const MAX_FILES: usize = 128;
 
 /// Flat file names a reviewed browser distribution may contain, with their
 /// media type and byte limit. Anything else rejects the whole directory.
-/// Besides the four shell files these are the hand-converted brand SVGs and
-/// content-addressed language catalogs; none can carry script authority.
+/// ADR 0051: one entry script and one stylesheet (both SRI-pinned in the
+/// HTML), lazy route chunks, self-hosted fonts, the hand-converted brand SVGs
+/// and content-addressed language catalogs.
 pub fn asset_kind(name: &str) -> Option<(&'static str, u64)> {
     if name.is_empty()
         || name.len() > 96
@@ -24,7 +25,16 @@ pub fn asset_kind(name: &str) -> Option<(&'static str, u64)> {
         "sw.js" => Some(("application/javascript; charset=utf-8", 40_000)),
         "manifest.webmanifest" => Some(("application/manifest+json", 40_000)),
         _ if name.starts_with("app.") && name.ends_with(".js") => {
-            Some(("application/javascript; charset=utf-8", 4 * 1024 * 1024))
+            Some(("application/javascript; charset=utf-8", 1024 * 1024))
+        }
+        _ if name.starts_with("chunk-") && name.ends_with(".js") => {
+            Some(("application/javascript; charset=utf-8", 1024 * 1024))
+        }
+        _ if name.starts_with("app.") && name.ends_with(".css") => {
+            Some(("text/css; charset=utf-8", 512 * 1024))
+        }
+        _ if name.starts_with("font-") && name.ends_with(".woff2") => {
+            Some(("font/woff2", 256 * 1024))
         }
         _ if name.starts_with("rolvya-") && name.ends_with(".svg") => {
             Some(("image/svg+xml", 64 * 1024))
@@ -50,7 +60,58 @@ fn is_locale(name: &str) -> bool {
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
 }
 fn immutable(name: &str) -> bool {
-    name.starts_with("/app.") || name.starts_with("/rolvya-") || name.starts_with("/locale-")
+    ["/app.", "/chunk-", "/font-", "/rolvya-", "/locale-"]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+/// A client-side route the browser router owns (ADR 0051): served as the
+/// shell. Never an API path, a file name, a traversal or an encoded path.
+pub(super) fn shell_route(path: &str) -> bool {
+    path.len() <= 256
+        && path.starts_with('/')
+        && path != "/api"
+        && !path.starts_with("/api/")
+        && path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/_-".contains(&c))
+        && path[1..].split('/').all(|segment| !segment.is_empty())
+}
+/// A panel route may carry its view state in a short query (`?task=…`, `?tab=plan`),
+/// so a reload or a shared link opens the same view. Only the shell takes one:
+/// files, health probes and the API never do. The server ignores the query; the
+/// panel validates it.
+pub(super) fn shell_query(path: &str, query: &str) -> bool {
+    (path == "/" || shell_route(path))
+        && !path.starts_with("/health/")
+        && !query.is_empty()
+        && query.len() <= 512
+        && query
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"=&_-.~%".contains(&c))
+}
+/// Records the single entry script and the single stylesheet, whatever order
+/// the directory lists them in; a second file of either kind is refused.
+pub(super) fn record_bundle(
+    name: &str,
+    app: &mut Option<String>,
+    stylesheet: &mut Option<String>,
+) -> Result<(), AuthError> {
+    if !name.starts_with("app.") {
+        return Ok(());
+    }
+    let slot = if name.ends_with(".css") {
+        stylesheet
+    } else {
+        app
+    };
+    if slot.is_some() {
+        return Err(AuthError::InvalidInput);
+    }
+    *slot = Some(name.to_owned());
+    Ok(())
+}
+fn sri(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(bytes))
 }
 
 /// Controller-host build artifacts, not remote/user supplied HTML. Deploy only
@@ -66,6 +127,7 @@ impl BrowserAssets {
             .map_err(|_| AuthError::Unavailable)?;
         let mut files = BTreeMap::new();
         let mut app = None;
+        let mut stylesheet = None;
         while let Some(entry) = entries
             .next_entry()
             .await
@@ -77,12 +139,7 @@ impl BrowserAssets {
                 .ok_or(AuthError::InvalidInput)?
                 .to_owned();
             let (kind, limit) = asset_kind(&name).ok_or(AuthError::InvalidInput)?;
-            if name.starts_with("app.") {
-                if app.is_some() {
-                    return Err(AuthError::InvalidInput);
-                }
-                app = Some(name.clone());
-            }
+            record_bundle(&name, &mut app, &mut stylesheet)?;
             if files.len() >= MAX_FILES {
                 return Err(AuthError::InvalidInput);
             }
@@ -107,6 +164,7 @@ impl BrowserAssets {
             return Err(AuthError::InvalidInput);
         }
         let app = app.ok_or(AuthError::InvalidInput)?;
+        let stylesheet = stylesheet.ok_or(AuthError::InvalidInput)?;
         let html = std::str::from_utf8(&files.get("/index.html").ok_or(AuthError::InvalidInput)?.0)
             .map_err(|_| AuthError::InvalidInput)?;
         let csp = html
@@ -116,20 +174,25 @@ impl BrowserAssets {
             .0
             .replace("&#39;", "'")
             .replace("&amp;", "&");
-        let sri = base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(
-            &files
-                .get(&format!("/{app}"))
+        let pinned = |name: &str| -> Result<String, AuthError> {
+            Ok(sri(&files
+                .get(&format!("/{name}"))
                 .ok_or(AuthError::InvalidInput)?
-                .0,
-        ));
+                .0))
+        };
+        let (app_sri, css_sri) = (pinned(&app)?, pinned(&stylesheet)?);
         if csp.contains("unsafe-")
             || !csp.contains("style-src-attr 'none'")
             || !csp.contains("connect-src 'self'")
             || !csp.contains("object-src 'none'")
             || !csp.contains("default-src 'none'")
             || !csp.contains("script-src 'self'")
-            || !html.contains(&format!("integrity=\"sha384-{sri}\""))
+            || !csp.contains("style-src 'self'")
+            || !csp.contains("font-src 'self'")
             || !html.contains(&format!("src=\"/{app}\""))
+            || !html.contains(&format!("integrity=\"sha384-{app_sri}\""))
+            || !html.contains(&format!("href=\"/{stylesheet}\""))
+            || !html.contains(&format!("integrity=\"sha384-{css_sri}\""))
         {
             return Err(AuthError::InvalidInput);
         }
@@ -138,7 +201,11 @@ impl BrowserAssets {
         Ok(Self { files, csp })
     }
     pub(super) fn response(&self, path: &str) -> Option<Response<Body>> {
-        let name = if path == "/" { "/index.html" } else { path };
+        let name = match self.files.get_key_value(path) {
+            Some((name, _)) if path != "/" => name.as_str(),
+            _ if path == "/" || shell_route(path) => "/index.html",
+            _ => return None,
+        };
         let (bytes, mime) = self.files.get(name)?;
         let mut r = Response::new(Body::from(bytes.clone()));
         r.headers_mut()
@@ -171,4 +238,29 @@ impl BrowserAssets {
         );
         Some(r)
     }
+}
+
+/// Test-only minimal valid distribution: shell files, one entry script and one
+/// stylesheet, each referenced with SRI under the given policy.
+#[cfg(test)]
+pub(crate) fn fixture_shell(csp: &str, css_integrity: bool) -> Vec<(&'static str, Vec<u8>)> {
+    let sri = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(b));
+    let (app, css) = (b"void 0;".as_slice(), b"a{color:red}".as_slice());
+    let css_sri = if css_integrity {
+        sri(css)
+    } else {
+        sri(b"other")
+    };
+    let html = format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\"><link rel=\"stylesheet\" href=\"/app.abcdefgh.css\" integrity=\"sha384-{css_sri}\"><script type=\"module\" src=\"/app.abcdefgh.js\" integrity=\"sha384-{}\"></script>",
+        csp.replace('\'', "&#39;"),
+        sri(app)
+    );
+    vec![
+        ("index.html", html.into_bytes()),
+        ("app.abcdefgh.js", app.to_vec()),
+        ("app.abcdefgh.css", css.to_vec()),
+        ("sw.js", b"void 0;".to_vec()),
+        ("manifest.webmanifest", b"{}".to_vec()),
+    ]
 }

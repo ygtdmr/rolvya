@@ -1,4 +1,5 @@
 import { isId } from "../api/model";
+import { SimSession } from "../sim/session";
 import {
   BudgetFailure,
   parseActionReceipt,
@@ -727,4 +728,8 @@ function supportUrl(value: unknown): string | null {
     return null;
   }
 }
-export const humanSession = new BrowserSession();
+/** The public surface the panel uses; the demo build answers it with a simulation. */
+export type SessionApi = Pick<BrowserSession, keyof BrowserSession>;
+export const humanSession: SessionApi = __DEMO__
+  ? new SimSession()
+  : new BrowserSession();

@@ -31,7 +31,7 @@ import {
   type PlanTask,
   type PlanView,
 } from "./plan";
-import { Icon } from "../ui/kit";
+import { Icon, type IconName } from "../components/ui/icon";
 import { reducedMotion } from "../platform/motion";
 import {
   LAYOUT_MODES,
@@ -45,7 +45,7 @@ import {
 import { useT, type MessageKey } from "../i18n/locale";
 
 export { Icon };
-export const kindIcon: Record<Kind, string> = {
+export const kindIcon: Record<Kind, IconName> = {
   goal: "target",
   group: "boxes",
   leaf: "code-xml",
@@ -70,13 +70,13 @@ type RelEdgeType = Edge<RelEdgeData, "rel">;
 
 export function StatusMark({ status }: { status: PlanTask["status"] }) {
   return status === "running" ? (
-    <span className="rv-live" aria-hidden="true">
+    <span className="wg-live" aria-hidden="true">
       {Array.from({ length: 9 }, (_, i) => (
         <i key={i} />
       ))}
     </span>
   ) : (
-    <span className="rv-dot" data-status={status} aria-hidden="true" />
+    <span className="wg-dot" data-status={status} aria-hidden="true" />
   );
 }
 
@@ -86,7 +86,7 @@ const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskNodeType>) {
   const vertical = data.direction === "TB";
   return (
     <div
-      className="rv-node"
+      className="wg-node"
       data-kind={task.kind}
       data-status={task.status}
       data-dim={data.dim}
@@ -97,12 +97,12 @@ const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskNodeType>) {
         type="target"
         position={vertical ? Position.Top : Position.Left}
         isConnectable={false}
-        className="rv-handle"
+        className="wg-handle"
       />
-      <span className="rv-node-icon">
+      <span className="wg-node-icon">
         <Icon name={kindIcon[task.kind]} />
       </span>
-      <span className="rv-node-text">
+      <span className="wg-node-text">
         <small>
           {t(`kind.${task.kind}` as MessageKey)}
           {task.kind !== "goal" && <b>{task.id}</b>}
@@ -111,7 +111,7 @@ const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskNodeType>) {
       </span>
       {task.kind !== "goal" && (
         <span
-          className="rv-node-status"
+          className="wg-node-status"
           title={t(`status.${task.status}` as MessageKey)}
         >
           <StatusMark status={task.status} />
@@ -121,7 +121,7 @@ const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskNodeType>) {
         type="source"
         position={vertical ? Position.Bottom : Position.Right}
         isConnectable={false}
-        className="rv-handle"
+        className="wg-handle"
       />
     </div>
   );
@@ -150,8 +150,8 @@ const RelEdge = memo(function RelEdge(props: EdgeProps<RelEdgeType>) {
           x2={props.targetX}
           y2={props.targetY}
         >
-          <stop offset="0" className={`rv-stop-${data.from}`} />
-          <stop offset="1" className={`rv-stop-${data.to}`} />
+          <stop offset="0" className={`wg-stop-${data.from}`} />
+          <stop offset="1" className={`wg-stop-${data.to}`} />
         </linearGradient>
       </defs>
       <path
@@ -159,7 +159,7 @@ const RelEdge = memo(function RelEdge(props: EdgeProps<RelEdgeType>) {
         pathLength={1}
         fill="none"
         stroke={`url(#g-${id})`}
-        className="rv-edge"
+        className="wg-edge"
         data-relation={data.relation}
         data-dim={data.dim}
         data-revealed={data.revealed}
@@ -167,7 +167,7 @@ const RelEdge = memo(function RelEdge(props: EdgeProps<RelEdgeType>) {
       {data.relation === "enables" && (
         <EdgeLabelRenderer>
           <div
-            className="rv-edge-label"
+            className="wg-edge-label"
             data-dim={data.dim}
             data-revealed={data.revealed}
             style={{
@@ -421,7 +421,7 @@ export function Canvas(props: CanvasProps) {
   });
   const cardOf = (id: string) =>
     wrapper.current?.querySelector<HTMLElement>(
-      `.react-flow__node[data-id="${CSS.escape(id)}"] .rv-node`,
+      `.react-flow__node[data-id="${CSS.escape(id)}"] .wg-node`,
     );
   const onNodesChange = useCallback((changes: NodeChange<TaskNodeType>[]) => {
     const moved = changes.filter(
@@ -478,7 +478,7 @@ export function Canvas(props: CanvasProps) {
 
   return (
     <section
-      className="rv-canvas"
+      className="wg-canvas"
       aria-label={t(props.draft ? "canvas.labelDraft" : "canvas.label", {
         plan: props.view.plan.id,
       })}
@@ -488,7 +488,7 @@ export function Canvas(props: CanvasProps) {
         draft={props.draft === true}
         plan={props.view.plan}
       />
-      <div className="rv-segment" role="tablist" aria-label={t("canvas.view")}>
+      <div className="wg-segment" role="tablist" aria-label={t("canvas.view")}>
         {(["graph", "table"] as const).map((v) => (
           <button
             key={v}
@@ -501,7 +501,7 @@ export function Canvas(props: CanvasProps) {
         ))}
       </div>
       {view === "graph" ? (
-        <div className="rv-flow" ref={wrapper}>
+        <div className="wg-flow" ref={wrapper}>
           <ReactFlow<TaskNodeType, RelEdgeType>
             nodes={nodes}
             edges={edges}
@@ -529,18 +529,18 @@ export function Canvas(props: CanvasProps) {
               variant={BackgroundVariant.Dots}
               gap={22}
               size={1.2}
-              className="rv-dots"
+              className="wg-dots"
             />
           </ReactFlow>
           {props.revealed === 0 && (
-            <div className="rv-traversing" role="status">
-              <span className="rv-spinner" aria-hidden="true" />
+            <div className="wg-traversing" role="status">
+              <span className="wg-spinner" aria-hidden="true" />
               {t("canvas.traversing")}
             </div>
           )}
-          <div className="rv-bottom-left">
+          <div className="wg-bottom-left">
             {!props.panelOpen && (
-              <button className="rv-chip-button" onClick={props.onOpenPanel}>
+              <button className="wg-chip-button" onClick={props.onOpenPanel}>
                 <Icon name="panel-left" />
                 {t("panel.open")}
               </button>
@@ -584,8 +584,8 @@ function QueryBar({
   const t = useT();
   const fp = plan.fingerprint;
   return (
-    <div className="rv-query" tabIndex={0}>
-      <code className="rv-query-line">
+    <div className="wg-query" tabIndex={0}>
+      <code className="wg-query-line">
         <span className="tok-k">PLAN</span>{" "}
         <span className="tok-l">{plan.id}</span>
         <span className="tok-p">(</span>
@@ -595,7 +595,7 @@ function QueryBar({
         <span className="tok-p">:</span>
         <span className="tok-s">{fp}</span>
       </code>
-      <div className="rv-query-full" aria-hidden="true">
+      <div className="wg-query-full" aria-hidden="true">
         <code>
           <span className="tok-k">PLAN</span>{" "}
           <span className="tok-l">{plan.id}</span>{" "}
@@ -614,7 +614,7 @@ function QueryBar({
         </code>
       </div>
       <span
-        className="rv-run-state"
+        className="wg-run-state"
         data-state={building ? "building" : draft ? "draft" : "done"}
       >
         <i aria-hidden="true" />
@@ -664,18 +664,18 @@ function LayoutMenu({
     return () => window.removeEventListener("pointerdown", close);
   }, [open]);
   return (
-    <div className="rv-layout" ref={menu}>
+    <div className="wg-layout" ref={menu}>
       <button
-        className="rv-chip-button"
+        className="wg-chip-button"
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
         <kbd>L</kbd>
-        <span className="rv-muted">{t("canvas.layout")}</span>
+        <span className="wg-muted">{t("canvas.layout")}</span>
         {t(`layout.${mode}` as MessageKey)}
       </button>
-      <div className="rv-menu" role="menu" data-open={open}>
+      <div className="wg-menu" role="menu" data-open={open}>
         {LAYOUT_MODES.map((m, i) => (
           <button
             key={m}
@@ -722,7 +722,7 @@ function LayoutGlyph({ mode }: { mode: LayoutMode }) {
       ];
   if (rev) cells.reverse();
   return (
-    <svg className="rv-glyph" viewBox="0 0 22 22" aria-hidden="true">
+    <svg className="wg-glyph" viewBox="0 0 22 22" aria-hidden="true">
       {cells.map(([x, y], i) => (
         <rect
           key={i}
@@ -731,7 +731,7 @@ function LayoutGlyph({ mode }: { mode: LayoutMode }) {
           width="5"
           height="4"
           rx="1.2"
-          className={`rv-fill-${k[i]}`}
+          className={`wg-fill-${k[i]}`}
         />
       ))}
     </svg>
@@ -743,7 +743,7 @@ function ZoomBar() {
   const flow = useReactFlow();
   const { zoom } = useViewport();
   return (
-    <div className="rv-zoom">
+    <div className="wg-zoom">
       <button
         aria-label={t("canvas.zoomOut")}
         onClick={() => void flow.zoomOut({ duration: 200 })}
@@ -757,7 +757,7 @@ function ZoomBar() {
       >
         <Icon name="plus" />
       </button>
-      <span className="rv-sep" />
+      <span className="wg-sep" />
       <button
         aria-label={t("canvas.reset")}
         onClick={() => void flow.zoomTo(1, { duration: 300 })}
@@ -787,6 +787,13 @@ function Inspector({
   onOpenExecution?: ((id: string) => void) | undefined;
 }) {
   const t = useT();
+  // Keyboard focus moves to the inspector without scrolling the page: the
+  // browser would otherwise scroll the close button into view, wherever the
+  // reader was (a task picked in the tree below the diagram).
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    closeRef.current?.focus({ preventScroll: true });
+  }, [task.id]);
   // Whatever opened the inspector gets focus back when it closes.
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
@@ -803,7 +810,7 @@ function Inspector({
         : document.querySelector<HTMLElement>(
             `.react-flow__node[data-id="${CSS.escape(task.id)}"]`,
           );
-      target?.focus();
+      target?.focus({ preventScroll: true });
     });
   };
   const onKey = (e: ReactKeyboardEvent) => {
@@ -811,18 +818,22 @@ function Inspector({
   };
   return (
     <aside
-      className="rv-inspector"
+      className="wg-inspector"
       aria-label={task.title}
       onKeyDown={onKey}
       key={task.id}
     >
       <header>
-        <span className="rv-muted">{t("inspector.count")}</span>
-        <button aria-label={t("inspector.close")} onClick={close} autoFocus>
+        <span className="wg-muted">{t("inspector.count")}</span>
+        <button
+          ref={closeRef}
+          aria-label={t("inspector.close")}
+          onClick={close}
+        >
           <Icon name="x" />
         </button>
       </header>
-      <div className="rv-inspector-title">
+      <div className="wg-inspector-title">
         <strong>{task.title}</strong>
         <code>
           {task.kind === "goal"
@@ -830,20 +841,20 @@ function Inspector({
             : `${view.plan.id}/${task.id}`}
         </code>
       </div>
-      <div className="rv-tags">
-        <span className="rv-tag" data-kind={task.kind}>
+      <div className="wg-tags">
+        <span className="wg-tag" data-kind={task.kind}>
           <Icon name={kindIcon[task.kind]} />
           {t(`kind.${task.kind}` as MessageKey)}
         </span>
         {task.kind !== "goal" && (
-          <span className="rv-status" data-status={task.status}>
+          <span className="wg-status" data-status={task.status}>
             <StatusMark status={task.status} />
             {t(`status.${task.status}` as MessageKey)}
           </span>
         )}
       </div>
       {task.kind === "group" && (
-        <p className="rv-note">{t("inspector.group")}</p>
+        <p className="wg-note">{t("inspector.group")}</p>
       )}
       {task.detail && (
         <Field label={t("inspector.goal")}>
@@ -888,7 +899,7 @@ function Inspector({
       {task.kind === "leaf" && onOpenExecution && (
         <footer>
           <button
-            className="rv-chip-button"
+            className="wg-chip-button"
             onClick={() => onOpenExecution(task.id)}
           >
             {t("inspector.open")} <Icon name="arrow-right" />
@@ -901,7 +912,7 @@ function Inspector({
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="rv-field">
+    <div className="wg-field">
       <span>{label}</span>
       <div>{children}</div>
     </div>
@@ -922,10 +933,10 @@ function PlanTable({
   const t = useT();
   const title = new Map(tasks.map((x) => [x.id, x.title]));
   return (
-    <div className="rv-tables">
-      <section className="rv-table-card">
+    <div className="wg-tables">
+      <section className="wg-table-card">
         <h3>
-          {t("table.tasks")} <span className="rv-count">{tasks.length}</span>
+          {t("table.tasks")} <span className="wg-count">{tasks.length}</span>
         </h3>
         <table>
           <thead>
@@ -943,18 +954,18 @@ function PlanTable({
                 <td
                   style={{ paddingInlineStart: 14 + depthOf(view, x.id) * 16 }}
                 >
-                  <span className="rv-kind-dot" data-kind={x.kind} />
+                  <span className="wg-kind-dot" data-kind={x.kind} />
                   {t(`kind.${x.kind}` as MessageKey)}
                 </td>
                 <td>
-                  <button className="rv-link" onClick={() => onSelect(x.id)}>
+                  <button className="wg-link" onClick={() => onSelect(x.id)}>
                     <code>{x.id}</code>
                   </button>
                 </td>
                 <td>{x.title}</td>
                 <td>
                   {x.kind !== "goal" && (
-                    <span className="rv-status" data-status={x.status}>
+                    <span className="wg-status" data-status={x.status}>
                       <StatusMark status={x.status} />
                       {t(`status.${x.status}` as MessageKey)}
                     </span>
@@ -968,10 +979,10 @@ function PlanTable({
           </tbody>
         </table>
       </section>
-      <section className="rv-table-card">
+      <section className="wg-table-card">
         <h3>
           {t("table.relations")}{" "}
-          <span className="rv-count">{layout.edges.length}</span>
+          <span className="wg-count">{layout.edges.length}</span>
         </h3>
         <table>
           <thead>
@@ -986,7 +997,7 @@ function PlanTable({
               <tr key={e.id}>
                 <td>{title.get(e.source)}</td>
                 <td>
-                  <code className="rv-rel" data-relation={e.relation}>
+                  <code className="wg-rel" data-relation={e.relation}>
                     {t(`rel.${e.relation}` as MessageKey)}
                   </code>
                 </td>

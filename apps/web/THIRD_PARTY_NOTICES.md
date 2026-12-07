@@ -1,14 +1,18 @@
 # Frontend third-party notices
 
-Rolvya remains MIT licensed. The production JavaScript contains the complete notices for runtime dependencies as generated from the committed npm lockfile. `npm run licenses` verifies the runtime license inventory; build/test tooling is development-only.
+Rolvya remains MIT licensed. The production entry script carries the complete notices for runtime dependencies, generated from the committed npm lockfile. `npm run licenses` verifies the runtime license inventory. Build and test tooling is development-only.
 
 - React and React DOM — MIT, Meta Platforms, Inc. and affiliates.
-- React Flow (`@xyflow/react` and `@xyflow/system`) — MIT, webkid GmbH. The application retains the React Flow attribution.
-- Other transitive runtime notices, including D3, Zustand, classcat and scheduler, are reproduced in the generated JS license banner.
-- Inter, external `@fontsource/inter@5.3.0` — SIL Open Font License 1.1, Rasmus Andersson and contributors. [Source and license](https://github.com/rsms/inter/blob/master/LICENSE.txt).
-- IBM Plex Mono, external `@fontsource/ibm-plex-mono@5.3.0` — SIL Open Font License 1.1, IBM Corp. [Source and license](https://github.com/IBM/plex/blob/master/LICENSE.txt).
-- Lucide, external `lucide-static@1.66.0` SVG URLs — ISC; inherited Feather assets include their MIT notice. [Source and license](https://github.com/lucide-icons/lucide/blob/main/LICENSE).
+- React Flow (`@xyflow/react` and `@xyflow/system`) — MIT, webkid GmbH. The application keeps the React Flow attribution.
+- Radix primitives (`radix-ui`) — MIT, WorkOS. Component source adapted from shadcn/ui — MIT, shadcn.
+- TanStack Router, Query, Table and Virtual — MIT, Tanner Linsley.
+- visx — MIT, Airbnb; it vendors D3 modules (ISC, BSD-3-Clause for `d3-ease`).
+- motion — MIT, Motion Division. cmdk — MIT, Paco Coursey. zod — MIT, Colin McDonnell.
+- class-variance-authority — Apache-2.0, Joe Bell. tailwind-merge — MIT, Dany Castillo. clsx — MIT, Luke Edwards.
+- Lucide icons (`lucide-react`) — ISC; inherited Feather icons keep their MIT notice. Only the icons the panel uses are bundled.
+- Inter (`@fontsource-variable/inter`) — SIL Open Font License 1.1, Rasmus Andersson and contributors. [Source and license](https://github.com/rsms/inter/blob/master/LICENSE.txt).
+- IBM Plex Mono (`@fontsource/ibm-plex-mono`) — SIL Open Font License 1.1, IBM Corp. [Source and license](https://github.com/IBM/plex/blob/master/LICENSE.txt).
+- `react-remove-scroll-bar` — MIT, Anton Korzunov. The package ships no license file; the reviewed notice is in `scripts/vendor/notices/`.
+- Other transitive runtime notices, including Zustand, classcat, scheduler, tslib (0BSD), isbot and robust-predicates (Unlicense), are reproduced in the generated license banner.
 
-Fonts and functional icons are fetched externally from version-pinned jsDelivr URLs. No font binary, icon font, SVG icon library or icon glyph payload is bundled. System fonts and visible text labels provide the offline/unavailable fallback. Network availability and actual rendering are separate from license permission.
-
-The logo sheet is unchanged. No variant has been promoted to a canonical favicon or PWA icon without verified provenance.
+Fonts are served as self-hosted `woff2` files from the same origin (ADR 0051). No third-party origin is contacted. The logo files stay separate, byte-identical copies of `assets/brand/`.

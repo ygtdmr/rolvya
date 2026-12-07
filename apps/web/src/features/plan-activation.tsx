@@ -4,15 +4,26 @@ import { BudgetFailure } from "../api/budget";
 import type { PlanCosts, PlanProposal, PlanReview } from "../api/plan";
 import { humanSession } from "../auth/session";
 import { useFormat, useT, type MessageKey } from "../i18n/locale";
+import { useId, type ReactNode } from "react";
 import {
-  Button,
+  CircleCheck,
+  CircleDashed,
+  Lock,
+  RotateCcw,
+  TriangleAlert,
+} from "lucide-react";
+import { Button } from "../components/ui/button";
+import {
   Card,
-  Checkbox,
-  EmptyState,
-  Notice,
-  Skeleton,
-} from "../ui/kit";
-import { Field } from "../ui/form";
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "../components/ui/card";
+import { Checkbox } from "../components/ui/checkbox";
+import { EmptyState } from "../components/ui/empty-state";
+import { Notice } from "../components/ui/notice";
+import { Skeleton } from "../components/ui/skeleton";
+import { Field } from "../components/ui/field";
 import { Canvas } from "../sections/graph";
 import { buildView } from "../sections/plan";
 import { layout as computeLayout, type LayoutMode } from "../sections/layout";
@@ -91,16 +102,16 @@ export function PlanActivation({
         ? { planId: load.review.planId, version: load.review.version }
         : null;
   return (
-    <main className="rv-costs rv-plan" data-ui="plan-activation">
-      <header className="rv-costs-head">
+    <main className="wg-costs wg-plan" data-ui="plan-activation">
+      <header className="wg-costs-head">
         <div>
           <h1 data-page-heading tabIndex={-1}>
             {name}
           </h1>
-          <p className="rv-muted">{t("plan.lead")}</p>
+          <p className="wg-muted">{t("plan.lead")}</p>
         </div>
         {view.kind !== "new" && load.phase === "review" && (
-          <span className="rv-chip-button rv-plan-badge">
+          <span className="wg-chip-button wg-plan-badge">
             {t("plan.badge", {
               v: load.review.version,
               state: t(`plan.state.${load.review.state}` as MessageKey),
@@ -108,7 +119,7 @@ export function PlanActivation({
           </span>
         )}
       </header>
-      <div className="rv-plan-split">
+      <div className="wg-plan-split">
         <Conversations
           project={project}
           selected={shown}
@@ -127,35 +138,37 @@ export function PlanActivation({
           }
           onDeleted={() => setView({ kind: "head" })}
         />
-        <div className="rv-plan-main">
+        <div className="wg-plan-main">
           {view.kind === "new" ? (
             <DraftRequest project={project} onDrafted={drafted} />
           ) : load.phase === "loading" ? (
             <Skeleton label={t("plan.loading")} />
           ) : load.phase === "forbidden" ? (
-            <EmptyState icon="lock" title={t("plan.forbidden")}>
+            <EmptyState icon={Lock} title={t("plan.forbidden")}>
               {t("plan.forbidden.d")}
             </EmptyState>
           ) : load.phase === "failed" ? (
             <EmptyState
-              icon="triangle-alert"
+              icon={TriangleAlert}
               title={t("plan.failed")}
               action={
-                <Button onClick={() => void reload()}>{t("plan.retry")}</Button>
+                <Button variant="secondary" onClick={() => void reload()}>
+                  {t("plan.retry")}
+                </Button>
               }
             >
               {t("plan.failed.d")}
             </EmptyState>
           ) : load.phase === "gone" ? (
-            <EmptyState icon="circle-dashed" title={t("conv.gone")} />
+            <EmptyState icon={CircleDashed} title={t("conv.gone")} />
           ) : load.phase === "none" ? (
             <DraftRequest project={project} onDrafted={drafted} />
           ) : load.review.state === "active" ? (
             <EmptyState
-              icon="circle-check"
+              icon={CircleCheck}
               title={t("plan.active")}
               action={
-                <Button onClick={onActivated}>
+                <Button variant="secondary" onClick={onActivated}>
                   {t("plan.reloadSnapshot")}
                 </Button>
               }
@@ -191,9 +204,9 @@ function DraftRequest({
   const [message, setMessage] = useState("");
   const valid = goal.trim().length > 0 && new Blob([goal]).size <= 1024;
   return (
-    <div className="rv-plan-grid">
-      <Card icon="sparkles" title={t("plan.draft")} lead={t("plan.draft.d")}>
-        <div className="rv-exact-form">
+    <div className="wg-plan-grid">
+      <TitledCard title={t("plan.draft")} lead={t("plan.draft.d")}>
+        <div className="grid gap-4">
           <Field
             label={t("plan.goal")}
             value={goal}
@@ -213,7 +226,7 @@ function DraftRequest({
           <Button
             variant="primary"
             loading={busy}
-            disabled={!valid || !confirmed || __DEMO__}
+            disabled={!valid || !confirmed}
             onClick={async () => {
               setBusy(true);
               setMessage("");
@@ -243,7 +256,7 @@ function DraftRequest({
             </Notice>
           )}
         </div>
-      </Card>
+      </TitledCard>
     </div>
   );
 }
@@ -268,7 +281,7 @@ function Review({
   const [mode, setMode] = useState<LayoutMode>("tree");
   const [confirmed, setConfirmed] = useState(false);
   const [proposal, setProposal] = useState<PlanProposal | null>(null);
-  const allowed = !__DEMO__ && review.state === "draft" && review.head;
+  const allowed = review.state === "draft" && review.head;
   const view = useMemo(
     () =>
       buildView({
@@ -315,10 +328,10 @@ function Review({
     ["costs.f.pessimistic", review.pessimistic],
   ];
   return (
-    <div className="rv-plan-grid">
+    <div className="wg-plan-grid">
       {review.goal && (
-        <blockquote className="rv-plan-goal">
-          <span className="rv-muted">{t("conv.goalLabel")}</span>
+        <blockquote className="wg-plan-goal">
+          <span className="wg-muted">{t("conv.goalLabel")}</span>
           <p>{review.goal}</p>
         </blockquote>
       )}
@@ -327,12 +340,12 @@ function Review({
           {t("conv.stale")}
         </Notice>
       )}
-      <dl className="rv-costs-metrics rv-plan-metrics">
+      <dl className="wg-costs-metrics wg-plan-metrics">
         <div>
           <dt>{t("plan.m.tasks")}</dt>
           <dd>
             {review.tasks.length}{" "}
-            <small className="rv-muted">
+            <small className="wg-muted">
               {t("plan.m.leaves", { n: leaves })}
             </small>
           </dd>
@@ -355,7 +368,7 @@ function Review({
         </div>
       </dl>
       <section
-        className="rv-exec-card rv-plan-graph"
+        className="wg-exec-card wg-plan-graph"
         aria-label={t("plan.review")}
       >
         <ReactFlowProvider>
@@ -378,14 +391,10 @@ function Review({
           />
         </ReactFlowProvider>
       </section>
-      <Card
-        icon="calculator"
-        title={t("plan.estimates")}
-        lead={t("plan.estimates.d")}
-      >
-        <div className="rv-table-scroll">
-          <table className="rv-plan-table">
-            <caption className="rv-sr">{t("plan.estimates")}</caption>
+      <TitledCard title={t("plan.estimates")} lead={t("plan.estimates.d")}>
+        <div className="wg-table-scroll">
+          <table className="wg-plan-table">
+            <caption className="wg-sr">{t("plan.estimates")}</caption>
             <thead>
               <tr>
                 <th scope="col">{t("plan.scenario")}</th>
@@ -412,10 +421,10 @@ function Review({
             </tbody>
           </table>
         </div>
-      </Card>
-      <Card icon="lock-keyhole" title={t("plan.activate")}>
-        <div className="rv-exact-form" data-ui="plan-activation-approval">
-          <dl className="rv-costs-exact" data-ui="approval-preview">
+      </TitledCard>
+      <TitledCard title={t("plan.activate")}>
+        <div className="grid gap-4" data-ui="plan-activation-approval">
+          <dl className="wg-costs-exact" data-ui="approval-preview">
             <dt>{t("costs.exact.project")}</dt>
             <dd>
               <code>{project}</code>
@@ -426,7 +435,7 @@ function Review({
             </dd>
             <dt>{t("panel.record.fingerprint")}</dt>
             <dd>
-              <code className="rv-break">{review.fingerprint}</code>
+              <code className="wg-break">{review.fingerprint}</code>
             </dd>
             <dt>{t("costs.exact.actor")}</dt>
             <dd>
@@ -434,7 +443,7 @@ function Review({
                 t("costs.exact.noActor")}
             </dd>
           </dl>
-          <p className="rv-muted">{t("plan.effect")}</p>
+          <p className="wg-muted">{t("plan.effect")}</p>
           {!proposal ? (
             <>
               <Checkbox
@@ -486,11 +495,32 @@ function Review({
               {action.message}
             </Notice>
           )}
-          <Button variant="ghost" icon="rotate-ccw" onClick={onReload}>
+          <Button variant="ghost" onClick={onReload}>
+            <RotateCcw aria-hidden className="size-4" />
             {t("plan.refresh")}
           </Button>
         </div>
-      </Card>
+      </TitledCard>
     </div>
+  );
+}
+
+/** A card with a heading and an optional lead line. */
+function TitledCard(props: {
+  title: string;
+  lead?: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <Card aria-labelledby={id}>
+      <CardHeader>
+        <div>
+          <CardTitle id={id}>{props.title}</CardTitle>
+          {props.lead && <CardDescription>{props.lead}</CardDescription>}
+        </div>
+      </CardHeader>
+      {props.children}
+    </Card>
   );
 }

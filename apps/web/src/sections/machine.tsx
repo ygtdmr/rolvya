@@ -1,5 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Icon } from "../ui/kit";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
+import { Icon, type IconName } from "../components/ui/icon";
 import { useT, type MessageKey } from "../i18n/locale";
 import {
   duration,
@@ -17,6 +23,7 @@ const POP_W = 270;
 const COL = 226;
 const ROW = [0, 124];
 const STAGE = { x: -64, y: -58, w: 1186, h: 248 };
+const MAX_ZOOM = 3;
 
 export const STATES: MachineState[] = [
   "ready",
@@ -40,7 +47,7 @@ const CELL: Record<MachineState, [number, number]> = {
   fenced: [3, 1],
   terminated: [4, 1],
 };
-export const STATE_ICON: Record<MachineState, string> = {
+export const STATE_ICON: Record<MachineState, IconName> = {
   ready: "circle-dashed",
   admitted: "lock-keyhole",
   running: "cloud",
@@ -219,21 +226,109 @@ export function StateMachine(props: MachineProps) {
     return { x, y: below ? r.bottom - f.top + 8 : r.top - f.top - 8, below };
   };
 
-  // Scale the fixed diagram to the available width; text stays vector.
+  // Scale the fixed diagram to the available width; text stays vector. The
+  // reader can zoom in from there (buttons, pinch or Ctrl + wheel) and pan
+  // by dragging the background or scrolling.
+  const [fit, setFit] = useState(1);
+  const [zoom, setZoom] = useState(1);
+  const scale = fit * zoom;
+  // A zoom keeps the point under the pointer (or the frame centre) in place.
+  const pivot = useRef<{ x: number; y: number; from: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = outer.current;
+    if (!el) return;
+    const measure = () =>
+      setFit(Math.min(1, Math.max(0.62, el.clientWidth / STAGE.w)));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const el = outer.current;
     const st = stage.current;
     if (!el || !st) return;
-    const fit = () => {
-      const scale = Math.min(1, Math.max(0.62, el.clientWidth / STAGE.w));
-      st.style.setProperty("--sm-scale", String(scale));
-      el.style.setProperty("--sm-height", `${STAGE.h * scale}px`);
+    st.style.setProperty("--sm-scale", String(scale));
+    el.style.setProperty(
+      "--sm-height",
+      `${Math.min(STAGE.h * scale, Math.max(STAGE.h * fit, 360))}px`,
+    );
+    const p = pivot.current;
+    pivot.current = null;
+    if (p) {
+      const k = scale / p.from;
+      el.scrollLeft = (el.scrollLeft + p.x) * k - p.x;
+      el.scrollTop = (el.scrollTop + p.y) * k - p.y;
+    }
+  }, [scale, fit]);
+  const zoomTo = (next: number, at?: { x: number; y: number }) => {
+    const el = outer.current;
+    const value = Math.min(MAX_ZOOM, Math.max(1, next));
+    if (!el || value === zoom) return;
+    pivot.current = {
+      x: at?.x ?? el.clientWidth / 2,
+      y: at?.y ?? el.clientHeight / 2,
+      from: scale,
     };
-    fit();
-    const observer = new ResizeObserver(fit);
-    observer.observe(el);
-    return () => observer.disconnect();
+    setZoom(value);
+  };
+  const zoomValue = useRef(zoom);
+  useLayoutEffect(() => {
+    zoomValue.current = zoom;
+  }, [zoom]);
+  const zoomRef = useRef(zoomTo);
+  useLayoutEffect(() => {
+    zoomRef.current = zoomTo;
+  });
+  useEffect(() => {
+    const el = outer.current;
+    if (!el) return;
+    // Trackpad pinch arrives as a wheel event with ctrlKey. A plain wheel
+    // keeps scrolling the page.
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const factor = Math.exp(-e.deltaY / 240);
+      zoomRef.current(zoomValue.current * factor, {
+        x: e.clientX - r.left,
+        y: e.clientY - r.top,
+      });
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
   }, []);
+
+  // Drag the background to pan when the diagram is larger than the frame.
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const [panning, setPanning] = useState(false);
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    const el = outer.current;
+    if (
+      !el ||
+      e.button !== 0 ||
+      (e.target as HTMLElement).closest("button") ||
+      (el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)
+    )
+      return;
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    el.setPointerCapture(e.pointerId);
+    setPanning(true);
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    const el = outer.current;
+    if (!d || !el || d.id !== e.pointerId) return;
+    el.scrollLeft -= e.clientX - d.x;
+    el.scrollTop -= e.clientY - d.y;
+    d.x = e.clientX;
+    d.y = e.clientY;
+  };
+  const endDrag = (e: PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.id !== e.pointerId) return;
+    drag.current = null;
+    setPanning(false);
+  };
 
   // When the diagram is wider than the card (phone), keep the current state
   // in view.
@@ -241,11 +336,11 @@ export function StateMachine(props: MachineProps) {
   useEffect(() => {
     const el = outer.current;
     if (!el || !current || el.scrollWidth <= el.clientWidth) return;
-    const scale =
+    const s =
       parseFloat(stage.current?.style.getPropertyValue("--sm-scale") ?? "") ||
       1;
     const [c] = CELL[current];
-    const x = (c * COL - STAGE.x + CARD_W / 2) * scale - el.clientWidth / 2;
+    const x = (c * COL - STAGE.x + CARD_W / 2) * s - el.clientWidth / 2;
     el.scrollTo({ left: Math.max(0, x), behavior: "smooth" });
   }, [current]);
 
@@ -266,11 +361,20 @@ export function StateMachine(props: MachineProps) {
     [...props.transitions.values()].filter((tr) => tr.from === s);
 
   return (
-    <div className="rv-sm-frame" ref={frame}>
-      <div className="rv-sm" ref={outer}>
-        <div className="rv-sm-stage" ref={stage}>
+    <div className="wg-sm-frame" ref={frame}>
+      <div
+        className="wg-sm"
+        ref={outer}
+        data-zoomed={zoom > 1}
+        data-panning={panning}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      >
+        <div className="wg-sm-stage" ref={stage}>
           <svg
-            className="rv-sm-edges"
+            className="wg-sm-edges"
             viewBox={`${STAGE.x} ${STAGE.y} ${STAGE.w} ${STAGE.h}`}
             width={STAGE.w}
             height={STAGE.h}
@@ -286,11 +390,11 @@ export function StateMachine(props: MachineProps) {
                 markerHeight="7"
                 orient="auto-start-reverse"
               >
-                <path d="M0,0.8 L7,4 L0,7.2 Z" className="rv-sm-arrow" />
+                <path d="M0,0.8 L7,4 L0,7.2 Z" className="wg-sm-arrow" />
               </marker>
             </defs>
-            <circle cx={-50} cy={29} r={4.5} className="rv-sm-entry" />
-            <path d="M-45,29 L0,29" className="rv-sm-edge" data-used="true" />
+            <circle cx={-50} cy={29} r={4.5} className="wg-sm-entry" />
+            <path d="M-45,29 L0,29" className="wg-sm-edge" data-used="true" />
             {ROUTES.map((r) => {
               const key = `${r.from}>${r.to}`;
               const tr = edgeOf(key);
@@ -304,7 +408,7 @@ export function StateMachine(props: MachineProps) {
                 <g key={key}>
                   <path
                     d={d}
-                    className="rv-sm-edge"
+                    className="wg-sm-edge"
                     data-used={Boolean(tr)}
                     data-highlight={Boolean(highlight)}
                     markerEnd={`url(#${props.id}-arrow)`}
@@ -314,7 +418,7 @@ export function StateMachine(props: MachineProps) {
                       key={props.fired.seq}
                       d={d}
                       pathLength={1}
-                      className="rv-sm-fire"
+                      className="wg-sm-fire"
                     />
                   )}
                 </g>
@@ -327,7 +431,7 @@ export function StateMachine(props: MachineProps) {
             return (
               <button
                 key={key}
-                className="rv-sm-pill"
+                className="wg-sm-pill"
                 data-used={Boolean(tr)}
                 data-fired={props.fired?.key === key}
                 style={{
@@ -367,7 +471,7 @@ export function StateMachine(props: MachineProps) {
             return (
               <button
                 key={s}
-                className="rv-sm-state"
+                className="wg-sm-state"
                 data-state={s}
                 data-reached={Boolean(total)}
                 data-current={isCurrent}
@@ -393,32 +497,63 @@ export function StateMachine(props: MachineProps) {
                 }
                 onBlur={() => setHover(null)}
               >
-                <span className="rv-sm-name">
+                <span className="wg-sm-name">
                   {isCurrent && props.live && s !== "blocked" ? (
-                    <span className="rv-live" aria-hidden="true">
+                    <span className="wg-live" aria-hidden="true">
                       {Array.from({ length: 9 }, (_, i) => (
                         <i key={i} />
                       ))}
                     </span>
                   ) : (
-                    <span className="rv-sm-dot" aria-hidden="true" />
+                    <span className="wg-sm-dot" aria-hidden="true" />
                   )}
                   {t(`sm.${s}` as MessageKey)}
                 </span>
-                <span className="rv-sm-sub">
+                <span className="wg-sm-sub">
                   {total
                     ? total.seconds === null
                       ? `${total.visits}×`
                       : `${duration(total.seconds)} · ${total.visits}×`
                     : t("sm.notReached")}
                 </span>
-                <span className="rv-sm-icon">
+                <span className="wg-sm-icon">
                   <Icon name={STATE_ICON[s]} />
                 </span>
               </button>
             );
           })}
         </div>
+      </div>
+      <div className="wg-zoom wg-sm-zoom">
+        <button
+          type="button"
+          aria-label={t("canvas.zoomOut")}
+          title={t("canvas.zoomOut")}
+          disabled={zoom <= 1}
+          onClick={() => zoomTo(zoom / 1.25)}
+        >
+          <Icon name="minus" />
+        </button>
+        <output aria-live="off">{Math.round(zoom * 100)}%</output>
+        <button
+          type="button"
+          aria-label={t("canvas.zoomIn")}
+          title={t("canvas.zoomIn")}
+          disabled={zoom >= MAX_ZOOM}
+          onClick={() => zoomTo(zoom * 1.25)}
+        >
+          <Icon name="plus" />
+        </button>
+        <span className="wg-sep" />
+        <button
+          type="button"
+          aria-label={t("canvas.reset")}
+          title={t("canvas.reset")}
+          disabled={zoom === 1}
+          onClick={() => zoomTo(1)}
+        >
+          <Icon name="scan" />
+        </button>
       </div>
       {hover?.kind === "state" && (
         <StatePopover
@@ -456,7 +591,7 @@ function StatePopover({
   const t = useT();
   return (
     <div
-      className="rv-sm-pop"
+      className="wg-sm-pop"
       data-below={at.below}
       role="tooltip"
       style={{ left: `${at.x}px`, top: `${at.y}px` }}
@@ -483,7 +618,7 @@ function StatePopover({
           )}
         </dl>
       ) : (
-        <p className="rv-muted">{t("sm.notReached")}</p>
+        <p className="wg-muted">{t("sm.notReached")}</p>
       )}
     </div>
   );
@@ -506,7 +641,7 @@ function EdgePopover({
     transition && all ? Math.round((transition.count / all) * 100) : 0;
   return (
     <div
-      className="rv-sm-pop"
+      className="wg-sm-pop"
       data-below={at.below}
       role="tooltip"
       style={{ left: `${at.x}px`, top: `${at.y}px` }}
@@ -525,7 +660,7 @@ function EdgePopover({
           </dl>
         </>
       ) : (
-        <p className="rv-muted">{t("sm.neverFired")}</p>
+        <p className="wg-muted">{t("sm.neverFired")}</p>
       )}
     </div>
   );

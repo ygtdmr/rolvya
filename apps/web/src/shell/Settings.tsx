@@ -1,13 +1,15 @@
+import type { ReactNode } from "react";
+import { RadioGroup } from "radix-ui";
 import {
-  useCallback,
-  useId,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
-} from "react";
-import { Icon, Switch } from "../ui/kit";
-import { useDismiss } from "../ui/popover";
+  Check,
+  Languages,
+  Monitor,
+  Moon,
+  Palette,
+  Settings as SettingsIcon,
+  Sun,
+  type LucideIcon,
+} from "lucide-react";
 import {
   availableLocales,
   NATIVE,
@@ -15,12 +17,19 @@ import {
   type MessageKey,
 } from "../i18n/locale";
 import type { Preferences } from "../app/preferences";
+import { cn } from "../lib/cn";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "../components/ui/popover";
+import { sideItem, sideLabel } from "./side-item";
 
 type ThemePref = Preferences["theme"];
-const THEMES: { id: ThemePref; icon: string }[] = [
-  { id: "system", icon: "monitor" },
-  { id: "light", icon: "sun" },
-  { id: "dark", icon: "moon" },
+const THEMES: { id: ThemePref; icon: LucideIcon }[] = [
+  { id: "system", icon: Monitor },
+  { id: "light", icon: Sun },
+  { id: "dark", icon: Moon },
 ];
 
 interface PrefsProps {
@@ -28,155 +37,133 @@ interface PrefsProps {
   setPreferences: (next: Preferences) => void;
 }
 
-/** Display preferences in one popover: language, theme and motion. */
-export function SettingsMenu(props: PrefsProps & { extra?: ReactNode }) {
+/**
+ * Display preferences in one popover: language and theme. The sign-in
+ * screen uses the icon trigger; the sidebar passes `collapsed` for its row.
+ */
+export function SettingsMenu(
+  props: PrefsProps & { extra?: ReactNode; collapsed?: boolean },
+) {
   const t = useT();
-  const [open, setOpen] = useState(false);
-  const button = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const id = useId();
-
-  const close = useCallback(() => setOpen(false), []);
-  useDismiss(open, close, button, panel, "[aria-checked='true']");
-
+  const row = props.collapsed !== undefined;
   return (
-    <div className="rv-settings">
-      <button
-        ref={button}
-        className="rv-icon-button"
+    <Popover>
+      <PopoverTrigger
         aria-label={t("settings.open")}
         title={t("settings.open")}
-        aria-expanded={open}
-        aria-controls={id}
-        aria-haspopup="dialog"
-        data-open={open}
-        onClick={() => setOpen((o) => !o)}
+        className={
+          row
+            ? sideItem(props.collapsed ?? false)
+            : "grid size-9 place-items-center rounded-pill text-ink hover:bg-ink/5 [&_svg]:size-4.5"
+        }
       >
-        <Icon name="settings" />
-      </button>
-      {open && (
-        <div
-          ref={panel}
-          id={id}
-          className="rv-settings-panel"
-          role="dialog"
-          aria-label={t("settings.title")}
-        >
-          <DisplayPrefs
-            preferences={props.preferences}
-            setPreferences={props.setPreferences}
-          />
-          <p className="rv-settings-note">{t("settings.note")}</p>
-          {props.extra}
-        </div>
-      )}
-    </div>
+        <SettingsIcon aria-hidden />
+        {row && (
+          <span aria-hidden className={sideLabel(props.collapsed ?? false)}>
+            {t("settings.open")}
+          </span>
+        )}
+      </PopoverTrigger>
+      <PopoverContent
+        side={row ? "right" : "bottom"}
+        align="end"
+        aria-label={t("settings.title")}
+        data-ui="display-settings"
+        className="w-80"
+      >
+        <DisplayPrefs
+          preferences={props.preferences}
+          setPreferences={props.setPreferences}
+        />
+        <p className="mt-3 text-xs text-muted">{t("settings.note")}</p>
+        {props.extra}
+      </PopoverContent>
+    </Popover>
   );
 }
 
-/** Language, theme and motion, shared by the popover and the account page. */
+/** Language and theme, shared by the popover and the account page. */
 export function DisplayPrefs({ preferences, setPreferences }: PrefsProps) {
   const t = useT();
   const set = (patch: Partial<Preferences>) =>
     setPreferences({ ...preferences, ...patch });
   return (
-    <>
-      <Group label={t("settings.language")} icon="languages">
+    <div className="grid gap-4">
+      <Group
+        label={t("settings.language")}
+        icon={Languages}
+        value={preferences.locale}
+        onChange={(locale) => set({ locale: locale as Preferences["locale"] })}
+      >
         {availableLocales().map((l) => (
-          <Option
-            key={l}
-            checked={preferences.locale === l}
-            onSelect={() => set({ locale: l })}
-            lang={l.startsWith("qps-") ? "en" : l}
-          >
-            <span>{NATIVE[l]}</span>
-            <code>{l.startsWith("qps-") ? "QA" : l.toUpperCase()}</code>
+          <Option key={l} value={l} lang={l}>
+            <span className="flex-1">{NATIVE[l]}</span>
+            <code className="font-mono text-xs text-muted">
+              {l.toUpperCase()}
+            </code>
           </Option>
         ))}
       </Group>
-      <Group label={t("settings.theme")} icon="palette" row>
-        {THEMES.map((th) => (
-          <Option
-            key={th.id}
-            checked={preferences.theme === th.id}
-            onSelect={() => set({ theme: th.id })}
-          >
-            <Icon name={th.icon} />
-            <span>{t(`settings.theme.${th.id}` as MessageKey)}</span>
+      <Group
+        label={t("settings.theme")}
+        icon={Palette}
+        value={preferences.theme}
+        onChange={(theme) => set({ theme: theme as ThemePref })}
+        row
+      >
+        {THEMES.map(({ id, icon: Icon }) => (
+          <Option key={id} value={id}>
+            <Icon aria-hidden className="size-4" />
+            <span className="flex-1">
+              {t(`settings.theme.${id}` as MessageKey)}
+            </span>
           </Option>
         ))}
       </Group>
-      <div className="rv-settings-row">
-        <span id="rv-motion-label">
-          <Icon name="wind" /> {t("settings.motion")}
-        </span>
-        <Switch
-          label={t("settings.motion")}
-          checked={preferences.motion === "reduce"}
-          onChange={(on) => set({ motion: on ? "reduce" : "system" })}
-        />
-      </div>
-    </>
+    </div>
   );
 }
 
-/** A radio group with roving arrow-key focus. */
+/** A labelled radio group with arrow-key movement (Radix). */
 function Group(props: {
   label: string;
-  icon: string;
+  icon: LucideIcon;
+  value: string;
+  onChange: (value: string) => void;
   row?: boolean;
   children: ReactNode;
 }) {
-  const onKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const keys = ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"];
-    if (!keys.includes(e.key)) return;
-    e.preventDefault();
-    const items = [
-      ...e.currentTarget.querySelectorAll<HTMLButtonElement>("[role=radio]"),
-    ];
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
-    const next = items[(at + step + items.length) % items.length]!;
-    next.focus();
-    next.click();
-  };
+  const Icon = props.icon;
   return (
-    <section className="rv-settings-group">
-      <h3>
-        <Icon name={props.icon} /> {props.label}
+    <section>
+      <h3 className="mb-1.5 flex items-center gap-2 text-xs font-medium text-muted">
+        <Icon aria-hidden className="size-3.5" /> {props.label}
       </h3>
-      <div
-        role="radiogroup"
+      <RadioGroup.Root
         aria-label={props.label}
-        className="rv-settings-options"
-        data-row={props.row ?? false}
-        onKeyDown={onKey}
+        value={props.value}
+        onValueChange={props.onChange}
+        orientation={props.row ? "horizontal" : "vertical"}
+        className={cn("grid gap-0.5", props.row && "grid-cols-3 gap-1")}
       >
         {props.children}
-      </div>
+      </RadioGroup.Root>
     </section>
   );
 }
 
-function Option(props: {
-  checked: boolean;
-  onSelect: () => void;
-  lang?: string;
-  children: ReactNode;
-}) {
+function Option(props: { value: string; lang?: string; children: ReactNode }) {
   return (
-    <button
-      role="radio"
-      aria-checked={props.checked}
-      tabIndex={props.checked ? 0 : -1}
+    <RadioGroup.Item
+      value={props.value}
       lang={props.lang}
-      className="rv-settings-option"
-      onClick={props.onSelect}
+      className="group flex items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-sm text-ink hover:bg-ink/5 data-[state=checked]:bg-ink/5"
     >
       {props.children}
-      <span className="rv-settings-check" aria-hidden="true">
-        <Icon name="check" />
-      </span>
-    </button>
+      <Check
+        aria-hidden
+        className="size-4 text-ink opacity-0 group-data-[state=checked]:opacity-100"
+      />
+    </RadioGroup.Item>
   );
 }

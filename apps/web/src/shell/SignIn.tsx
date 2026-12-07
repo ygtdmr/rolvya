@@ -7,9 +7,26 @@ import {
 } from "react";
 import { humanSession } from "../auth/session";
 import { useT } from "../i18n/locale";
-import { Button, EmptyState, Icon, Notice, Segmented } from "../ui/kit";
-import { Field } from "../ui/form";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Loader2,
+  LockKeyhole,
+  MailCheck,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  type LucideIcon,
+} from "lucide-react";
+import { Button } from "../components/ui/button";
+import { EmptyState } from "../components/ui/empty-state";
+import { Notice } from "../components/ui/notice";
+import { Segmented } from "../components/ui/segmented";
+import { Field } from "../components/ui/field";
+import { OtpField } from "../components/ui/otp-field";
 import { SettingsMenu } from "./Settings";
+import { SignInArt } from "./SignInArt";
+import { extras } from "../app/extras";
 import type { Preferences } from "../app/preferences";
 // The approved horizontal lockup, hand-converted SVG (assets/brand).
 import lockupUrl from "../../../../assets/brand/rolvya-lockup.svg?url";
@@ -31,9 +48,7 @@ export function SessionGate(props: {
     humanSession.getSnapshot,
   );
   const [method, setMethod] = useState<"password" | "email">("password");
-  const [emailKind, setEmailKind] = useState<"magic_link" | "otp">(
-    "magic_link",
-  );
+  // One email step: the email holds a sign-in link and an 8-digit code.
   const [recovery, setRecovery] = useState(false);
   const [help, setHelp] = useState(false);
 
@@ -79,8 +94,8 @@ export function SessionGate(props: {
     }
     if (factor)
       await humanSession.factor(recovery ? "recovery" : "totp", text("code"));
-    else if (pending) await humanSession.confirmEmail(emailKind, text("code"));
-    else if (useEmail) await humanSession.email(text("email"), emailKind);
+    else if (pending) await humanSession.confirmEmail("otp", text("code"));
+    else if (useEmail) await humanSession.email(text("email"), "magic_link");
     else await humanSession.password(text("email"), text("password"));
   };
 
@@ -95,8 +110,8 @@ export function SessionGate(props: {
   let body: ReactNode;
   if (state.phase === "signing_out" || state.phase === "renewing")
     body = (
-      <p role="status" className="rv-signin-status">
-        <span className="rv-spinner" aria-hidden="true" />
+      <p role="status" className={statusClass}>
+        <Loader2 aria-hidden className={spinClass} />
         {t(
           state.phase === "signing_out"
             ? "signin.signingOut"
@@ -106,15 +121,15 @@ export function SessionGate(props: {
     );
   else if (state.phase === "checking")
     body = (
-      <p role="status" className="rv-signin-status">
-        <span className="rv-spinner" aria-hidden="true" />
+      <p role="status" className={statusClass}>
+        <Loader2 aria-hidden className={spinClass} />
         {t("signin.checking")}
       </p>
     );
   else if (state.phase === "unavailable")
     body = (
       <EmptyState
-        icon="shield-alert"
+        icon={ShieldAlert}
         title={t("signin.unavailable")}
         action={
           <Button onClick={() => void humanSession.start()}>
@@ -128,7 +143,7 @@ export function SessionGate(props: {
   else if (!state.password && !state.email && !factor && !pending && !link)
     body = (
       <EmptyState
-        icon="shield-alert"
+        icon={ShieldAlert}
         title={t("signin.noMethods")}
         action={
           <Button onClick={() => void humanSession.beginAgain()}>
@@ -141,10 +156,11 @@ export function SessionGate(props: {
     );
   else if (link)
     body = (
-      <div className="rv-signin-form">
-        <StepHead icon="mail-check" body={t("signin.confirm.d")} />
+      <div className={formClass}>
+        <StepHead icon={MailCheck} body={t("signin.confirm.d")} />
         <Button
           variant="primary"
+          className="h-11 w-full"
           disabled={!state.email}
           loading={busy}
           onClick={() => void humanSession.confirmLink()}
@@ -162,41 +178,27 @@ export function SessionGate(props: {
       <form
         method="post"
         action="/api/control/v1/auth/password"
-        className="rv-signin-form"
+        className={formClass}
         aria-busy={busy}
         onSubmit={(e) => void submit(e)}
       >
         {factor && (
           <StepHead
-            icon="shield-check"
+            icon={ShieldCheck}
             body={t(recovery ? "signin.factor.recovery" : "signin.factor.d")}
           />
         )}
-        {pending && (
-          <StepHead
-            icon="mail-check"
-            body={t(
-              emailKind === "otp" ? "signin.inbox.code" : "signin.inbox.link",
-            )}
-          />
-        )}
+        {pending && <StepHead icon={MailCheck} body={t("signin.inbox.code")} />}
         {!factor && !pending && state.password && state.email && (
           <Segmented
             label={t("signin.method")}
             value={method}
             onChange={setMethod}
             disabled={busy}
+            className="w-full [&>*]:flex-1"
             options={[
-              {
-                value: "password",
-                label: t("signin.method.password"),
-                icon: "key-round",
-              },
-              {
-                value: "email",
-                label: t("signin.method.email"),
-                icon: "mail",
-              },
+              { value: "password", label: t("signin.method.password") },
+              { value: "email", label: t("signin.method.email") },
             ]}
           />
         )}
@@ -209,67 +211,30 @@ export function SessionGate(props: {
             required
             maxLength={254}
             disabled={busy}
+            hint={useEmail ? t("signin.emailHint") : undefined}
           />
         )}
-        {factor || pending ? (
+        {factor && recovery ? (
           <Field
-            key={recovery ? "recovery" : emailKind}
-            label={
-              factor
-                ? t(recovery ? "signin.recoveryCode" : "signin.code")
-                : t(
-                    emailKind === "otp"
-                      ? "signin.emailCode"
-                      : "signin.emailToken",
-                  )
-            }
+            key="recovery"
+            label={t("signin.recoveryCode")}
             name="code"
             autoComplete="one-time-code"
-            inputMode={
-              recovery || (pending && emailKind === "magic_link")
-                ? "text"
-                : "numeric"
-            }
-            className={
-              (factor && !recovery) || (pending && emailKind === "otp")
-                ? "rv-code-input"
-                : undefined
-            }
-            minLength={
-              factor ? (recovery ? 32 : 6) : emailKind === "otp" ? 8 : 64
-            }
-            maxLength={
-              factor ? (recovery ? 32 : 6) : emailKind === "otp" ? 8 : 64
-            }
+            minLength={32}
+            maxLength={32}
             required
             autoFocus
             disabled={busy}
           />
-        ) : useEmail ? (
-          <fieldset className="rv-signin-kind" disabled={busy}>
-            <legend>{t("signin.emailKind")}</legend>
-            {(["magic_link", "otp"] as const).map((k) => (
-              <label key={k}>
-                <input
-                  type="radio"
-                  name="kind"
-                  checked={emailKind === k}
-                  onChange={() => setEmailKind(k)}
-                />
-                <span>
-                  <strong>
-                    {t(k === "otp" ? "signin.kind.code" : "signin.kind.link")}
-                  </strong>
-                  <small>
-                    {t(
-                      k === "otp" ? "signin.kind.code.d" : "signin.kind.link.d",
-                    )}
-                  </small>
-                </span>
-              </label>
-            ))}
-          </fieldset>
-        ) : (
+        ) : factor || pending ? (
+          <OtpField
+            key={factor ? "totp" : "email"}
+            length={factor ? 6 : 8}
+            label={t(factor ? "signin.code" : "signin.emailCode")}
+            autoFocus
+            disabled={busy}
+          />
+        ) : useEmail ? null : (
           <Field
             label={t("signin.password")}
             name="password"
@@ -282,7 +247,7 @@ export function SessionGate(props: {
             hint={
               <button
                 type="button"
-                className="rv-results-link"
+                className={linkClass}
                 aria-expanded={help}
                 onClick={() => setHelp(!help)}
               >
@@ -294,6 +259,7 @@ export function SessionGate(props: {
         <Button
           type="submit"
           variant="primary"
+          className="h-11 w-full"
           loading={busy}
           disabled={!factor && !pending && !useEmail && !state.password}
         >
@@ -302,12 +268,12 @@ export function SessionGate(props: {
             : useEmail
               ? t("signin.send")
               : t("signin.submit")}
-          {!factor && !pending && <Icon name="arrow-right" />}
+          {!factor && !pending && <ArrowRight aria-hidden />}
         </Button>
         {factor && (
           <button
             type="button"
-            className="rv-results-link rv-signin-alt"
+            className={linkClass}
             disabled={busy}
             onClick={() => setRecovery(!recovery)}
           >
@@ -324,78 +290,164 @@ export function SessionGate(props: {
     );
 
   return (
-    <div className="rv-signin" data-ui="human-auth">
-      <div className="rv-signin-tools">
-        <SettingsMenu
-          preferences={props.preferences}
-          setPreferences={props.setPreferences}
-        />
-      </div>
-      <main className="rv-signin-card" aria-labelledby="rv-signin-title">
-        <div className="rv-signin-logo">
-          <img
-            className="rv-mark-light"
-            src={lockupUrl}
-            alt="Rolvya"
-            width={147}
-            height={44}
-          />
-          <img
-            className="rv-mark-dark"
-            src={lockupReversedUrl}
-            alt="Rolvya"
-            width={147}
-            height={44}
+    <div
+      className="grid min-h-dvh bg-white dark:bg-page lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]"
+      data-ui="human-auth"
+    >
+      <SignInArt />
+      <div className="relative grid place-items-center px-4 py-16 sm:px-8">
+        <div className="absolute top-4 right-4">
+          <SettingsMenu
+            preferences={props.preferences}
+            setPreferences={props.setPreferences}
           />
         </div>
-        <h1 id="rv-signin-title" className="rv-signin-title">
-          {title}
-        </h1>
-        {state.message && state.phase !== "unavailable" && (
-          <Notice tone="fail" role="alert">
-            {state.message}
-          </Notice>
-        )}
-        {body}
-        {help && (
-          <Notice tone="info" icon="key-round" title={t("signin.reset")}>
-            <p>{t("signin.reset.admin")}</p>
-            {state.supportUrl ? (
-              <a href={state.supportUrl} rel="noreferrer">
-                {t("signin.support")}
-              </a>
-            ) : (
-              <p>{t("signin.noSupport")}</p>
+        <main
+          className="motion-rise w-full max-w-[26rem]"
+          aria-labelledby="signin-title"
+        >
+          {/* The approved horizontal lockup above the card (ADR 0049). */}
+          <div className="mb-8 flex justify-center lg:justify-start">
+            <img
+              className="h-11 w-auto dark:hidden"
+              src={lockupUrl}
+              alt="Rolvya"
+              width={147}
+              height={44}
+            />
+            <img
+              className="hidden h-11 w-auto dark:block"
+              src={lockupReversedUrl}
+              alt="Rolvya"
+              width={147}
+              height={44}
+            />
+          </div>
+          <div className="grid gap-5 rounded-card border border-line bg-card p-6 shadow-raised sm:p-8 lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none">
+            <h1
+              id="signin-title"
+              className="text-3xl font-light tracking-tight text-ink"
+            >
+              {title}
+            </h1>
+            {state.message &&
+              state.phase !== "unavailable" &&
+              (state.phase === "email_pending" ||
+              state.phase === "factor_required" ? (
+                <Notice tone="info" role="status">
+                  {state.message}
+                </Notice>
+              ) : (
+                <Notice tone="fail" role="alert">
+                  {state.message}
+                </Notice>
+              ))}
+            {body}
+            {help && (
+              <Notice tone="info" title={t("signin.reset")}>
+                <p>{t("signin.reset.admin")}</p>
+                {state.supportUrl ? (
+                  <a
+                    href={state.supportUrl}
+                    rel="noreferrer"
+                    className={linkClass}
+                  >
+                    {t("signin.support")}
+                  </a>
+                ) : (
+                  <p>{t("signin.noSupport")}</p>
+                )}
+              </Notice>
             )}
-          </Notice>
-        )}
-        <p className="rv-signin-invite">
-          <Icon name="lock-keyhole" /> {t("signin.invite")}
-        </p>
-      </main>
+          </div>
+          <p className="mt-6 flex items-center justify-center gap-2 text-center text-sm text-muted lg:justify-start lg:text-left">
+            <LockKeyhole aria-hidden className="size-4 shrink-0" />{" "}
+            {t("signin.invite")}
+          </p>
+          {extras && <DemoHint stage={state.stage} />}
+        </main>
+      </div>
     </div>
   );
 }
 
-function StepHead(props: { icon: string; body: string }) {
+const formClass = "grid gap-4";
+const statusClass = "flex items-center gap-2 text-sm text-muted";
+const spinClass = "size-4 animate-spin motion-reduce:animate-none";
+const linkClass =
+  "inline-flex w-fit items-center gap-1.5 text-sm font-medium text-tone-primary-text underline-offset-4 hover:underline disabled:opacity-50";
+
+function StepHead(props: { icon: LucideIcon; body: string }) {
+  const Icon = props.icon;
   return (
-    <div className="rv-signin-step">
-      <span className="rv-signin-stepIcon">
-        <Icon name={props.icon} />
+    <div className="flex items-start gap-3">
+      <span className="grid size-10 shrink-0 place-items-center rounded-full bg-tone-primary-soft text-tone-primary-text">
+        <Icon aria-hidden className="size-4.5" />
       </span>
-      <p className="rv-muted">{props.body}</p>
+      <p className="text-sm text-muted">{props.body}</p>
     </div>
   );
 }
 
 function BackLink(props: { onClick: () => void; label: string }) {
   return (
-    <button
-      type="button"
-      className="rv-results-link rv-signin-alt"
-      onClick={props.onClick}
-    >
-      <Icon name="arrow-left" /> {props.label}
+    <button type="button" className={linkClass} onClick={props.onClick}>
+      <ArrowLeft aria-hidden className="size-4" /> {props.label}
     </button>
+  );
+}
+
+/** Demo build only: the simulated account, with a one-click fill. */
+function DemoHint({ stage }: { stage: string }) {
+  const t = useT();
+  if (!extras) return null;
+  const c = extras.credentials;
+  const fill = () => {
+    const root = document.querySelector('[data-ui="human-auth"]');
+    const set = (name: string, value: string) => {
+      const input = root?.querySelector<HTMLInputElement>(
+        `input[name="${name}"]`,
+      );
+      if (!input) return;
+      input.value = value;
+      // The code boxes read the field through its input event.
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    set("email", c.email);
+    set("password", c.password);
+    set("code", stage === "email" ? c.emailCode : c.totp);
+    root?.querySelector<HTMLButtonElement>('button[type="submit"]')?.focus();
+  };
+  return (
+    <div className="mt-6 grid gap-2 rounded-card border border-dashed border-tone-primary/40 bg-tone-primary-soft/50 p-4 text-sm">
+      <p className="flex items-center gap-2 font-medium text-tone-primary-text">
+        <Sparkles aria-hidden className="size-4" />
+        {t("demo.signin.title")}
+      </p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-muted">
+        <dt>{t("demo.signin.email")}</dt>
+        <dd className="font-mono text-ink">{c.email}</dd>
+        <dt>{t("demo.signin.password")}</dt>
+        <dd className="font-mono text-ink">{c.password}</dd>
+        <dt>{t("demo.signin.emailCode")}</dt>
+        <dd className="font-mono text-ink">{c.emailCode}</dd>
+        <dt>{t("demo.signin.code")}</dt>
+        <dd className="font-mono text-ink">{c.totp}</dd>
+      </dl>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="secondary" size="sm" onClick={fill}>
+          {t("demo.signin.fill")}
+        </Button>
+        {stage === "email" && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void humanSession.confirmLink()}
+          >
+            {t("demo.signin.openLink")}
+          </Button>
+        )}
+      </div>
+    </div>
   );
 }

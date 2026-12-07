@@ -1,5 +1,6 @@
 import { test, expect, privateInput } from "./human-fixture";
 import AxeBuilder from "@axe-core/playwright";
+import { openAt, PROJECT, TASK } from "./support";
 import type { Page, Request, Response } from "@playwright/test";
 /** Section links live in the top bar (a bottom bar on phones). */
 const section = (page: Page, name: string) =>
@@ -7,16 +8,65 @@ const section = (page: Page, name: string) =>
     .getByRole("navigation", { name: "Sections" })
     .getByRole("link", { name, exact: true })
     .click();
+/** Sign out from the account menu; renew on the account page, then return. */
 async function accountAction(page: Page, name: "Sign out" | "Renew session") {
-  await page.getByRole("button", { name: "Your account", exact: true }).click();
+  await page.getByRole("button", { name: "Account menu", exact: true }).click();
+  if (name === "Sign out") {
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+    return;
+  }
+  await page.getByRole("menuitem", { name: "Account", exact: true }).click();
   await page
-    .getByRole("dialog", { name: "Your account" })
-    .getByRole("button", { name, exact: true })
+    .getByRole("navigation", { name: "Account" })
+    .getByRole("link", { name: "Sessions", exact: true })
     .click();
+  const renew = page.getByRole("button", { name, exact: true });
+  await renew.click();
+  await expect(renew).not.toHaveAttribute("aria-busy", "true");
+  await section(page, "Projects");
+}
+/** The budget ceiling form opens in a dialog from the Costs section. */
+async function ceilingDialog(page: Page) {
+  await page
+    .getByRole("button", { name: "Raise the ceiling", exact: true })
+    .click();
+  return page.getByRole("dialog", { name: "Raise the budget ceiling" });
+}
+/** Below 1440 px the plan narrative opens on demand beside the diagram. */
+async function openPlanPanel(page: Page) {
+  const open = page.getByRole("button", { name: "Open plan", exact: true });
+  if (await open.isVisible()) await open.click();
 }
 /** Task status text is shown in the accessible task hierarchy. */
 async function showHierarchy(page: Page) {
   await page.getByRole("tab", { name: "Task hierarchy", exact: true }).click();
+}
+/**
+ * Axe on settled colours: wait until no finite entrance animation is running
+ * (the sign-in form and panel sections fade in), then audit WCAG 2.2 AA.
+ */
+async function axeViolations(page: Page) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter(
+                (a) =>
+                  a.playState === "running" &&
+                  a.effect?.getTiming().iterations !== Infinity,
+              ).length,
+        ),
+      { timeout: 10_000, intervals: [100] },
+    )
+    .toBe(0);
+  return (
+    await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+      .analyze()
+  ).violations;
 }
 /** The ceiling field takes major units in the snapshot's currency. */
 function major(minor: bigint, currency: string) {
@@ -139,7 +189,7 @@ test("installation bootstrap uses independently evidenced enrollment and exact h
 }) => {
   await controller.signIn(page, false, false);
   await expect(
-    page.getByRole("button", { name: "Your account", exact: true }),
+    page.getByRole("button", { name: "Account menu", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "No project yet" }),
@@ -424,8 +474,11 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
   expect(JSON.stringify(snapshot)).toContain(review.fingerprint);
   // The panel shows the recorded goal and lists the active plan's conversation;
   // a new plan cannot be requested beside an active plan.
+  // The plan narrative lives on the Plan tab of the Projects section.
+  await page.getByRole("tab", { name: "Plan", exact: true }).click();
+  await openPlanPanel(page);
   await expect(
-    page.locator(".rv-bubble", { hasText: "Deliver the reviewed goal" }),
+    page.locator(".wg-bubble", { hasText: "Deliver the reviewed goal" }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Show plan conversations", exact: true })
@@ -496,13 +549,7 @@ test("login accessibility and mobile composition", async ({
   await page.getByLabel("Email address").focus();
   await page.keyboard.press("Tab");
   await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
-  expect(
-    (
-      await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-        .analyze()
-    ).violations,
-  ).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -534,7 +581,7 @@ test("login accessibility and mobile composition", async ({
       const samples: number[] = [];
       for (let frame = 0; frame < 12; frame++) {
         const button = document.querySelector<HTMLButtonElement>(
-          '.rv-signin-form button[type="submit"]',
+          'main form button[type="submit"]',
         )!;
         const style = getComputedStyle(button);
         const a = luminance(style.color),
@@ -545,13 +592,7 @@ test("login accessibility and mobile composition", async ({
       return Math.min(...samples);
     });
     expect(contrast).toBeGreaterThanOrEqual(4.5);
-    expect(
-      (
-        await new AxeBuilder({ page })
-          .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-          .analyze()
-      ).violations,
-    ).toEqual([]);
+    expect(await axeViolations(page)).toEqual([]);
     await page.screenshot({
       path: `.artifacts/login-mobile-${theme.toLowerCase()}.png`,
     });
@@ -577,12 +618,16 @@ test("HTTP cannot establish trust or fall back to demo", async ({ page }) => {
   );
 });
 test("keyboard skip link preserves route and task scope", async ({ page }) => {
-  await page.goto("/#/execution/prj_atlas?task=A");
+  // The demo panel, signed in: a legacy hash link lands on the section route
+  // with the task selected (the plan inspector is not modal).
+  await openAt(page, `/#/projects/${PROJECT}?task=${TASK.id}`);
   await expect(page.locator("h1")).toBeVisible();
   await page.getByRole("link", { name: "Skip to main content" }).focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#main")).toBeFocused();
-  await expect(page).toHaveURL(/execution\/prj_atlas\?task=A/);
+  await expect(page).toHaveURL(
+    new RegExp(`/p/${PROJECT}/projects\\?(.+&)?task=${TASK.id}`),
+  );
 });
 test("real renewal and cross-tab logout share authority without sharing credentials", async ({
   page,
@@ -623,9 +668,8 @@ test("verified private email OTP uses the actual challenge and browser confirmat
   controller,
 }) => {
   await page.goto(controller.info.url);
-  await page.getByRole("radio", { name: "Email link or code" }).click();
+  await page.getByRole("radio", { name: "Email", exact: true }).click();
   await page.getByLabel("Email address").fill(controller.info.email);
-  await page.getByRole("radio", { name: /A one-time code/ }).check();
   // Keep only the status and timing of the real request as evidence: an
   // intermittent "not confirmed" failure was seen in full local runs.
   const started = Date.now();
@@ -660,7 +704,7 @@ test("Magic Link opening cannot authenticate until explicit same-browser confirm
   controller,
 }) => {
   await page.goto(controller.info.url);
-  await page.getByRole("radio", { name: "Email link or code" }).click();
+  await page.getByRole("radio", { name: "Email", exact: true }).click();
   await page.getByLabel("Email address").fill(controller.info.email);
   await page.getByRole("button", { name: "Email me", exact: true }).click();
   await expect(
@@ -824,7 +868,11 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
     initial.results.filter((r: { published: boolean }) => r.published),
   ).toHaveLength(1);
   expect(BigInt(initial.finance.reserved)).toBeGreaterThan(0n);
-  await section(page, "Execution");
+  // Attempt details, with the log notice, open in the task sheet of the
+  // Execution section; a direct link selects the attempt's task.
+  await page.goto(
+    `${controller.info.url}/p/${encodeURIComponent(controller.info.project)}/execution?task=${encodeURIComponent(initial.attempts[0].task)}`,
+  );
   await expect(
     page
       .getByText("Raw logs have no approved redacted projection", {
@@ -832,6 +880,9 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
       })
       .first(),
   ).toBeVisible();
+  // The task sheet is modal: close it before moving to another section.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await section(page, "Connections");
   await expect(
     page.getByText("GitHub App", { exact: true }).first(),
@@ -850,7 +901,7 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
       .first(),
   ).toBeVisible();
   await section(page, "Costs & Approvals");
-  const dialog = page.getByRole("region", { name: "Raise the budget ceiling" });
+  const dialog = await ceilingDialog(page);
   const total = (BigInt(initial.finance.ceiling) + 5000n).toString();
   await dialog
     .getByLabel("New total ceiling", { exact: true })
@@ -890,13 +941,10 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
   expect(after.plan.fingerprint).toBe(initial.plan.fingerprint);
   expect(after.cursor).toBeGreaterThan(initial.cursor);
   expect(after.finance.approvals[0].total).toBe(total);
-  expect(
-    (
-      await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-        .analyze()
-    ).violations,
-  ).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
+  // The approval dialog is modal: close it before using the account menu.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
   await accountAction(page, "Sign out");
   await expect(
     page.getByRole("heading", { name: "Sign in to Rolvya" }),
@@ -981,9 +1029,7 @@ test.describe("controlled approval acknowledgements", () => {
       base,
     );
     await section(page, "Costs & Approvals");
-    const dialog = page.getByRole("region", {
-      name: "Raise the budget ceiling",
-    });
+    const dialog = await ceilingDialog(page);
     const total = (BigInt(initial.finance.ceiling) + 50n).toString();
     await dialog
       .getByLabel("New total ceiling", { exact: true })
@@ -1053,9 +1099,7 @@ test.describe("controlled approval acknowledgements", () => {
   }) => {
     await controller.signIn(page);
     await section(page, "Costs & Approvals");
-    const dialog = page.getByRole("region", {
-      name: "Raise the budget ceiling",
-    });
+    const dialog = await ceilingDialog(page);
     const path = `/api/control/v1/projects/${controller.info.project}/snapshot`;
     const initial = await page.evaluate(
       async (p) => (await fetch(p)).json(),
@@ -1076,6 +1120,8 @@ test.describe("controlled approval acknowledgements", () => {
       dialog.getByLabel("Current password · fresh Owner verification"),
     ).toBeVisible();
     await page.reload();
+    // A reload keeps no proof: the reopened form starts again at preparation.
+    await ceilingDialog(page);
     await expect(
       page.getByRole("button", { name: "Prepare exact approval" }),
     ).toBeVisible();

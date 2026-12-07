@@ -10,10 +10,19 @@ import { en, type MessageKey, type Messages } from "./en";
 
 export type { MessageKey, Messages };
 
-/** Shipped languages. QA pseudo-locales exist only in the demo build. */
-export const SHIPPED = ["en", "tr", "de", "es", "ja"] as const;
+/** Shipped languages. Arabic reads right to left. */
+export const SHIPPED = [
+  "en",
+  "tr",
+  "de",
+  "es",
+  "fr",
+  "ru",
+  "ar",
+  "ja",
+] as const;
 export type Shipped = (typeof SHIPPED)[number];
-export type Locale = Shipped | "qps-ploc" | "qps-rtl";
+export type Locale = Shipped;
 
 /** Each language names itself in its own language. */
 export const NATIVE: Record<Locale, string> = {
@@ -21,33 +30,34 @@ export const NATIVE: Record<Locale, string> = {
   tr: "Türkçe",
   de: "Deutsch",
   es: "Español",
+  fr: "Français",
+  ru: "Русский",
+  ar: "العربية",
   ja: "日本語",
-  "qps-ploc": "QA · expanded labels",
-  "qps-rtl": "QA · RTL labels",
 };
 
-export const availableLocales = (): Locale[] =>
-  __DEMO__ ? [...SHIPPED, "qps-ploc", "qps-rtl"] : [...SHIPPED];
+export const availableLocales = (): Locale[] => [...SHIPPED];
 
 export const isLocale = (value: unknown): value is Locale =>
-  typeof value === "string" && (availableLocales() as string[]).includes(value);
+  typeof value === "string" && (SHIPPED as readonly string[]).includes(value);
 
-/** BCP 47 tag for numbers, dates and currency. */
+/** BCP 47 tag for numbers, dates and currency. Arabic keeps Latin digits so
+ * identifiers, amounts and timestamps read the same across the panel. */
 export function numberLocale(locale: Locale): string {
   return {
     en: "en-US",
     tr: "tr-TR",
     de: "de-DE",
     es: "es-ES",
+    fr: "fr-FR",
+    ru: "ru-RU",
+    ar: "ar-u-nu-latn",
     ja: "ja-JP",
-    "qps-ploc": "en-US",
-    "qps-rtl": "en-US",
   }[locale];
 }
-export const htmlLang = (locale: Locale): string =>
-  locale.startsWith("qps-") ? "en" : locale;
+export const htmlLang = (locale: Locale): string => locale;
 export const direction = (locale: Locale): "ltr" | "rtl" =>
-  locale === "qps-rtl" ? "rtl" : "ltr";
+  locale === "ar" ? "rtl" : "ltr";
 
 /** First shipped language the browser prefers, else English. */
 export function browserLocale(): Shipped {
@@ -57,9 +67,6 @@ export function browserLocale(): Shipped {
   }
   return "en";
 }
-
-const pseudo = (value: string) =>
-  `[${value.replace(/[aeiou]/g, (c) => ({ a: "á", e: "ë", i: "ï", o: "ø", u: "ü" })[c] ?? c)} ·····]`;
 
 /**
  * Validate a downloaded catalog: only known keys with string values. Missing
@@ -79,13 +86,6 @@ const loaded = new Map<Locale, Messages>([["en", en]]);
 export async function loadCatalog(locale: Locale): Promise<Messages> {
   const cached = loaded.get(locale);
   if (cached) return cached;
-  if (locale.startsWith("qps-")) {
-    const out = Object.fromEntries(
-      Object.entries(en).map(([k, v]) => [k, pseudo(v)]),
-    ) as Messages;
-    loaded.set(locale, out);
-    return out;
-  }
   const url = __LOCALE_FILES__[locale as Exclude<Shipped, "en">];
   if (!url) return en;
   const response = await fetch(url, {

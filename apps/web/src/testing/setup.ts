@@ -28,3 +28,6 @@ if (!window.matchMedia)
       removeEventListener() {},
     }),
   });
+// jsdom lacks scrolling APIs that cmdk and the sections call.
+Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+Element.prototype.scrollTo ??= function scrollTo() {};

@@ -30,8 +30,9 @@ pub(crate) fn payload_allowed(path: &str) -> bool {
         .is_some_and(|name| web_asset(name) && crate::files::canonical(path))
 }
 
-/// Browser files the controller serves (ADR 0043 and ADR 0049): the three fixed
-/// shell files, one application bundle, reviewed brand SVGs and locale catalogs.
+/// Browser files the controller serves (ADR 0051): the three fixed shell
+/// files, one entry script and one stylesheet, lazy chunks, self-hosted fonts,
+/// reviewed brand SVGs and locale catalogs.
 /// Mirrors the controller's `asset_kind` allowlist; sizes are checked there.
 pub(crate) fn web_asset(name: &str) -> bool {
     if name.is_empty()
@@ -44,7 +45,9 @@ pub(crate) fn web_asset(name: &str) -> bool {
         return false;
     }
     matches!(name, "index.html" | "sw.js" | "manifest.webmanifest")
-        || (name.starts_with("app.") && name.ends_with(".js"))
+        || (name.starts_with("app.") && (name.ends_with(".js") || name.ends_with(".css")))
+        || (name.starts_with("chunk-") && name.ends_with(".js"))
+        || (name.starts_with("font-") && name.ends_with(".woff2"))
         || (name.starts_with("rolvya-") && name.ends_with(".svg"))
         || name
             .strip_prefix("locale-")
@@ -60,15 +63,18 @@ pub(crate) fn web_asset(name: &str) -> bool {
             })
 }
 
-/// The controller accepts 4 to 32 browser files with exactly one bundle.
+/// The controller accepts 5 to 128 browser files with exactly one entry
+/// script and one stylesheet (ADR 0051).
 pub(crate) fn web_complete<'a>(paths: impl Iterator<Item = &'a str>) -> bool {
     let web: Vec<&str> = paths.filter_map(|p| p.strip_prefix("web/")).collect();
-    (4..=32).contains(&web.len())
-        && web
-            .iter()
-            .filter(|n| n.starts_with("app.") && n.ends_with(".js"))
+    let entries = |ext: &str| {
+        web.iter()
+            .filter(|n| n.starts_with("app.") && n.ends_with(ext))
             .count()
-            == 1
+    };
+    (5..=128).contains(&web.len())
+        && entries(".js") == 1
+        && entries(".css") == 1
         && ["index.html", "sw.js", "manifest.webmanifest"]
             .iter()
             .all(|f| web.contains(f))
@@ -149,6 +155,10 @@ pub(crate) mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
     pub(crate) fn fixture(root: &Path) -> String {
+        fixture_with_chunks(root, 0)
+    }
+    /// The fixture with `chunks` more lazy browser chunks (ADR 0051).
+    pub(crate) fn fixture_with_chunks(root: &Path, chunks: usize) -> String {
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         for p in ["bin", "web", "config", "systemd"] {
             fs::create_dir(root.join(p)).unwrap();
@@ -160,6 +170,9 @@ pub(crate) mod tests {
             "web/sw.js",
             "web/manifest.webmanifest",
             "web/app.abc.js",
+            "web/app.abc.css",
+            "web/chunk-Ab1_-xyz.js",
+            "web/font-Ab1_-xyz.woff2",
             "web/rolvya-mark.Ab1_-xyz.svg",
             "web/locale-tr.0123456789ab.json",
             "config/deployment.example.json",
@@ -177,6 +190,11 @@ pub(crate) mod tests {
                 fs::Permissions::from_mode(if p.starts_with("bin/") { 0o500 } else { 0o400 }),
             )
             .unwrap();
+        }
+        for i in 0..chunks {
+            let p = root.join(format!("web/chunk-extra{i:03}.js"));
+            fs::write(&p, b"fixture").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o400)).unwrap();
         }
         let files = Tree::open(root).unwrap().inventory().unwrap();
         let m = Manifest {
@@ -287,6 +305,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn web_asset_accepts_code_split_names() {
+        for ok in [
+            "app.Fr_gu-6D.css",
+            "chunk-Fr_gu-6D.js",
+            "font-Fr_gu-6D.woff2",
+        ] {
+            assert!(web_asset(ok), "{ok}");
+        }
+    }
+    #[test]
     fn browser_payload_follows_the_controller_allowlist() {
         for ok in [
             "index.html",
@@ -309,6 +337,10 @@ pub(crate) mod tests {
             "locale-tr.0123456789AB.json",
             "brand/rolvya-mark.svg",
             "app.a b.js",
+            "chunk.js",
+            "app.css.map",
+            "font.ttf",
+            "font-a.woff",
         ] {
             assert!(!web_asset(bad), "{bad}");
         }
@@ -320,20 +352,29 @@ pub(crate) mod tests {
                 .chain(extra.iter().copied())
                 .collect::<Vec<_>>()
         };
-        assert!(web_complete(with(&["web/app.a.js"]).into_iter()));
+        let app = ["web/app.a.js", "web/app.a.css"];
+        assert!(web_complete(with(&app).into_iter()));
         assert!(!web_complete(with(&[]).into_iter()));
+        assert!(
+            !web_complete(with(&["web/app.a.js"]).into_iter()),
+            "a stylesheet is required"
+        );
         assert!(!web_complete(
-            with(&["web/app.a.js", "web/app.b.js"]).into_iter()
+            with(&["web/app.a.js", "web/app.b.js", "web/app.a.css"]).into_iter()
         ));
         assert!(!web_complete(
-            shell[1..].iter().copied().chain(["web/app.a.js"])
+            with(&["web/app.a.js", "web/app.a.css", "web/app.b.css"]).into_iter()
         ));
-        let many: Vec<String> = (0..29).map(|i| format!("web/rolvya-{i}.svg")).collect();
-        let mut paths = with(&["web/app.a.js"]);
+        assert!(!web_complete(shell[1..].iter().copied().chain(app)));
+        let many: Vec<String> = (0..124).map(|i| format!("web/chunk-{i}.js")).collect();
+        let mut paths = with(&app);
         paths.extend(many.iter().map(String::as_str));
         assert!(
             !web_complete(paths.into_iter()),
-            "33 files exceed the controller limit"
+            "129 files exceed the controller limit"
         );
+        let mut paths = with(&app);
+        paths.extend(many[1..].iter().map(String::as_str));
+        assert!(web_complete(paths.into_iter()), "128 files are allowed");
     }
 }

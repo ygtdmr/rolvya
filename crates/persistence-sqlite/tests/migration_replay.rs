@@ -49,7 +49,7 @@ async fn migrations_replay_reopen_and_consistent_snapshot_restore() {
             .fetch_one(&raw)
             .await
             .unwrap(),
-        29
+        30
     );
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT sqlite_version()")
@@ -123,7 +123,7 @@ async fn failed_migration_rolls_back_ddl_and_data() {
     let f = Fixture::new().await;
     let raw = f.raw().await;
     let scripts = tempfile::tempdir().unwrap();
-    std::fs::write(scripts.path().join("0030_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
+    std::fs::write(scripts.path().join("0031_injected_failure.sql"),"CREATE TABLE should_rollback(value TEXT); INSERT INTO should_rollback VALUES ('temporary'); SELECT absent_column FROM absent_table;").unwrap();
     // Replay real migrations, then verify failing v29 executes and rolls back atomically.
     std::fs::write(
         scripts.path().join("0001_plan_store.sql"),
@@ -272,10 +272,15 @@ async fn failed_migration_rolls_back_ddl_and_data() {
         include_str!("../migrations/0029_plan_conversations.sql"),
     )
     .unwrap();
+    std::fs::write(
+        scripts.path().join("0030_email_link_and_code.sql"),
+        include_str!("../migrations/0030_email_link_and_code.sql"),
+    )
+    .unwrap();
     let migrator = Migrator::new(scripts.path()).await.unwrap();
     let error = migrator.run(&raw).await.unwrap_err();
     assert!(
-        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 30)),
+        matches!(error, sqlx::migrate::MigrateError::ExecuteMigration(_, 31)),
         "must execute the injected next migration, not reject migration metadata"
     );
     assert_eq!(
@@ -442,7 +447,7 @@ async fn real_v1_upgrade_preserves_projects_and_failed_v2_leaves_v1_intact() {
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            29
+            30
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM financial_events")
@@ -2192,9 +2197,9 @@ async fn v22_operations_upgrade_is_forward_only_and_injected_failure_preserves_a
     }
 }
 
-/// Removes what 0028 and 0027 added, so that they can be applied again on top of an
+/// Removes what 0030, 0029, 0028 and 0027 added, so that they can be applied again on top of an
 /// older schema.
-const UNDO_KEK_ROTATION: &str = "DROP TABLE plan_conversations; DELETE FROM _sqlx_migrations WHERE version=29; DROP TABLE activity_storage_events; DROP TABLE activity_migrations; DROP TABLE activity_migration_objects; DROP TABLE activity_storage_targets; DROP TABLE activity_storage_proposals; DELETE FROM _sqlx_migrations WHERE version=28; DROP TRIGGER secret_version_kek; DROP TRIGGER human_factor_kek; DROP TRIGGER aws_protected_kek; DROP TRIGGER aws_verifier_bootstrap_kek; DROP TRIGGER aws_verifier_bootstrap_update; ALTER TABLE aws_verifier_bootstrap DROP COLUMN wrap_key_version; CREATE TRIGGER aws_verifier_bootstrap_update BEFORE UPDATE ON aws_verifier_bootstrap BEGIN SELECT RAISE(ABORT,'immutable verifier custody'); END; DROP TABLE controller_kek_versions; DELETE FROM _sqlx_migrations WHERE version=27;";
+const UNDO_KEK_ROTATION: &str = "DROP TRIGGER human_challenge_code_update; ALTER TABLE human_challenges DROP COLUMN code_commitment; DELETE FROM _sqlx_migrations WHERE version=30; DROP TABLE plan_conversations; DELETE FROM _sqlx_migrations WHERE version=29; DROP TABLE activity_storage_events; DROP TABLE activity_migrations; DROP TABLE activity_migration_objects; DROP TABLE activity_storage_targets; DROP TABLE activity_storage_proposals; DELETE FROM _sqlx_migrations WHERE version=28; DROP TRIGGER secret_version_kek; DROP TRIGGER human_factor_kek; DROP TRIGGER aws_protected_kek; DROP TRIGGER aws_verifier_bootstrap_kek; DROP TRIGGER aws_verifier_bootstrap_update; ALTER TABLE aws_verifier_bootstrap DROP COLUMN wrap_key_version; CREATE TRIGGER aws_verifier_bootstrap_update BEFORE UPDATE ON aws_verifier_bootstrap BEGIN SELECT RAISE(ABORT,'immutable verifier custody'); END; DROP TABLE controller_kek_versions; DELETE FROM _sqlx_migrations WHERE version=27;";
 #[tokio::test]
 async fn v26_kek_rotation_upgrade_preserves_host_records_and_rolls_back_failed_schema() {
     for fail in [false, true] {
@@ -2360,7 +2365,7 @@ async fn v23_qualification_upgrade_replays_populated_plan_and_rolls_back_failed_
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 23 } else { 29 }
+            if fail { 23 } else { 30 }
         );
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tasks")
@@ -2454,7 +2459,7 @@ async fn v24_runtime_heartbeat_upgrade_preserves_plans_and_rolls_back_failed_sch
                 .fetch_one(&raw)
                 .await
                 .unwrap(),
-            if fail { 24 } else { 29 }
+            if fail { 24 } else { 30 }
         );
         assert_eq!(
             heartbeat_tables().fetch_one(&raw).await.unwrap(),
@@ -2548,11 +2553,11 @@ async fn v25_activity_checkpoint_upgrade_preserves_plans_and_rolls_back_failed_s
             .await
             .unwrap()
         };
-        assert_eq!(schema().await, if fail { (25, 0) } else { (29, 4) });
+        assert_eq!(schema().await, if fail { (25, 0) } else { (30, 4) });
         if fail {
             std::fs::write(&script, original).unwrap();
             run().await.unwrap();
-            assert_eq!(schema().await, (29, 4));
+            assert_eq!(schema().await, (30, 4));
         }
         let project = receipt.revision.key().project_id.as_str().to_owned();
         let digest = "a".repeat(64);
@@ -2711,4 +2716,99 @@ async fn v27_activity_storage_upgrade_preserves_checkpoints_and_rolls_back_faile
         );
         raw.close().await;
     }
+}
+
+#[tokio::test]
+async fn v29_challenges_survive_the_link_and_code_upgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let scripts = tempfile::tempdir().unwrap();
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name().to_str().unwrap() < "0030" {
+            std::fs::copy(entry.path(), scripts.path().join(entry.file_name())).unwrap();
+        }
+    }
+    let raw = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(root.path().join("published-v29.sqlite"))
+                .create_if_missing(true)
+                .foreign_keys(true),
+        )
+        .await
+        .unwrap();
+    Migrator::new(scripts.path())
+        .await
+        .unwrap()
+        .run(&raw)
+        .await
+        .unwrap();
+    let row = |id: &str, kind: &str, request: &str| {
+        format!(
+            "INSERT INTO human_challenges(challenge_id,user_id,address,email_version,security_epoch,policy_version,kind,purpose,browser,account_key,client_key,request_id,request_commitment,token_commitment,key_id,key_version,issued_at,expires_at,state) VALUES('{id}',NULL,'a@example.invalid',0,0,1,'{kind}','login',zeroblob(32),zeroblob(32),zeroblob(32),'{request}',zeroblob(32),zeroblob(32),zeroblob(16),1,1,601,'failed')"
+        )
+    };
+    for (id, kind) in [("link", "magic_link"), ("code", "otp")] {
+        sqlx::query(&row(id, kind, &format!("request-{id}")))
+            .execute(&raw)
+            .await
+            .unwrap();
+    }
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/migrations/0030_email_link_and_code.sql"
+        ),
+        scripts.path().join("0030_email_link_and_code.sql"),
+    )
+    .unwrap();
+    Migrator::new(scripts.path())
+        .await
+        .unwrap()
+        .run(&raw)
+        .await
+        .unwrap();
+    // Challenges issued before the upgrade carry no code.
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM human_challenges WHERE code_commitment IS NULL"
+        )
+        .fetch_one(&raw)
+        .await
+        .unwrap(),
+        2
+    );
+    // A code commitment is set at issue, on a link challenge only, and never
+    // changed afterwards.
+    let insert = |id: &str, kind: &str, code: &str| {
+        row(id, kind, &format!("request-{id}"))
+            .replace("token_commitment,", "token_commitment,code_commitment,")
+            .replace(
+                "zeroblob(32),zeroblob(16)",
+                &format!("zeroblob(32),{code},zeroblob(16)"),
+            )
+    };
+    for (sql, accepted) in [
+        (insert("new-link", "magic_link", "zeroblob(32)"), true),
+        (insert("short", "magic_link", "zeroblob(31)"), false),
+        (insert("new-code", "otp", "zeroblob(32)"), false),
+        (
+            "UPDATE human_challenges SET code_commitment=randomblob(32) WHERE challenge_id='new-link'"
+                .to_owned(),
+            false,
+        ),
+        (
+            "UPDATE human_challenges SET code_commitment=zeroblob(32) WHERE challenge_id='link'"
+                .to_owned(),
+            false,
+        ),
+    ] {
+        assert_eq!(
+            sqlx::query(&sql).execute(&raw).await.is_ok(),
+            accepted,
+            "{sql}"
+        );
+    }
+    raw.close().await;
 }

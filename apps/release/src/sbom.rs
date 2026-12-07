@@ -30,6 +30,9 @@ fn expression(raw: &str) -> Result<String> {
             | "CDLA-Permissive-2.0"
             | "BSD-2-Clause"
             | "(MIT OR Apache-2.0)"
+            // tslib, rendered into the browser bundle: zero-clause BSD, the same
+            // reviewed list as the browser license check (scripts/licenses.mjs).
+            | "0BSD"
     ) {
         return Err("unreviewed dependency license expression".into());
     }
@@ -82,6 +85,24 @@ fn notices(directory: &Path) -> Result<String> {
         }
     }
     Ok(all)
+}
+
+/// A package that ships no license file needs a reviewed in-repository notice,
+/// the same file the browser build's license check uses
+/// (`apps/web/scripts/vendor/notices/<name>.LICENSE`). Scoped names contain `@`,
+/// which no inspected path may, so a scoped package without a license file fails.
+fn reviewed_notice(root: &Path, name: &str) -> Result<String> {
+    let file = format!("{}.LICENSE", name.replace('/', "__"));
+    let tree = Tree::open(&root.join("apps/web/scripts/vendor/notices"))
+        .map_err(|_| "missing npm notices")?;
+    let bytes = tree
+        .read(&file, 64 * 1024)
+        .map_err(|_| "missing npm notices")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "non-text license")?;
+    if text.trim().is_empty() {
+        return Err("missing npm notices".into());
+    }
+    Ok(format!("\n{file} (reviewed notice)\n{text}\n"))
 }
 
 fn collect_notices(
@@ -316,9 +337,9 @@ pub(crate) fn generate(
             return Err("npm lock/component mismatch".into());
         }
         let license = expression(p["license"].as_str().ok_or("missing npm license")?)?;
-        let text = notices(&directory)?;
+        let mut text = notices(&directory)?;
         if text.is_empty() {
-            return Err("missing npm notices".into());
+            text = reviewed_notice(root, name)?;
         }
         notice.push_str(&format!(
             "\n===== npm {name} {version} — {license} =====\n{text}\n"
@@ -370,10 +391,25 @@ mod tests {
             assert!(expression(value).is_err());
         }
         assert_eq!(expression("MIT/Apache-2.0").unwrap(), "MIT OR Apache-2.0");
+        assert_eq!(expression("0BSD").unwrap(), "0BSD");
         assert_eq!(
             expression("Apache-2.0 AND ISC").unwrap(),
             "Apache-2.0 AND ISC"
         );
+    }
+    #[test]
+    fn a_package_without_a_license_file_needs_a_reviewed_notice() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("apps/web/scripts/vendor/notices");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("plain-pkg.LICENSE"), "MIT License text").unwrap();
+        fs::write(dir.join("empty.LICENSE"), " \n").unwrap();
+        let text = reviewed_notice(d.path(), "plain-pkg").unwrap();
+        assert!(text.contains("plain-pkg.LICENSE") && text.contains("MIT License text"));
+        assert!(reviewed_notice(d.path(), "missing").is_err());
+        assert!(reviewed_notice(d.path(), "empty").is_err());
+        // Distribution paths never contain `@`: a scoped package fails closed.
+        assert!(reviewed_notice(d.path(), "@scope/pkg").is_err());
     }
     #[test]
     fn nested_vendored_licenses_and_license_directories_are_preserved() {

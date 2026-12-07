@@ -84,7 +84,14 @@ impl TransportAuthority for SyntheticTransport {
         Ok(peer.clone())
     }
 }
-type CapturedMail = (String, EmailAddress, ChallengeKind, ChallengePurpose);
+/// Token, recipient, kind, purpose and the code a link email also carries.
+type CapturedMail = (
+    String,
+    EmailAddress,
+    ChallengeKind,
+    ChallengePurpose,
+    Option<String>,
+);
 #[derive(Default)]
 struct SyntheticMail {
     messages: Mutex<BTreeMap<String, CapturedMail>>,
@@ -104,6 +111,7 @@ impl MailTransport for SyntheticMail {
                     m.recipient.clone(),
                     m.kind,
                     m.purpose,
+                    m.code.as_ref().map(|c| c.0.to_string()),
                 ),
             );
             match self.mode.load(Ordering::SeqCst) {
@@ -209,10 +217,17 @@ fn browser_mail_probe(mail: Arc<SyntheticMail>) -> BrowserMailProbe {
             let mut seen = seen.lock().unwrap();
             let messages = mail.messages.lock().unwrap();
             let verified = mail.verified.lock().unwrap();
+            // A code comes from a code email or from the code a link email
+            // also carries.
+            let secret = |m: &CapturedMail| match kind {
+                k if m.2 == k => Some(m.0.clone()),
+                ChallengeKind::Otp => m.4.clone(),
+                ChallengeKind::MagicLink => None,
+            };
             let mut matches = messages.iter().filter(|(id, m)| {
                 !seen.contains(*id)
                     && &m.1 == recipient
-                    && m.2 == kind
+                    && secret(m).is_some()
                     && m.3 == ChallengePurpose::Login
                     && verified.get(*id) == Some(&true)
             });
@@ -220,7 +235,7 @@ fn browser_mail_probe(mail: Arc<SyntheticMail>) -> BrowserMailProbe {
             if matches.next().is_some() {
                 return None;
             }
-            let result = (reference.clone(), message.0.clone());
+            let result = (reference.clone(), secret(message)?);
             seen.insert(reference.clone());
             Some(result)
         }),
@@ -254,6 +269,7 @@ async fn private_browser_mail_probe_requires_one_fresh_verified_exact_login_deli
             kind,
             purpose,
             token: ChallengeSecret(Zeroizing::new("01234567".into())),
+            code: None,
         })
         .await;
     }
@@ -264,6 +280,7 @@ async fn private_browser_mail_probe_requires_one_fresh_verified_exact_login_deli
         kind: ChallengeKind::Otp,
         purpose: ChallengePurpose::Login,
         token: ChallengeSecret(Zeroizing::new("01234567".into())),
+        code: None,
     };
     mail.mode.store(1, Ordering::SeqCst);
     mail.send(&valid).await;
@@ -288,6 +305,7 @@ async fn private_browser_mail_probe_requires_one_fresh_verified_exact_login_deli
             kind: ChallengeKind::Otp,
             purpose: ChallengePurpose::Login,
             token: ChallengeSecret(Zeroizing::new("01234567".into())),
+            code: None,
         })
         .await;
     }
@@ -1150,6 +1168,119 @@ async fn magic_link_requires_confirmation_and_is_one_use() {
         Redemption::Denied
     ));
     assert_eq!(f.count("human_authentications").await, 1);
+}
+/// The code a link email also carries, read from the synthetic mailbox.
+fn carried_code(f: &Fixture, r: &ChallengeReceipt) -> ChallengeSecret {
+    ChallengeSecret::parse(
+        f.mail.messages.lock().unwrap()[r.reference()]
+            .4
+            .clone()
+            .expect("a link email carries a code"),
+    )
+    .unwrap()
+}
+#[tokio::test]
+async fn link_email_code_redeems_the_same_challenge_once() {
+    let f = Fixture::new().await;
+    let (id, _, e) = f.owner().await;
+    let (r, link, c) = f
+        .challenge(&e, ChallengeKind::MagicLink, ChallengePurpose::Login)
+        .await;
+    let code = carried_code(&f, &r);
+    assert_eq!(code.0.len(), 8);
+    assert!(code.0.bytes().all(|b| b.is_ascii_digit()));
+    // Neither secret stands in for the other.
+    for (secret, kind) in [
+        (&code, ChallengeKind::MagicLink),
+        (&link, ChallengeKind::Otp),
+    ] {
+        assert!(matches!(
+            f.redeem(&r, secret, kind, &c).await,
+            Redemption::Denied
+        ));
+    }
+    match f.redeem(&r, &code, ChallengeKind::Otp, &c).await {
+        Redemption::PrimaryVerified(a) => {
+            assert_eq!(a.user(), &id);
+            assert_eq!(a.method(), PrimaryMethod::Otp)
+        }
+        _ => panic!("the carried code was denied"),
+    }
+    // One redemption consumes both secrets.
+    assert!(matches!(
+        f.redeem(&r, &link, ChallengeKind::MagicLink, &c).await,
+        Redemption::Denied
+    ));
+    assert!(matches!(
+        f.redeem(&r, &code, ChallengeKind::Otp, &c).await,
+        Redemption::Denied
+    ));
+    assert_eq!(f.count("human_authentications").await, 1);
+}
+#[tokio::test]
+async fn link_email_failures_are_shared_and_code_only_emails_carry_no_second_secret() {
+    let f = Fixture::new().await;
+    let (_, _, e) = f.owner().await;
+    let (r, link, c) = f
+        .challenge(&e, ChallengeKind::MagicLink, ChallengePurpose::Login)
+        .await;
+    let code = carried_code(&f, &r);
+    let wrong = ChallengeSecret::parse(
+        if *code.0 == "00000000" {
+            "00000001"
+        } else {
+            "00000000"
+        }
+        .to_owned(),
+    )
+    .unwrap();
+    for _ in 0..5 {
+        assert!(matches!(
+            f.redeem(&r, &wrong, ChallengeKind::Otp, &c).await,
+            Redemption::Denied
+        ));
+    }
+    // Five wrong codes exhaust the challenge for the link as well.
+    assert!(matches!(
+        f.redeem(&r, &link, ChallengeKind::MagicLink, &c).await,
+        Redemption::Denied
+    ));
+    let f = Fixture::new().await;
+    let (_, _, e) = f.owner().await;
+    let (r, _, _) = f
+        .challenge(&e, ChallengeKind::Otp, ChallengePurpose::Login)
+        .await;
+    assert!(f.mail.messages.lock().unwrap()[r.reference()].4.is_none());
+    let stored: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT code_commitment FROM human_challenges WHERE challenge_id=?")
+            .bind(r.reference())
+            .fetch_one(&f.store.pool)
+            .await
+            .unwrap();
+    assert!(stored.is_none());
+}
+#[tokio::test]
+async fn code_commitment_is_fixed_at_issue() {
+    let f = Fixture::new().await;
+    let (_, _, e) = f.owner().await;
+    let (r, _, _) = f
+        .challenge(&e, ChallengeKind::MagicLink, ChallengePurpose::Login)
+        .await;
+    // Not even alongside an allowed state transition.
+    for sql in [
+        "UPDATE human_challenges SET code_commitment=randomblob(32) WHERE challenge_id=?",
+        "UPDATE human_challenges SET code_commitment=NULL WHERE challenge_id=?",
+        "UPDATE human_challenges SET code_commitment=randomblob(32),state='consumed' WHERE challenge_id=?",
+    ] {
+        assert!(
+            sqlx::query(sql)
+                .bind(r.reference())
+                .execute(&f.store.pool)
+                .await
+                .is_err(),
+            "{sql}"
+        );
+    }
 }
 #[tokio::test]
 async fn challenges_expire_at_exact_ten_minute_boundary() {

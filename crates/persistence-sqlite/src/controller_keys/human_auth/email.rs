@@ -98,8 +98,23 @@ impl HumanAuth {
             expires: now + 600,
         };
         let tag = self.challenge_mac(&binding, &token);
-        sqlx::query("INSERT INTO human_challenges(challenge_id,user_id,address,email_version,security_epoch,policy_version,kind,purpose,browser,account_key,client_key,request_id,request_commitment,token_commitment,key_id,key_version,issued_at,expires_at,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-            .bind(&id).bind(uid.as_deref()).bind(&r.email.0).bind(version).bind(epoch).bind(p.0).bind(r.kind.name()).bind(r.purpose.name()).bind(peer.browser.as_slice()).bind(account.as_slice()).bind(client.as_slice()).bind(r.client.request_id.as_str()).bind(request_commitment.as_slice()).bind(tag.as_slice()).bind(self.key.metadata.key.0.as_slice()).bind(self.key.metadata.key_version as i64).bind(now).bind(now+600).bind(if eligible {"queued"}else{"failed"}).execute(&mut *tx).await?;
+        // A link email also carries a code. Its commitment binds the kind "otp",
+        // so neither secret can stand in for the other.
+        let code = match r.kind {
+            ChallengeKind::MagicLink => Some(ChallengeSecret(Zeroizing::new(otp()?))),
+            ChallengeKind::Otp => None,
+        };
+        let code_tag = code.as_ref().map(|c| {
+            self.challenge_mac(
+                &ChallengeBinding {
+                    kind: ChallengeKind::Otp.name(),
+                    ..binding
+                },
+                c,
+            )
+        });
+        sqlx::query("INSERT INTO human_challenges(challenge_id,user_id,address,email_version,security_epoch,policy_version,kind,purpose,browser,account_key,client_key,request_id,request_commitment,token_commitment,code_commitment,key_id,key_version,issued_at,expires_at,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+            .bind(&id).bind(uid.as_deref()).bind(&r.email.0).bind(version).bind(epoch).bind(p.0).bind(r.kind.name()).bind(r.purpose.name()).bind(peer.browser.as_slice()).bind(account.as_slice()).bind(client.as_slice()).bind(r.client.request_id.as_str()).bind(request_commitment.as_slice()).bind(tag.as_slice()).bind(code_tag.as_ref().map(|t| t.as_slice())).bind(self.key.metadata.key.0.as_slice()).bind(self.key.metadata.key_version as i64).bind(now).bind(now+600).bind(if eligible {"queued"}else{"failed"}).execute(&mut *tx).await?;
         audit(&mut tx, None, &r.client.request_id, "challenge_queued", now).await?;
         self.checkpoint(Checkpoint::BeforeChallengeCommit)?;
         if self.now()? < now
@@ -119,6 +134,7 @@ impl HumanAuth {
             kind: r.kind,
             purpose: r.purpose,
             token,
+            code,
         });
         Ok(self.prepared(id, message, r.client.clone()))
     }
@@ -186,6 +202,7 @@ impl HumanAuth {
                 &self.row_challenge_mac(&row, &message.token)?,
                 &row.get::<Vec<u8>, _>("token_commitment"),
             )
+            || !self.code_matches(&row, message.code.as_ref())?
         {
             return Ok(MailDispatch::NotConfirmed);
         }
@@ -274,9 +291,13 @@ impl HumanAuth {
         else {
             return Ok(Redemption::Denied);
         };
+        // The code from a link email redeems the link's challenge.
+        let by_code = kind == ChallengeKind::Otp
+            && row.get::<&str, _>("kind") == ChallengeKind::MagicLink.name()
+            && row.get::<Option<Vec<u8>>, _>("code_commitment").is_some();
         if row.get::<&str, _>("state") != "delivered"
             || row.get::<i64, _>("failures") >= 5
-            || row.get::<&str, _>("kind") != kind.name()
+            || (row.get::<&str, _>("kind") != kind.name() && !by_code)
             || row.get::<&str, _>("purpose") != purpose.name()
             || !self.challenge_current(&mut tx, &row, &peer, now).await?
         {
@@ -294,10 +315,14 @@ impl HumanAuth {
         else {
             return Ok(Redemption::Denied);
         };
-        let correct = constant_eq(
-            &self.row_challenge_mac(&row, secret)?,
-            &row.get::<Vec<u8>, _>("token_commitment"),
-        );
+        let correct = if by_code {
+            self.code_matches(&row, Some(secret))?
+        } else {
+            constant_eq(
+                &self.row_challenge_mac(&row, secret)?,
+                &row.get::<Vec<u8>, _>("token_commitment"),
+            )
+        };
         if !correct {
             sqlx::query("UPDATE human_challenges SET failures=failures+1,state=CASE WHEN failures=4 THEN 'exhausted' ELSE 'delivered' END WHERE challenge_id=?").bind(&receipt.reference).execute(&mut *tx).await?;
             sqlx::query("UPDATE human_attempts SET state='failed' WHERE attempt_id=?")
@@ -413,9 +438,33 @@ impl HumanAuth {
                 _ => false,
             })
     }
+    /// Whether `code` matches the row's code commitment; both absent matches.
+    fn code_matches(
+        &self,
+        r: &SqliteRow,
+        code: Option<&ChallengeSecret>,
+    ) -> Result<bool, AuthError> {
+        let stored = r.try_get::<Option<Vec<u8>>, _>("code_commitment")?;
+        Ok(match (stored, code) {
+            (None, None) => true,
+            (Some(stored), Some(code)) => constant_eq(
+                &self.row_mac_as(r, ChallengeKind::Otp.name(), code)?,
+                &stored,
+            ),
+            _ => false,
+        })
+    }
     pub(super) fn row_challenge_mac(
         &self,
         r: &SqliteRow,
+        token: &ChallengeSecret,
+    ) -> Result<[u8; 32], AuthError> {
+        self.row_mac_as(r, r.try_get("kind")?, token)
+    }
+    fn row_mac_as(
+        &self,
+        r: &SqliteRow,
+        kind: &str,
         token: &ChallengeSecret,
     ) -> Result<[u8; 32], AuthError> {
         Ok(self.challenge_mac(
@@ -426,7 +475,7 @@ impl HumanAuth {
                 email_version: r.try_get("email_version")?,
                 epoch: r.try_get("security_epoch")?,
                 policy: r.try_get("policy_version")?,
-                kind: r.try_get("kind")?,
+                kind,
                 purpose: r.try_get("purpose")?,
                 browser: &r.try_get::<Vec<u8>, _>("browser")?,
                 issued: r.try_get("issued_at")?,
@@ -455,6 +504,7 @@ impl HumanAuth {
         )
     }
 }
+#[derive(Clone, Copy)]
 struct ChallengeBinding<'a> {
     id: &'a str,
     user: &'a str,

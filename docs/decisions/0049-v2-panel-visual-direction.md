@@ -1,6 +1,6 @@
 # ADR 0049 — Owner-approved v2 panel visual direction and brand file delivery
 
-Status: **Approved 2026-12-06; implemented in `apps/web/`; physical-device and screen-reader certification pending**
+Status: **Approved 2026-12-06; implemented in `apps/web/`; physical-device and screen-reader certification pending. The visual direction (decision 1) and the single-JS constraint it kept are superseded by [ADR 0051](0051-v3-panel-stack-and-code-split-distribution.md) (2026-12-07); logo, brand-file, language and honesty rules stay.**
 Date: 2026-12-06
 Owner instruction: Redesign the whole web panel visual layer from two reference screen recordings, review a prototype of every section, then integrate it into the real application with nothing missing on the frontend. The Owner approved each prototype section and then said "entegrasyona başla, frontend tarafında hiçbir eksik olmasın" (start the integration; nothing may be missing on the frontend).
 

@@ -11,6 +11,20 @@ const isShell = (request) => {
     !request.headers.has("authorization")
   );
 };
+// ADR 0051: browser routes the controller answers with the shell HTML.
+const isRoute = (request) => {
+  const url = new URL(request.url);
+  return (
+    request.mode === "navigate" &&
+    request.method === "GET" &&
+    url.origin === self.location.origin &&
+    url.pathname.length <= 256 &&
+    /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+$/.test(url.pathname) &&
+    url.pathname !== "/api" &&
+    !url.pathname.startsWith("/api/") &&
+    !request.headers.has("authorization")
+  );
+};
 const cacheable = (response) =>
   response.ok &&
   response.type === "basic" &&
@@ -21,10 +35,14 @@ const coherent = async (path, response) => {
   const html = await response.clone().text();
   if (html.length > 40000) return false;
   const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/gi)];
+  const sheets = [
+    ...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/gi),
+  ];
   return (
     scripts.length === 1 &&
     SHELL.includes(scripts[0][1]) &&
-    scripts[0][1].endsWith(".js")
+    scripts[0][1].endsWith(".js") &&
+    sheets.every((m) => SHELL.includes(m[1]))
   );
 };
 self.addEventListener("install", (event) =>
@@ -62,14 +80,27 @@ self.addEventListener("message", (event) => {
     event.waitUntil(self.skipWaiting());
 });
 self.addEventListener("fetch", (event) => {
+  if (isRoute(event.request) && !isShell(event.request)) {
+    // Network-first and never cached; offline, the cached shell renders the
+    // route and the panel shows its own offline state.
+    event.respondWith(
+      fetch(event.request).catch(async (error) => {
+        const cache = await caches.open(CACHE);
+        const hit = await cache.match("/index.html");
+        if (hit) return hit;
+        throw error;
+      }),
+    );
+    return;
+  }
   if (!isShell(event.request)) return;
   event.respondWith(
     (async () => {
       const url = new URL(event.request.url);
       const cache = await caches.open(CACHE);
-      // HTML is network-first; hashed JS, images and catalogs are immutable. Cache writes require the
+      // HTML is network-first; hashed JS, CSS, fonts, images and catalogs are immutable. Cache writes require the
       // server's explicit public marker, and network fetches omit all credentials.
-      if (/\.[\w-]{8,}\.(?:js|svg|json)$/.test(url.pathname)) {
+      if (/[.-][\w-]{8,}\.(?:js|css|woff2|svg|json)$/.test(url.pathname)) {
         const hit = await cache.match(url.pathname);
         if (hit) return hit;
       }
