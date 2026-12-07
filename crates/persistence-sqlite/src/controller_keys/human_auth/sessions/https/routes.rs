@@ -146,7 +146,11 @@ impl HumanBrowserServer {
         };
         self.authority.rate(channel.peer, now, class)?;
         if !path.starts_with("/api/control/v1/") {
-            if r.method() != axum::http::Method::GET || r.uri().query().is_some() {
+            if r.method() != axum::http::Method::GET
+                || r.uri()
+                    .query()
+                    .is_some_and(|q| !assets::shell_query(&path, q))
+            {
                 return Err(AuthError::InvalidInput);
             }
             if r.headers().get(header::HOST).and_then(|h| h.to_str().ok())

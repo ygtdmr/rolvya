@@ -76,6 +76,19 @@ pub(super) fn shell_route(path: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"/_-".contains(&c))
         && path[1..].split('/').all(|segment| !segment.is_empty())
 }
+/// A panel route may carry its view state in a short query (`?task=…`, `?tab=plan`),
+/// so a reload or a shared link opens the same view. Only the shell takes one:
+/// files, health probes and the API never do. The server ignores the query; the
+/// panel validates it.
+pub(super) fn shell_query(path: &str, query: &str) -> bool {
+    (path == "/" || shell_route(path))
+        && !path.starts_with("/health/")
+        && !query.is_empty()
+        && query.len() <= 512
+        && query
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"=&_-.~%".contains(&c))
+}
 /// Records the single entry script and the single stylesheet, whatever order
 /// the directory lists them in; a second file of either kind is refused.
 pub(super) fn record_bundle(

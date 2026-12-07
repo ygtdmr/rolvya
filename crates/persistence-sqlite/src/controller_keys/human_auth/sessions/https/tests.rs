@@ -276,6 +276,32 @@ async fn spa_fallback_serves_shell_for_route_paths() {
         assert_eq!(body, shell, "{path}");
     }
 }
+#[test]
+fn only_shell_routes_take_a_short_view_query() {
+    use super::assets::shell_query;
+    for (path, query) in [
+        ("/p/prj_atlas/execution", "task=task-a"),
+        ("/p/prj_atlas/projects", "tab=plan&task=G2-2"),
+        ("/", "next=%2Fp%2Fx"),
+    ] {
+        assert!(shell_query(path, query), "{path}?{query}");
+    }
+    let long = "a".repeat(513);
+    for (path, query) in [
+        ("/app.0123456789ab.js", "v=1"),
+        ("/locale-tr.0123456789ab.json", "v=1"),
+        ("/health/live", "x=1"),
+        ("/health/ready", "x=1"),
+        ("/api/control/v1/projects", "x=1"),
+        ("/p/prj_atlas/execution", ""),
+        ("/p/prj_atlas/execution", long.as_str()),
+        ("/p/prj_atlas/execution", "task=<script>"),
+        ("/p/prj_atlas/execution", "task=a b"),
+        ("/a//b", "x=1"),
+    ] {
+        assert!(!shell_query(path, query), "{path}?{query}");
+    }
+}
 #[tokio::test]
 async fn spa_fallback_never_masks_files_or_api() {
     let root = tempfile::tempdir().unwrap();

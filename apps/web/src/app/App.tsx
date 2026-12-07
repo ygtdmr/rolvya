@@ -23,13 +23,22 @@ export function App() {
     savePreferences(prefs);
     const root = document.documentElement;
     const dark = matchMedia("(prefers-color-scheme: dark)");
-    const theme = () =>
-      (root.dataset.theme =
+    const theme = () => {
+      const next =
         prefs.theme === "system"
           ? dark.matches
             ? "dark"
             : "light"
-          : prefs.theme);
+          : prefs.theme;
+      if (root.dataset.theme === next) return;
+      // Colours switch at once: a transition would pass through frames where
+      // text and its surface are close in tone (WCAG AA contrast, #99).
+      root.dataset.themeSwitch = "";
+      root.dataset.theme = next;
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => delete root.dataset.themeSwitch),
+      );
+    };
     theme();
     dark.addEventListener("change", theme);
     root.lang = htmlLang(prefs.locale);

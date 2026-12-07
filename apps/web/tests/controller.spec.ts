@@ -1,5 +1,6 @@
 import { test, expect, privateInput } from "./human-fixture";
 import AxeBuilder from "@axe-core/playwright";
+import { openAt, PROJECT, TASK } from "./support";
 import type { Page, Request, Response } from "@playwright/test";
 /** Section links live in the top bar (a bottom bar on phones). */
 const section = (page: Page, name: string) =>
@@ -7,12 +8,34 @@ const section = (page: Page, name: string) =>
     .getByRole("navigation", { name: "Sections" })
     .getByRole("link", { name, exact: true })
     .click();
+/** Sign out from the account menu; renew on the account page, then return. */
 async function accountAction(page: Page, name: "Sign out" | "Renew session") {
-  await page.getByRole("button", { name: "Your account", exact: true }).click();
+  await page.getByRole("button", { name: "Account menu", exact: true }).click();
+  if (name === "Sign out") {
+    await page.getByRole("menuitem", { name: "Sign out", exact: true }).click();
+    return;
+  }
+  await page.getByRole("menuitem", { name: "Account", exact: true }).click();
   await page
-    .getByRole("dialog", { name: "Your account" })
-    .getByRole("button", { name, exact: true })
+    .getByRole("navigation", { name: "Account" })
+    .getByRole("link", { name: "Sessions", exact: true })
     .click();
+  const renew = page.getByRole("button", { name, exact: true });
+  await renew.click();
+  await expect(renew).not.toHaveAttribute("aria-busy", "true");
+  await section(page, "Projects");
+}
+/** The budget ceiling form opens in a dialog from the Costs section. */
+async function ceilingDialog(page: Page) {
+  await page
+    .getByRole("button", { name: "Raise the ceiling", exact: true })
+    .click();
+  return page.getByRole("dialog", { name: "Raise the budget ceiling" });
+}
+/** Below 1440 px the plan narrative opens on demand beside the diagram. */
+async function openPlanPanel(page: Page) {
+  const open = page.getByRole("button", { name: "Open plan", exact: true });
+  if (await open.isVisible()) await open.click();
 }
 /** Task status text is shown in the accessible task hierarchy. */
 async function showHierarchy(page: Page) {
@@ -139,7 +162,7 @@ test("installation bootstrap uses independently evidenced enrollment and exact h
 }) => {
   await controller.signIn(page, false, false);
   await expect(
-    page.getByRole("button", { name: "Your account", exact: true }),
+    page.getByRole("button", { name: "Account menu", exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("heading", { name: "No project yet" }),
@@ -426,6 +449,7 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
   // a new plan cannot be requested beside an active plan.
   // The plan narrative lives on the Plan tab of the Projects section.
   await page.getByRole("tab", { name: "Plan", exact: true }).click();
+  await openPlanPanel(page);
   await expect(
     page.locator(".wg-bubble", { hasText: "Deliver the reviewed goal" }),
   ).toBeVisible();
@@ -579,12 +603,16 @@ test("HTTP cannot establish trust or fall back to demo", async ({ page }) => {
   );
 });
 test("keyboard skip link preserves route and task scope", async ({ page }) => {
-  await page.goto("/#/execution/prj_atlas?task=A");
+  // The demo panel, signed in: a legacy hash link lands on the section route
+  // with the task selected (the plan inspector is not modal).
+  await openAt(page, `/#/projects/${PROJECT}?task=${TASK.id}`);
   await expect(page.locator("h1")).toBeVisible();
   await page.getByRole("link", { name: "Skip to main content" }).focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#main")).toBeFocused();
-  await expect(page).toHaveURL(/execution\/prj_atlas\?task=A/);
+  await expect(page).toHaveURL(
+    new RegExp(`/p/${PROJECT}/projects\\?(.+&)?task=${TASK.id}`),
+  );
 });
 test("real renewal and cross-tab logout share authority without sharing credentials", async ({
   page,
@@ -825,7 +853,11 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
     initial.results.filter((r: { published: boolean }) => r.published),
   ).toHaveLength(1);
   expect(BigInt(initial.finance.reserved)).toBeGreaterThan(0n);
-  await section(page, "Execution");
+  // Attempt details, with the log notice, open in the task sheet of the
+  // Execution section; a direct link selects the attempt's task.
+  await page.goto(
+    `${controller.info.url}/p/${encodeURIComponent(controller.info.project)}/execution?task=${encodeURIComponent(initial.attempts[0].task)}`,
+  );
   await expect(
     page
       .getByText("Raw logs have no approved redacted projection", {
@@ -833,6 +865,9 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
       })
       .first(),
   ).toBeVisible();
+  // The task sheet is modal: close it before moving to another section.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await section(page, "Connections");
   await expect(
     page.getByText("GitHub App", { exact: true }).first(),
@@ -851,7 +886,7 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
       .first(),
   ).toBeVisible();
   await section(page, "Costs & Approvals");
-  const dialog = page.getByRole("region", { name: "Raise the budget ceiling" });
+  const dialog = await ceilingDialog(page);
   const total = (BigInt(initial.finance.ceiling) + 5000n).toString();
   await dialog
     .getByLabel("New total ceiling", { exact: true })
@@ -898,6 +933,9 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
         .analyze()
     ).violations,
   ).toEqual([]);
+  // The approval dialog is modal: close it before using the account menu.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
   await accountAction(page, "Sign out");
   await expect(
     page.getByRole("heading", { name: "Sign in to Rolvya" }),
@@ -982,9 +1020,7 @@ test.describe("controlled approval acknowledgements", () => {
       base,
     );
     await section(page, "Costs & Approvals");
-    const dialog = page.getByRole("region", {
-      name: "Raise the budget ceiling",
-    });
+    const dialog = await ceilingDialog(page);
     const total = (BigInt(initial.finance.ceiling) + 50n).toString();
     await dialog
       .getByLabel("New total ceiling", { exact: true })
@@ -1054,9 +1090,7 @@ test.describe("controlled approval acknowledgements", () => {
   }) => {
     await controller.signIn(page);
     await section(page, "Costs & Approvals");
-    const dialog = page.getByRole("region", {
-      name: "Raise the budget ceiling",
-    });
+    const dialog = await ceilingDialog(page);
     const path = `/api/control/v1/projects/${controller.info.project}/snapshot`;
     const initial = await page.evaluate(
       async (p) => (await fetch(p)).json(),
@@ -1077,6 +1111,8 @@ test.describe("controlled approval acknowledgements", () => {
       dialog.getByLabel("Current password · fresh Owner verification"),
     ).toBeVisible();
     await page.reload();
+    // A reload keeps no proof: the reopened form starts again at preparation.
+    await ceilingDialog(page);
     await expect(
       page.getByRole("button", { name: "Prepare exact approval" }),
     ).toBeVisible();

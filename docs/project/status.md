@@ -12,6 +12,16 @@ Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlie
   - `serde_json` goes from 1.0.150 to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650, published 2026-12-06. Only that lockfile entry changed.
   - The offline journey's browser fixture now has the ADR 0051 shape: an SRI-pinned stylesheet and the full CSP.
   - The older-schema backup fixture now reverses a newest migration that adds columns (0030), not only objects. It checks that the downgraded schema matches the earlier one.
+  - Controller: a panel route may now carry a short view query (`/p/<project>/execution?task=…`, `?tab=plan`), so a reload or shared link opens the same view. Before, the controller refused any query on a static request, so reloading a selected task returned a JSON error. Only shell routes accept a query: at most 512 bytes, of `[A-Za-z0-9=&_.~%-]`. Files, health probes and the API still refuse one. This is part of the authentication server and needs the Owner's review.
+  - Panel: a theme change now switches colours at once. During a colour transition, text and its surface briefly fell below AA contrast.
+  - `controller.spec.ts` follows the v3 panel:
+    - account actions go through the account menu, and session renewal through Account › Sessions;
+    - the budget form is a dialog opened by "Raise the ceiling", and modal dialogs are closed before navigating;
+    - the plan narrative is opened when it is collapsed;
+    - attempt details are read in the task sheet;
+    - the skip-link check signs in to the demo first.
+    
+    No security assertion was removed or weakened.
 
 ## Demo feedback round 3: email link and code, languages, lifecycle zoom (2026-12-07; branch `codex/v3-panel`, not merged)
 
