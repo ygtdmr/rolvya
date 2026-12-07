@@ -155,6 +155,10 @@ pub(crate) mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
     pub(crate) fn fixture(root: &Path) -> String {
+        fixture_with_chunks(root, 0)
+    }
+    /// The fixture with `chunks` more lazy browser chunks (ADR 0051).
+    pub(crate) fn fixture_with_chunks(root: &Path, chunks: usize) -> String {
         fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
         for p in ["bin", "web", "config", "systemd"] {
             fs::create_dir(root.join(p)).unwrap();
@@ -186,6 +190,11 @@ pub(crate) mod tests {
                 fs::Permissions::from_mode(if p.starts_with("bin/") { 0o500 } else { 0o400 }),
             )
             .unwrap();
+        }
+        for i in 0..chunks {
+            let p = root.join(format!("web/chunk-extra{i:03}.js"));
+            fs::write(&p, b"fixture").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o400)).unwrap();
         }
         let files = Tree::open(root).unwrap().inventory().unwrap();
         let m = Manifest {

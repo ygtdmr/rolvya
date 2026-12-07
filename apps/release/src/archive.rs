@@ -106,7 +106,8 @@ fn inspect(reader: &mut impl Read, expected: &[crate::files::Entry]) -> Result<(
             break;
         }
         count += 1;
-        if count > 32 {
+        // Every distribution file plus its five directories.
+        if count > crate::files::MAX_FILES + 5 {
             return Err("archive member limit".into());
         }
         let sum: u64 = header
@@ -243,8 +244,9 @@ mod tests {
 
     #[test]
     fn actual_gnu_archive_roundtrip_preserves_exact_inventory_and_detects_corruption() {
+        // A full code-split browser distribution: 128 web files (ADR 0051).
         let d = tempfile::tempdir().unwrap();
-        let sha = crate::manifest::tests::fixture(d.path());
+        let sha = crate::manifest::tests::fixture_with_chunks(d.path(), 128 - 9);
         let outside = tempfile::tempdir().unwrap();
         let archive = outside.path().join("candidate.tar.gz");
         let status = Command::new("tar")
