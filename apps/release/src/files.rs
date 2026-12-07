@@ -180,6 +180,10 @@ impl Tree {
     }
 }
 
+/// Every file a distribution may hold: up to 128 browser files (ADR 0051 code-split
+/// distribution, see `manifest::web_complete`) plus the binary, configuration,
+/// systemd units and release records, with room to spare.
+pub(crate) const MAX_FILES: usize = 192;
 fn enumerate(
     dir: &File,
     prefix: &str,
@@ -215,7 +219,7 @@ fn enumerate(
             if !meta.is_file() || meta.nlink() != 1 {
                 return Err("special files and links forbidden".into());
             }
-            if paths.len() >= 64 || paths.insert(path, ()).is_some() {
+            if paths.len() >= MAX_FILES || paths.insert(path, ()).is_some() {
                 return Err("file count exceeded".into());
             }
         }
@@ -265,6 +269,30 @@ mod tests {
         assert_eq!(entries[0].sha256, digest(b"abc"));
         assert!(tree.read("a", 2).is_err());
         assert_eq!(tree.read("a", 3).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn file_count_admits_a_full_web_distribution_and_stays_bounded() {
+        let fill = |n: usize| {
+            let dir = tempfile::tempdir().unwrap();
+            let web = dir.path().join("web");
+            fs::create_dir(&web).unwrap();
+            fs::set_permissions(&web, fs::Permissions::from_mode(0o700)).unwrap();
+            for i in 0..n {
+                let f = web.join(format!("chunk-{i:04}.js"));
+                fs::write(&f, "0").unwrap();
+                fs::set_permissions(&f, fs::Permissions::from_mode(0o400)).unwrap();
+            }
+            dir
+        };
+        // 128 browser files (ADR 0051) plus the rest of a distribution fit.
+        let full = fill(128 + 16);
+        assert_eq!(
+            Tree::open(full.path()).unwrap().inventory().unwrap().len(),
+            144
+        );
+        let over = fill(MAX_FILES + 1);
+        assert!(Tree::open(over.path()).and_then(|t| t.inventory()).is_err());
     }
 
     #[test]
