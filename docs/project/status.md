@@ -24,6 +24,7 @@ Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlie
     No security assertion was removed or weakened.
   - `npm run measure` works with the live demo again: it signs in to the simulation, and `?nodes=200|1000|5000` (read once at launch, demo build only) replaces the simulated plan. Local result (Docker, Chromium, `dist-demo`): 200 nodes render in about 1.7 s, 1,000 in about 3.8 s and 5,000 in about 30 s. Rendering 5,000 nodes is slow; there is no render-time budget yet, so this is a known limitation and not a gate.
   - Release packaging accepted at most 64 files per distribution, but ADR 0051 allows up to 128 browser files and the current build has 76. The release tool's file limit is now 192: 128 browser files plus the binary, configuration, systemd units and release records.
+  - The release SBOM now accepts the same reviewed in-repository notice the browser license check uses (`apps/web/scripts/vendor/notices/<name>.LICENSE`) for an npm package that ships no license file; `react-remove-scroll-bar` needs it. Scoped packages without a license file still fail closed.
 
 ## Demo feedback round 3: email link and code, languages, lifecycle zoom (2026-12-07; branch `codex/v3-panel`, not merged)
 
