@@ -354,14 +354,17 @@ impl<'a> Installation<'a> {
                 private(&web.join(entry.file_name()), &bytes)?;
             }
         } else {
-            let app = b"void 0;";
+            // The ADR 0051 shape: one SRI-pinned entry and stylesheet.
+            let (app, css) = (b"void 0;", b"html{}");
             let sri = STANDARD.encode(sha2::Sha384::digest(app));
+            let css_sri = STANDARD.encode(sha2::Sha384::digest(css));
             let html = format!(
-                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src &#39;none&#39;; script-src &#39;self&#39;; style-src-attr &#39;none&#39;; connect-src &#39;self&#39;; object-src &#39;none&#39;\"><script src=\"/app.fixture.js\" integrity=\"sha384-{sri}\"></script>"
+                "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src &#39;none&#39;; script-src &#39;self&#39;; style-src &#39;self&#39;; style-src-attr &#39;none&#39;; font-src &#39;self&#39;; connect-src &#39;self&#39;; object-src &#39;none&#39;\"><link rel=\"stylesheet\" href=\"/app.fixture.css\" integrity=\"sha384-{css_sri}\"><script src=\"/app.fixture.js\" integrity=\"sha384-{sri}\"></script>"
             );
             for (name, bytes) in [
                 ("index.html", html.as_bytes()),
                 ("app.fixture.js", app.as_slice()),
+                ("app.fixture.css", css.as_slice()),
                 ("sw.js", b"void 0;"),
                 ("manifest.webmanifest", b"{}"),
             ] {

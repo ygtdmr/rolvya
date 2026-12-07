@@ -8,6 +8,10 @@ Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlie
 - Picking a task in the hierarchy tree below the diagram scrolled the page to an arbitrary point: the inspector's close button used `autoFocus`, and the browser scrolled it into view. The inspector now takes focus with `preventScroll`, and a tree selection scrolls the plan workspace so its top aligns with the screen (no scroll when it is already fully visible; instant under reduced motion).
 - Test harness: the axe pass could measure the plan while it was still loading, and catch its chips mid-fade; it now waits for loading placeholders and the plan replay to finish, and pauses the live simulation first.
 - Local evidence (Docker, uid 1000): web 128 unit tests, lint, typecheck, `verify:dist` for `dist` and `dist-demo`; browser `panel`, `csp`, `pwa` (Chromium, 40 tests), the axe test five times in a row. Not run: Firefox, WebKit. Spend: none.
+- PR #99 CI fixes:
+  - `serde_json` goes from 1.0.150 to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650, published 2026-12-06. Only that lockfile entry changed.
+  - The offline journey's browser fixture now has the ADR 0051 shape: an SRI-pinned stylesheet and the full CSP.
+  - The older-schema backup fixture now reverses a newest migration that adds columns (0030), not only objects. It checks that the downgraded schema matches the earlier one.
 
 ## Demo feedback round 3: email link and code, languages, lifecycle zoom (2026-12-07; branch `codex/v3-panel`, not merged)
 
