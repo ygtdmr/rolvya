@@ -20,6 +20,8 @@ mod routes;
 mod server;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use assets::fixture_shell;
 pub use assets::{BrowserAssets, asset_kind};
 use context::*;
 pub use server::HumanBrowserServer;

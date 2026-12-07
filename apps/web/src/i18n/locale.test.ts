@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { en } from "./en";
 import tr from "./catalogs/tr.json";
-import { formatMoney, loadCatalog, parseCatalog } from "./locale";
+import { SHIPPED, direction, formatMoney, parseCatalog } from "./locale";
 
 it("formats exact large minor units and currency exponents", () => {
   expect(formatMoney("900719925474099199", "USD", "en")).toBe(
@@ -26,12 +26,16 @@ it("a downloaded catalog keeps only known string keys and falls back to English"
   expect(() => parseCatalog([])).toThrow();
 });
 
-it("pseudolocalized labels are longer and never invent new keys", async () => {
-  const pseudo = await loadCatalog("qps-ploc");
-  expect(pseudo["nav.results"].length).toBeGreaterThan(
-    en["nav.results"].length,
+it("every shipped language has a catalog and Arabic reads right to left", () => {
+  const files = Object.keys(
+    import.meta.glob("./catalogs/*.json", { eager: false }),
+  )
+    .map((f) => f.slice("./catalogs/".length, -".json".length))
+    .sort();
+  expect(files).toEqual(SHIPPED.filter((l) => l !== "en").sort());
+  expect(SHIPPED.map(direction)).toEqual(
+    SHIPPED.map((l) => (l === "ar" ? "rtl" : "ltr")),
   );
-  expect(Object.keys(pseudo).sort()).toEqual(Object.keys(en).sort());
 });
 
 it("every shipped catalog translates exactly the English keys with the same placeholders", () => {

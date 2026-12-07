@@ -505,14 +505,14 @@ async fn validated_assets(config: &DeploymentConfig) -> Result<BrowserAssets, Op
         .map_err(|_| OperationError::Integrity)
 }
 /// Nonsecret digest to pin the reviewed browser build in host configuration:
-/// the four shell files plus any brand SVGs and language catalogs.
+/// every served file (ADR 0051 code-split distribution, at most 128 files).
 pub fn asset_digest(directory: &Path) -> Result<String, OperationError> {
     use std::os::unix::fs::MetadataExt;
     let mut entries = std::fs::read_dir(directory)
         .map_err(|_| OperationError::UnsafeFilesystem)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| OperationError::UnsafeFilesystem)?;
-    if !(4..=32).contains(&entries.len()) {
+    if !(5..=128).contains(&entries.len()) {
         return Err(OperationError::Integrity);
     }
     entries.sort_by_key(|e| e.file_name());

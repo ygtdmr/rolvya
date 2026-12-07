@@ -424,8 +424,10 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
   expect(JSON.stringify(snapshot)).toContain(review.fingerprint);
   // The panel shows the recorded goal and lists the active plan's conversation;
   // a new plan cannot be requested beside an active plan.
+  // The plan narrative lives on the Plan tab of the Projects section.
+  await page.getByRole("tab", { name: "Plan", exact: true }).click();
   await expect(
-    page.locator(".rv-bubble", { hasText: "Deliver the reviewed goal" }),
+    page.locator(".wg-bubble", { hasText: "Deliver the reviewed goal" }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Show plan conversations", exact: true })
@@ -534,7 +536,7 @@ test("login accessibility and mobile composition", async ({
       const samples: number[] = [];
       for (let frame = 0; frame < 12; frame++) {
         const button = document.querySelector<HTMLButtonElement>(
-          '.rv-signin-form button[type="submit"]',
+          'main form button[type="submit"]',
         )!;
         const style = getComputedStyle(button);
         const a = luminance(style.color),
@@ -623,9 +625,8 @@ test("verified private email OTP uses the actual challenge and browser confirmat
   controller,
 }) => {
   await page.goto(controller.info.url);
-  await page.getByRole("radio", { name: "Email link or code" }).click();
+  await page.getByRole("radio", { name: "Email", exact: true }).click();
   await page.getByLabel("Email address").fill(controller.info.email);
-  await page.getByRole("radio", { name: /A one-time code/ }).check();
   // Keep only the status and timing of the real request as evidence: an
   // intermittent "not confirmed" failure was seen in full local runs.
   const started = Date.now();
@@ -660,7 +661,7 @@ test("Magic Link opening cannot authenticate until explicit same-browser confirm
   controller,
 }) => {
   await page.goto(controller.info.url);
-  await page.getByRole("radio", { name: "Email link or code" }).click();
+  await page.getByRole("radio", { name: "Email", exact: true }).click();
   await page.getByLabel("Email address").fill(controller.info.email);
   await page.getByRole("button", { name: "Email me", exact: true }).click();
   await expect(

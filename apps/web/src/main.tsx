@@ -1,8 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { mountStyles } from "./platform/styles";
+import "./styles/index.css";
 import { App } from "./app/App";
-mountStyles();
 const root = document.getElementById("root");
 if (!root) throw Error("Application root missing");
 createRoot(root).render(

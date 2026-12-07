@@ -153,3 +153,50 @@ test("old SW never replaces its coherent HTML with a different generation", asyn
     "new HTML must not corrupt old shell cache",
   );
 });
+// Browsers cannot construct navigate-mode Requests; the worker reads only these fields.
+const navigation = (url) => ({
+  url,
+  method: "GET",
+  mode: "navigate",
+  headers: new Map(),
+});
+test("offline navigation to a shell route returns the cached index.html", async () => {
+  const h = harness();
+  const shell = new Response('<script src="/app.12345678.js"></script>');
+  h.stored.set("/index.html", shell);
+  h.context.fetch = async () => {
+    throw new TypeError("offline");
+  };
+  let response;
+  h.listeners.fetch({
+    request: navigation("https://control.invalid/p/prj_atlas/execution?task=A"),
+    respondWith: (p) => (response = p),
+  });
+  assert.equal(await response, shell);
+});
+test("navigation fallback never covers API, file or foreign paths", () => {
+  const h = harness();
+  for (const url of [
+    "https://control.invalid/api/control/v1/projects",
+    "https://control.invalid/missing.js",
+    "https://else.invalid/p/prj_atlas/execution",
+  ]) {
+    let responded = false;
+    h.listeners.fetch({
+      request: navigation(url),
+      respondWith: () => (responded = true),
+    });
+    assert.equal(responded, false, url);
+  }
+});
+test("online navigation is network-first and never cached", async () => {
+  const h = harness();
+  h.context.fetch = async () => new Response("fresh");
+  let response;
+  h.listeners.fetch({
+    request: navigation("https://control.invalid/account/security"),
+    respondWith: (p) => (response = p),
+  });
+  assert.equal(await (await response).text(), "fresh");
+  assert.equal(h.stored.has("/account/security"), false);
+});

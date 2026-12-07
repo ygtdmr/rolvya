@@ -2,7 +2,43 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Plan conversations, top bar lockup and local demo (2026-12-07; branch, not merged)
+## Demo feedback round 4: no motion switch, tree selection keeps focus (2026-12-07; branch `codex/v3-panel`, not merged)
+
+- The in-panel "Reduce motion" switch and its preference are removed at the Owner's request. The panel follows the operating system's reduced-motion setting only; every reduced-motion fallback stays.
+- Picking a task in the hierarchy tree below the diagram scrolled the page to an arbitrary point: the inspector's close button used `autoFocus`, and the browser scrolled it into view. The inspector now takes focus with `preventScroll`, and a tree selection scrolls the plan workspace so its top aligns with the screen (no scroll when it is already fully visible; instant under reduced motion).
+- Test harness: the axe pass could measure the plan while it was still loading, and catch its chips mid-fade; it now waits for loading placeholders and the plan replay to finish, and pauses the live simulation first.
+- Local evidence (Docker, uid 1000): web 128 unit tests, lint, typecheck, `verify:dist` for `dist` and `dist-demo`; browser `panel`, `csp`, `pwa` (Chromium, 40 tests), the axe test five times in a row. Not run: Firefox, WebKit. Spend: none.
+
+## Demo feedback round 3: email link and code, languages, lifecycle zoom (2026-12-07; branch `codex/v3-panel`, not merged)
+
+Owner decisions of 2026-12-07: one sign-in email offers both the link and the code (option A, a controller change); the QA pseudo-locales go and French, Russian and Arabic join the shipped languages.
+
+- Controller: migration `0030_email_link_and_code.sql` adds an immutable `code_commitment` to link challenges. A link email carries the link and an 8-digit code; either redeems the challenge once, failures are shared, the two secrets never verify for each other. The panel requests a link email and accepts its code. This is an authentication change: it needs the Owner's manual review.
+- Languages: en, tr, de, es, fr, ru, ar, ja. Arabic sets `dir="rtl"` and keeps Latin digits; the pseudo-locales and their code are removed. The French, Russian and Arabic catalogs are machine-authored and need a native review.
+- Panel: the task lifecycle diagram zooms (buttons, pinch, Ctrl + wheel) and pans by dragging; the task sheet cards have consistent gaps; the command palette search field no longer draws a focus ring inside the palette.
+- Test harness: `openAt` waited for the sign-in page's own `h1`, so a test could reload before the simulated sign-in was stored. It now waits for the sign-in form to leave.
+- Local evidence (Docker, uid 1000): Rust `human_auth` 229 tests and `migration_replay` 30 tests, `cargo fmt --check`, workspace clippy with `-D warnings`; web 128 unit tests, 47 script tests, lint, typecheck, `verify:dist` for `dist` and `dist-demo`; browser `panel`, `csp`, `pwa` (Chromium, 39 tests). Not run: `controller.spec.ts` (needs the Rust fixture), Firefox, WebKit, the full Rust gate. Spend: none.
+
+## v3 live simulation demo and polish (2026-12-07; branch `codex/v3-panel`, not merged)
+
+Owner requests of 2026-12-07 after using the v3 demo: bring the motion back, fix the plan diagram height, make input focus quiet, finish the gradient card, make a split sign-in screen with an illustration, and make the demo simulate the live product with nothing restricted. Design: [v3 live demo and polish](../superpowers/specs/2026-12-07-v3-live-demo-and-polish-design.md).
+
+- One motion system in `tokens.css` (entrance, staggered lists, growing bars, drawn lines, live pulses, sheet and dialog exits), all stopped by reduced motion. Fixed plan workspace height. Quiet input focus (border plus soft ring); buttons and links keep the outline. Mesh gradient highlight card in brand blues. Split sign-in with an original hand-written SVG illustration; the logo stays in its approved place.
+- The demo build now runs an in-browser simulated controller (`src/sim/`): sign-in, plan draft, review, activation, admission against headroom, workers, verification, retries, settlement, publication, the budget increase ceremony, and the features the controller does not provide yet (workspaces, members, invitations, admin elevation, new project, connections, task retry and pause, account security, notifications). Production is unchanged and keeps saying "not provided by this controller yet"; `verify-dist` refuses simulation code in a production distribution.
+- Found and fixed: Radix modal dialogs triggered a strict-CSP violation on every open (runtime scroll-lock `<style>`); the danger button failed contrast in dark mode; graph node footers and timestamps failed contrast. Both had been hidden because the old demo disabled those screens.
+- Local evidence (Docker, uid 1000): 127 unit tests, 47 script tests, lint, typecheck, `verify:dist` for `dist` and `dist-demo`; the browser suite `panel`, `csp` and `pwa` (36 tests, Chromium, demo build) passes, including axe in light and dark at 1280 and 375 px. Entry 140,415 and stylesheet 20,911 bytes gzip. **Not run locally:** `controller.spec.ts` (needs the Rust controller fixture in the browser image), Firefox and WebKit, `measure` (needs a preview server in the same container). Spend: none.
+
+## v3 panel, Part A (2026-12-07; branch `codex/v3-panel`, not merged)
+
+Owner decisions of 2026-12-07: redesign the panel after the reference images in `target/` (style only, never another brand), use the best and fastest libraries, and drop the single-JS rule with `sw.js` support afterwards ([ADR 0051](../decisions/0051-v3-panel-stack-and-code-split-distribution.md)). The sidebar shows the horizontal lockup (reversed in dark) and the collapsed sidebar the light app-icon tile, as the Owner approved. Design: [v3 panel and workspaces](../superpowers/specs/2026-12-07-v3-panel-and-workspaces-design.md); plan: [Part A](../superpowers/plans/2026-12-07-v3-panel-part-a.md). Details: [panel implementation](../development/connected-control-panel.md#v3-panel-2026-12-07).
+
+- New stack (Tailwind v4 tokens, Radix, cmdk, TanStack Query and Router, visx), path routes with legacy hash redirects, a collapsible sidebar with a command palette, and the five sections rebuilt on shared Elements and four accessible chart types. Sign-in and account were restyled; the workspace settings page is an honest placeholder.
+- Distribution: entry, stylesheet, lazy chunks and self-hosted fonts under a strict CSP, with SRI on the entry and stylesheet. The Rust asset loader, the operational digest and the release manifest accept the new names. The service worker precaches the lazy chunks.
+- Found and fixed while porting: the in-app "reduce motion" switch set `data-motion="reduce"` while the tokens matched `"reduced"`, so durations were never zeroed; headroom with unreconciled cost items showed the controller's figure instead of "Unknown"; offline reloads could not open a section because chunks were not precached; KPI values and grids overflowed phones at 320 to 768 px; a scrollable costs table was not reachable by keyboard. The final review found that the controller refused a valid distribution when its directory listed the entry script before the stylesheet, so startup depended on directory order; a regression test now loads both orders.
+- Local evidence (Docker, uid 1000): 126 unit tests, 46 script tests, lint, typecheck, `verify:dist`, budgets and `measure` pass. The browser suite `panel`, `csp` and `pwa` (36 tests, Chromium) passes, including axe in light and dark at 1280 and 375 px with no serious or critical violation. Rust (Docker, rust 1.99.1): `cargo fmt --check`, `clippy -D warnings` on the two changed crates, `rolvya-release` (34 tests) and the `https`, `asset` and `operations::tests` filters of `rolvya-persistence-sqlite` (219 passed, 1 ignored). **Not run locally:** `controller.spec.ts` (needs the Rust controller in the browser image; its v2 selectors were updated but not exercised), Firefox and WebKit, and the full workspace `cargo test`.
+- Workspaces (Part B: workspace entity, Admin and Member roles, one admin per workspace, any signed-in user may create one) are next. Not done: physical-device and screen-reader certification. Spend: none.
+
+## Plan conversations, top bar lockup and local demo (2026-12-07; merged in PR #98 at `0fb3a17`)
 
 Owner decisions of 2026-12-07 after using the local demo ([ADR 0050](../decisions/0050-plan-conversations.md)): conversation management in the Projects panel means **plan conversations**, and a new plan stays refused in a project with an active plan.
 

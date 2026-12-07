@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
-import react from "@vitejs/plugin-react";
-import { transform } from "lightningcss";
+import react, { reactCompilerPreset } from "@vitejs/plugin-react";
+import babel from "@rolldown/plugin-babel";
+import tailwindcss from "@tailwindcss/vite";
 import { readFileSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
@@ -8,37 +9,14 @@ import { resolve } from "node:path";
 import { licenseBanner } from "./scripts/licenses.mjs";
 // @ts-expect-error Build-only JS module has adversarial path tests.
 import { renderedPackages } from "./scripts/build-modules.mjs";
+// @ts-expect-error Build-only JS module with its own tests.
+import { STRICT_CSP } from "./scripts/verify-dist.mjs";
 const hash = (value: string, algorithm = "sha256") =>
   createHash(algorithm).update(value).digest("base64");
 export default defineConfig(({ mode, command }) => {
   const demo = mode === "demo";
   const base = process.cwd();
-  const sources = [
-    "node_modules/@xyflow/react/dist/style.css",
-    "src/styles/app.css",
-  ];
-  const css =
-    "/*rv-style-v1*/" +
-    transform({
-      filename: "rolvya.css",
-      code: Buffer.from(
-        sources
-          .map((file) =>
-            file.includes("@xyflow")
-              ? "@layer vendor {" +
-                readFileSync(resolve(base, file), "utf8") +
-                "}"
-              : readFileSync(resolve(base, file), "utf8"),
-          )
-          .join("\n"),
-      ),
-      minify: true,
-      targets: {
-        chrome: 120 << 16,
-        firefox: 120 << 16,
-        safari: (17 << 16) | (4 << 8),
-      },
-    }).code.toString();
+  const notices = licenseBanner(base).banner;
   // Owner-approved favicon and PWA icon: the light app-icon tile, shipped as
   // the hand-converted SVG itself (byte-identical to assets/brand).
   const appIcon = readFileSync(
@@ -69,7 +47,8 @@ export default defineConfig(({ mode, command }) => {
       command === "build" ? "/" + c.file : `/locales/${lang}.json`,
     ]),
   );
-  const csp = `default-src 'none'; script-src 'self'; style-src 'sha256-${hash(css)}'; style-src-attr 'none'; img-src 'self' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+  // ADR 0051: exact policy, checked byte for byte by scripts/verify-dist.mjs.
+  const csp = STRICT_CSP;
   const headerCsp = `${csp}; frame-ancestors 'none'`;
   const policy: Plugin = {
     name: "rolvya-single-artifact",
@@ -110,13 +89,6 @@ export default defineConfig(({ mode, command }) => {
         source: JSON.stringify(manifest, null, 2) + "\n",
       });
     },
-    resolveId(id) {
-      if (id === "virtual:rolvya-styles") return "\0" + id;
-    },
-    load(id) {
-      if (id === "\0virtual:rolvya-styles")
-        return `export default ${JSON.stringify(css)};`;
-    },
     transformIndexHtml: {
       order: "pre",
       handler() {
@@ -146,14 +118,25 @@ export default defineConfig(({ mode, command }) => {
     generateBundle: {
       order: "post",
       handler(_, bundle) {
-        const app = Object.values(bundle).filter((f) => f.type === "chunk");
-        if (app.length !== 1 || !app[0])
-          throw Error("Exactly one application chunk is required");
-        const code = app[0].code,
-          name = app[0].fileName;
-        // Build-only provenance, outside the deployment directory.
-        // Track rendered modules rather than classifying every npm lock entry as shipped.
-        const packages = renderedPackages(app[0].modules, base);
+        const files = Object.values(bundle);
+        const entries = files.filter((f) => f.type === "chunk" && f.isEntry);
+        const sheets = files.filter(
+          (f) => f.type === "asset" && f.fileName.endsWith(".css"),
+        );
+        const entry = entries[0];
+        const sheet = sheets[0];
+        if (entries.length !== 1 || entry?.type !== "chunk")
+          throw Error("Exactly one entry chunk is required");
+        if (sheets.length !== 1 || sheet?.type !== "asset")
+          throw Error("Exactly one stylesheet is required");
+        const text = (f: (typeof files)[number]) =>
+          f.type === "chunk" ? f.code : String(f.source);
+        // Build-only provenance, outside the deployment directory. Track
+        // rendered modules of every chunk rather than every npm lock entry.
+        const modules = Object.assign(
+          {},
+          ...files.map((f) => (f.type === "chunk" ? f.modules : {})),
+        );
         mkdirSync(resolve(base, ".artifacts"), { recursive: true });
         writeFileSync(
           resolve(
@@ -162,21 +145,38 @@ export default defineConfig(({ mode, command }) => {
           ),
           JSON.stringify({
             version: 1,
-            application: name,
-            sha256: createHash("sha256").update(code).digest("hex"),
-            packages,
+            application: entry.fileName,
+            sha256: createHash("sha256").update(entry.code).digest("hex"),
+            files: files
+              .filter((f) => /\.(?:js|css|woff2)$/.test(f.fileName))
+              .map((f) => ({
+                name: f.fileName,
+                sha256: createHash("sha256").update(text(f)).digest("hex"),
+              }))
+              .sort((a, b) => a.name.localeCompare(b.name, "en")),
+            packages: renderedPackages(modules, base),
           }) + "\n",
         );
         const html = bundle["index.html"];
         if (html?.type !== "asset")
           throw Error("Missing HTML asset: " + Object.keys(bundle).join(","));
-        const integrity = `sha384-${hash(code, "sha384")}`;
-        html.source = String(html.source).replace(
-          /<script\b([^>]*?)src="([^"]+)"([^>]*)>/,
-          `<script$1src="$2"$3 integrity="${integrity}">`,
+        let source = String(html.source);
+        const pin = (pattern: RegExp, value: string) => {
+          const next = source.replace(pattern, `$1 integrity="${value}">`);
+          if (next === source) throw Error("Missing reference for SRI");
+          source = next;
+        };
+        pin(
+          new RegExp(`(<script\\b[^>]*src="/${entry.fileName}"[^>]*)>`),
+          `sha384-${hash(entry.code, "sha384")}`,
         );
+        pin(
+          new RegExp(`(<link\\b[^>]*href="/${sheet.fileName}"[^>]*)>`),
+          `sha384-${hash(text(sheet), "sha384")}`,
+        );
+        html.source = source;
         const version = createHash("sha256")
-          .update(code)
+          .update(files.map((f) => f.fileName + text(f)).join("\0"))
           .digest("hex")
           .slice(0, 20);
         const sw = readFileSync(resolve(base, "public/sw.js"), "utf8")
@@ -189,13 +189,15 @@ export default defineConfig(({ mode, command }) => {
             JSON.stringify([
               "/",
               "/index.html",
-              "/" + name,
+              "/" + entry.fileName,
+              "/" + sheet.fileName,
               "/manifest.webmanifest",
-              // Hashed brand images and language catalogs, so the shell
-              // renders offline in the chosen language.
+              // Lazy route chunks, fonts, hashed brand images and language
+              // catalogs, so every section renders offline in the chosen
+              // language (ADR 0051).
               ...Object.keys(bundle)
                 .filter((f) =>
-                  /^(?:rolvya-[a-z-]+|locale-[a-z]{2})\.[\w-]{8,}\.(?:svg|json)$/.test(
+                  /^(?:chunk-[\w-]{8,}\.js|font-[\w-]+\.woff2|(?:rolvya-[a-z-]+|locale-[a-z]{2})\.[\w-]{8,}\.(?:svg|json))$/.test(
                     f,
                   ),
                 )
@@ -209,10 +211,24 @@ export default defineConfig(({ mode, command }) => {
   };
   return {
     publicDir: false,
-    plugins: [react(), policy],
+    resolve: {
+      // Radix's scroll lock would inject a <style> the strict CSP refuses.
+      alias: {
+        "react-style-singleton": resolve(
+          base,
+          "src/platform/style-singleton.ts",
+        ),
+      },
+    },
+    plugins: [
+      react(),
+      babel({ presets: [reactCompilerPreset()] }),
+      tailwindcss(),
+      policy,
+    ],
     define: {
       __DEMO__: JSON.stringify(demo),
-      __BUILD_ID__: JSON.stringify("web-v2"),
+      __BUILD_ID__: JSON.stringify("web-v3"),
       __LOCALE_FILES__: JSON.stringify(localeFiles),
     },
     build: {
@@ -225,12 +241,17 @@ export default defineConfig(({ mode, command }) => {
       modulePreload: false,
       rolldownOptions: {
         output: {
-          codeSplitting: false,
           entryFileNames: "app.[hash].js",
-          // Brand SVGs stay separate external files (never inlined), flat
-          // beside the app so the controller serves one directory level.
-          assetFileNames: "[name].[hash][extname]",
-          banner: licenseBanner(base).banner,
+          chunkFileNames: "chunk-[hash].js",
+          // Flat files beside the entry so the controller serves one level.
+          assetFileNames: (asset) => {
+            const name = asset.names[0] ?? "";
+            if (name.endsWith(".css")) return "app.[hash][extname]";
+            if (name.endsWith(".woff2")) return "font-[hash][extname]";
+            return "[name].[hash][extname]";
+          },
+          // Notices once, in the entry; chunks carry no duplicate.
+          banner: (chunk) => (chunk.isEntry ? notices : ""),
         },
       },
     },

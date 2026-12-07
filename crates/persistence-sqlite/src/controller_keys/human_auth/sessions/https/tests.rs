@@ -43,7 +43,6 @@ use crate::controller_keys::human_auth::sessions::owner::tests::panel::{
     BrowserSeed, browser_seed,
 };
 use crate::controller_keys::worker_auth::https::tls::ServerIdentity;
-use base64::Engine;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use std::{sync::atomic::Ordering, time::Duration};
 struct Running {
@@ -180,20 +179,119 @@ async fn fixture_assets(root: &std::path::Path) -> BrowserAssets {
     BrowserAssets::load(&path).await.unwrap()
 }
 async fn write_shell(path: &std::path::Path) {
+    write_shell_with(path, STRICT_CSP, true).await;
+}
+const STRICT_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+async fn write_shell_with(path: &std::path::Path, csp: &str, css_integrity: bool) {
     tokio::fs::create_dir(path).await.unwrap();
-    let app = "void 0;";
-    let hash =
-        base64::engine::general_purpose::STANDARD.encode(sha2::Sha384::digest(app.as_bytes()));
-    let html = format!(
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src &#39;none&#39;; script-src &#39;self&#39;; style-src-attr &#39;none&#39;; connect-src &#39;self&#39;; object-src &#39;none&#39;\"><script src=\"/app.abcdefgh.js\" integrity=\"sha384-{hash}\"></script>"
-    );
-    for (name, content) in [
-        ("index.html", html.as_str()),
-        ("app.abcdefgh.js", app),
-        ("sw.js", "void 0;"),
-        ("manifest.webmanifest", "{}"),
+    for (name, bytes) in super::assets::fixture_shell(csp, css_integrity) {
+        tokio::fs::write(path.join(name), bytes).await.unwrap()
+    }
+}
+#[tokio::test]
+async fn distribution_serves_chunks_css_and_fonts() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("web");
+    write_shell(&path).await;
+    tokio::fs::write(path.join("chunk-Ab_9-xyz.js"), "void 0;")
+        .await
+        .unwrap();
+    tokio::fs::write(path.join("font-abcdefgh.woff2"), b"wOF2")
+        .await
+        .unwrap();
+    let assets = BrowserAssets::load(&path).await.unwrap();
+    for (file, mime) in [
+        (
+            "/chunk-Ab_9-xyz.js",
+            "application/javascript; charset=utf-8",
+        ),
+        ("/app.abcdefgh.css", "text/css; charset=utf-8"),
+        ("/font-abcdefgh.woff2", "font/woff2"),
     ] {
-        tokio::fs::write(path.join(name), content).await.unwrap()
+        let r = assets.response(file).unwrap();
+        assert_eq!(r.headers()[header::CONTENT_TYPE], mime, "{file}");
+        assert_eq!(
+            r.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable",
+            "{file}"
+        );
+    }
+}
+#[tokio::test]
+async fn distribution_requires_one_stylesheet_with_integrity() {
+    let root = tempfile::tempdir().unwrap();
+    let none = root.path().join("none");
+    write_shell(&none).await;
+    tokio::fs::remove_file(none.join("app.abcdefgh.css"))
+        .await
+        .unwrap();
+    assert!(BrowserAssets::load(&none).await.is_err(), "no stylesheet");
+    let two = root.path().join("two");
+    write_shell(&two).await;
+    tokio::fs::write(two.join("app.zzzzzzzz.css"), "a{}")
+        .await
+        .unwrap();
+    assert!(BrowserAssets::load(&two).await.is_err(), "two stylesheets");
+    let wrong = root.path().join("wrong");
+    write_shell_with(&wrong, STRICT_CSP, false).await;
+    assert!(BrowserAssets::load(&wrong).await.is_err(), "bad integrity");
+}
+#[tokio::test]
+async fn distribution_rejects_weak_style_policy() {
+    let root = tempfile::tempdir().unwrap();
+    for (n, csp) in [
+        STRICT_CSP.replace("style-src 'self'; ", ""),
+        STRICT_CSP.replace("style-src 'self'", "style-src 'self' 'unsafe-inline'"),
+        STRICT_CSP.replace("font-src 'self'; ", ""),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = root.path().join(format!("weak-{n}"));
+        write_shell_with(&dir, csp, true).await;
+        assert!(BrowserAssets::load(&dir).await.is_err(), "{csp}");
+    }
+}
+#[tokio::test]
+async fn spa_fallback_serves_shell_for_route_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let assets = fixture_assets(root.path()).await;
+    let shell = axum::body::to_bytes(assets.response("/").unwrap().into_body(), usize::MAX)
+        .await
+        .unwrap();
+    for path in [
+        "/p/prj_atlas/execution",
+        "/account/security",
+        "/settings/workspace",
+    ] {
+        let r = assets.response(path).expect(path);
+        assert_eq!(
+            r.headers()[header::CACHE_CONTROL],
+            "public, max-age=0, must-revalidate"
+        );
+        assert!(r.headers().contains_key(header::CONTENT_SECURITY_POLICY));
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body, shell, "{path}");
+    }
+}
+#[tokio::test]
+async fn spa_fallback_never_masks_files_or_api() {
+    let root = tempfile::tempdir().unwrap();
+    let assets = fixture_assets(root.path()).await;
+    let long = format!("/{}", "a".repeat(300));
+    for path in [
+        "/missing.js",
+        "/chunk-zzz.js",
+        "/api/control/v1/x",
+        "/api",
+        "/a/../b",
+        "/%2e%2e/x",
+        "/a//b",
+        long.as_str(),
+    ] {
+        assert!(assets.response(path).is_none(), "{path}");
     }
 }
 #[tokio::test]
@@ -236,6 +334,10 @@ async fn distribution_serves_brand_images_and_catalogs_and_rejects_anything_else
         "locale-turkish.0123456789ab.json",
         "rolvya-mark.svg.js",
         ".rolvya-mark.svg",
+        "chunk.js",
+        "app.css.map",
+        "font.ttf",
+        "font-abc.woff",
     ] {
         let dir = root.path().join(format!("bad-{}", bad.replace('.', "_")));
         write_shell(&dir).await;
@@ -916,4 +1018,28 @@ async fn foreground_interaction_intents_are_single_use_and_background_reads_neve
         r.seed.clock.load(Ordering::SeqCst) - 1
     );
     r.close().await;
+}
+
+#[test]
+fn browser_bundle_accepts_entry_and_stylesheet_in_either_directory_order() {
+    use super::assets::record_bundle;
+    for names in [
+        ["app.0123456789ab.js", "app.0123456789ab.css"],
+        ["app.0123456789ab.css", "app.0123456789ab.js"],
+    ] {
+        let (mut app, mut stylesheet) = (None, None);
+        for name in names {
+            record_bundle(name, &mut app, &mut stylesheet).unwrap();
+        }
+        assert_eq!(app.as_deref(), Some("app.0123456789ab.js"));
+        assert_eq!(stylesheet.as_deref(), Some("app.0123456789ab.css"));
+    }
+    for names in [
+        ["app.0123456789ab.js", "app.ba9876543210.js"],
+        ["app.0123456789ab.css", "app.ba9876543210.css"],
+    ] {
+        let (mut app, mut stylesheet) = (None, None);
+        record_bundle(names[0], &mut app, &mut stylesheet).unwrap();
+        assert!(record_bundle(names[1], &mut app, &mut stylesheet).is_err());
+    }
 }

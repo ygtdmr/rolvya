@@ -425,6 +425,9 @@ struct MailMessage {
     kind: ChallengeKind,
     purpose: ChallengePurpose,
     token: ChallengeSecret,
+    /// The 8-digit code a sign-in link email also carries, for a reader who
+    /// opens the email on another device. Never present for other kinds.
+    code: Option<ChallengeSecret>,
 }
 #[derive(Clone, Copy)]
 #[cfg_attr(

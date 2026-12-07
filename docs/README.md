@@ -234,6 +234,7 @@ Documentation must eventually cover:
 Use explicit labels: **Approved**, **Proposed**, **Open**, **Implemented**, **Verified** (do not conflate approval with implementation). Record last-reviewed date and related ADR/issue where appropriate. One authoritative document per topic; link instead of duplicating normative requirements.
 
 - [Connected Control panel implementation and browser gates](development/connected-control-panel.md)
+- [v3 panel and workspaces design](superpowers/specs/2026-12-07-v3-panel-and-workspaces-design.md) and its [Part A implementation plan](superpowers/plans/2026-12-07-v3-panel-part-a.md)
 
 - [Provider qualification and activation boundaries](development/provider-production-qualification.md) — G1-11 implemented offline evidence and exact-scope gates; real qualification remains unavailable.
 - [Release candidate validation](development/release-candidate-validation.md) — G1-12 build tooling, artifact/SBOM inspection, installed operator-prefix evidence and explicit incomplete offline/system acceptance.

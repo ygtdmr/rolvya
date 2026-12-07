@@ -1,24 +1,42 @@
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import {
-  useCallback,
-  useId,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+  Construction,
+  KeyRound,
+  Laptop,
+  LogOut,
+  MonitorSmartphone,
+  Palette,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  UserRound,
+  type LucideIcon,
+} from "lucide-react";
 import { humanSession, type HumanSession } from "../auth/session";
 import { useFormat, useT, type MessageKey } from "../i18n/locale";
-import { Button, Icon, Notice } from "../ui/kit";
-import { useDismiss } from "../ui/popover";
+import { cn } from "../lib/cn";
+import { Button } from "../components/ui/button";
+import {
+  Card as UiCard,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "../components/ui/card";
+import { Notice } from "../components/ui/notice";
+import { PageHeader } from "../components/ui/page-header";
+import { AppLink } from "../components/ui/link";
 import { DisplayPrefs } from "./Settings";
+import { Field as TextField } from "../components/ui/field";
+import { extras, useExtras } from "../app/extras";
+import { useAction } from "../app/use-action";
 import type { Preferences } from "../app/preferences";
 
 export type AccountTab = "profile" | "security" | "sessions" | "display";
-export const ACCOUNT_TABS: { id: AccountTab; icon: string }[] = [
-  { id: "profile", icon: "user-round" },
-  { id: "security", icon: "shield-check" },
-  { id: "sessions", icon: "laptop" },
-  { id: "display", icon: "palette" },
+export const ACCOUNT_TABS: { id: AccountTab; icon: LucideIcon }[] = [
+  { id: "profile", icon: UserRound },
+  { id: "security", icon: ShieldCheck },
+  { id: "sessions", icon: Laptop },
+  { id: "display", icon: Palette },
 ];
 
 function useSession(): HumanSession | null {
@@ -31,146 +49,51 @@ function useSession(): HumanSession | null {
 /** Short, stable label for an opaque account id; never a secret. */
 const short = (id: string) => `${id.slice(0, 4)}…${id.slice(-4)}`;
 
-/* ---------- Top-bar menu ---------- */
-
-export function AccountMenu(props: { onNavigate: (tab: AccountTab) => void }) {
-  const t = useT();
-  const session = useSession();
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const id = useId();
-  const close = useCallback(() => setOpen(false), []);
-  useDismiss(open, close, trigger, panel, "button");
-  const who = session ? short(session.user) : t("account.demoUser");
-  return (
-    <div className="rv-settings">
-      <button
-        ref={trigger}
-        className="rv-account-trigger"
-        aria-label={t("account.menu")}
-        title={t("account.menu")}
-        aria-expanded={open}
-        aria-controls={id}
-        aria-haspopup="dialog"
-        onClick={() => setOpen((o) => !o)}
-      >
-        <Icon name="user-round" />
-      </button>
-      {open && (
-        <div
-          ref={panel}
-          id={id}
-          className="rv-settings-panel rv-account-panel"
-          role="dialog"
-          aria-label={t("account.menu")}
-        >
-          <div className="rv-account-who">
-            <span className="rv-account-trigger" aria-hidden="true">
-              <Icon name="user-round" />
-            </span>
-            <div>
-              <strong>{t("account.signedIn")}</strong>
-              <small>
-                <code>{who}</code>
-              </small>
-            </div>
-          </div>
-          <nav className="rv-account-links">
-            {ACCOUNT_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                onClick={() => {
-                  close();
-                  props.onNavigate(tab.id);
-                }}
-              >
-                <Icon name={tab.icon} />
-                {t(`account.tab.${tab.id}` as MessageKey)}
-              </button>
-            ))}
-          </nav>
-          {__DEMO__ ? (
-            <p className="rv-settings-note">{t("account.demoNote")}</p>
-          ) : (
-            <>
-              <button
-                className="rv-account-signout"
-                disabled={busy}
-                onClick={() => {
-                  setBusy(true);
-                  void humanSession.renew().finally(() => setBusy(false));
-                }}
-              >
-                <Icon name="refresh-cw" /> {t("account.renew")}
-              </button>
-              <button
-                className="rv-account-signout"
-                onClick={() => {
-                  close();
-                  void humanSession.logout();
-                }}
-              >
-                <Icon name="log-out" /> {t("account.signOut")}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ---------- Account page ---------- */
-
+/** The personal account pages; each tab is its own `/account/<tab>` route. */
 export function AccountPage(props: {
   tab: AccountTab;
-  onTab: (tab: AccountTab) => void;
   preferences: Preferences;
   setPreferences: (next: Preferences) => void;
 }) {
   const t = useT();
   return (
-    <main className="rv-account">
-      <header className="rv-costs-head">
-        <div>
-          <h1 data-page-heading tabIndex={-1}>
-            {t("account.title")}
-          </h1>
-          <p className="rv-muted">{t("account.lead")}</p>
-        </div>
-      </header>
-      <div className="rv-account-grid">
-        <nav className="rv-account-nav" aria-label={t("account.title")}>
-          {ACCOUNT_TABS.map((tab) => (
-            <a
-              key={tab.id}
-              href={`#/account/${tab.id}`}
-              aria-current={props.tab === tab.id ? "page" : undefined}
-              onClick={(e) => {
-                e.preventDefault();
-                props.onTab(tab.id);
-              }}
-            >
-              <Icon name={tab.icon} />
-              {t(`account.tab.${tab.id}` as MessageKey)}
-            </a>
-          ))}
+    <main>
+      <PageHeader title={t("account.title")} meta={t("account.lead")} />
+      <div className="grid gap-6 md:grid-cols-[14rem_1fr]">
+        <nav aria-label={t("account.title")}>
+          <ul className="grid gap-0.5">
+            {ACCOUNT_TABS.map(({ id, icon: Icon }) => (
+              <li key={id}>
+                <AppLink
+                  to={`/account/${id}`}
+                  aria-current={props.tab === id ? "page" : undefined}
+                  className={cn(
+                    "flex h-10 items-center gap-3 rounded-pill px-3 text-sm [&_svg]:size-4",
+                    props.tab === id
+                      ? "bg-active text-active-ink"
+                      : "text-ink hover:bg-ink/5",
+                  )}
+                >
+                  <Icon aria-hidden />
+                  {t(`account.tab.${id}` as MessageKey)}
+                </AppLink>
+              </li>
+            ))}
+          </ul>
         </nav>
-        <div className="rv-account-body" key={props.tab}>
+        <div className="grid content-start gap-4" key={props.tab}>
           {props.tab === "profile" && <Profile />}
           {props.tab === "security" && <Security />}
           {props.tab === "sessions" && <Sessions />}
           {props.tab === "display" && (
-            <Card icon="palette" title={t("account.tab.display")}>
-              <div className="rv-account-display">
+            <Card icon={Palette} title={t("account.tab.display")}>
+              <div className="max-w-sm">
                 <DisplayPrefs
                   preferences={props.preferences}
                   setPreferences={props.setPreferences}
                 />
               </div>
-              <p className="rv-muted rv-account-small">{t("settings.note")}</p>
+              <p className="mt-4 text-xs text-muted">{t("settings.note")}</p>
             </Card>
           )}
         </div>
@@ -180,19 +103,37 @@ export function AccountPage(props: {
 }
 
 function Card(props: {
-  icon: string;
+  icon: LucideIcon;
   title: string;
   lead?: string;
   children: ReactNode;
 }) {
+  const Icon = props.icon;
   return (
-    <section className="rv-exec-card rv-account-card">
-      <h2>
-        <Icon name={props.icon} /> {props.title}
-      </h2>
-      {props.lead && <p className="rv-muted rv-account-lead">{props.lead}</p>}
+    <UiCard>
+      <CardHeader>
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <Icon aria-hidden className="size-4.5 text-muted" /> {props.title}
+          </CardTitle>
+          {props.lead && <CardDescription>{props.lead}</CardDescription>}
+        </div>
+      </CardHeader>
       {props.children}
-    </section>
+    </UiCard>
+  );
+}
+
+function Rows({ rows }: { rows: [string, ReactNode][] }) {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="text-muted">{label}</dt>
+          <dd className="min-w-0 text-ink tabular">{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -200,8 +141,11 @@ function Card(props: {
 function NotYet({ what }: { what: MessageKey }) {
   const t = useT();
   return (
-    <Notice tone="info" icon="construction" title={t(what)}>
-      {t("account.notYet")}
+    <Notice tone="info" title={t(what)}>
+      <span className="inline-flex items-center gap-1.5">
+        <Construction aria-hidden className="size-3.5" />
+        {t("account.notYet")}
+      </span>
     </Notice>
   );
 }
@@ -211,14 +155,18 @@ function Profile() {
   const session = useSession();
   return (
     <>
-      <Card icon="user-round" title={t("account.tab.profile")}>
-        <dl className="rv-exec-kv">
-          <dt>{t("account.user")}</dt>
-          <dd>
-            <code>{session ? session.user : t("account.demoUser")}</code>
-          </dd>
-        </dl>
-        <p className="rv-muted rv-account-small">{t("account.idNote")}</p>
+      <Card icon={UserRound} title={t("account.tab.profile")}>
+        <Rows
+          rows={[
+            [
+              t("account.user"),
+              <code key="id" className="font-mono text-xs break-all">
+                {session ? session.user : t("account.demoUser")}
+              </code>,
+            ],
+          ]}
+        />
+        <p className="mt-4 text-xs text-muted">{t("account.idNote")}</p>
       </Card>
       <NotYet what="account.profileEdit" />
       <NotYet what="account.notifications" />
@@ -232,22 +180,33 @@ function Security() {
   return (
     <>
       <Card
-        icon="shield-check"
+        icon={ShieldCheck}
         title={t("account.assurance")}
         lead={t("account.assurance.d")}
       >
-        <dl className="rv-exec-kv">
-          <dt>{t("account.signInWith")}</dt>
-          <dd>
-            {session
-              ? t(`account.assurance.${session.assurance}` as MessageKey)
-              : "—"}
-          </dd>
-        </dl>
+        <Rows
+          rows={[
+            [
+              t("account.signInWith"),
+              session
+                ? t(`account.assurance.${session.assurance}` as MessageKey)
+                : "—",
+            ],
+          ]}
+        />
       </Card>
-      <NotYet what="account.password" />
-      <NotYet what="account.totp" />
-      <p className="rv-muted rv-account-small">{t("account.stepUp")}</p>
+      {extras ? (
+        <>
+          <PasswordCard />
+          <TotpCard />
+        </>
+      ) : (
+        <>
+          <NotYet what="account.password" />
+          <NotYet what="account.totp" />
+        </>
+      )}
+      <p className="text-xs text-muted">{t("account.stepUp")}</p>
     </>
   );
 }
@@ -259,59 +218,282 @@ function Sessions() {
   const [busy, setBusy] = useState(false);
   return (
     <>
-      <Card icon="laptop" title={t("account.thisSession")}>
+      <Card icon={Laptop} title={t("account.thisSession")}>
         {session ? (
-          <dl className="rv-exec-kv">
-            <dt>{t("account.session")}</dt>
-            <dd>
-              <code>{short(session.session)}</code>
-            </dd>
-            <dt>{t("account.generation")}</dt>
-            <dd>{session.generation}</dd>
-            <dt>{t("account.lastActive")}</dt>
-            <dd>{f.date(session.lastHumanAt * 1000)} UTC</dd>
-            <dt>{t("account.expires")}</dt>
-            <dd>{f.date(session.absoluteExpires * 1000)} UTC</dd>
-          </dl>
+          <Rows
+            rows={[
+              [
+                t("account.session"),
+                <code key="s" className="font-mono text-xs">
+                  {short(session.session)}
+                </code>,
+              ],
+              [t("account.generation"), session.generation],
+              [
+                t("account.lastActive"),
+                `${f.date(session.lastHumanAt * 1000)} UTC`,
+              ],
+              [
+                t("account.expires"),
+                `${f.date(session.absoluteExpires * 1000)} UTC`,
+              ],
+            ]}
+          />
         ) : (
-          <p className="rv-muted">{t("account.demoNote")}</p>
+          <p className="text-sm text-muted">{t("account.demoNote")}</p>
         )}
-        {!__DEMO__ && (
-          <div className="rv-account-actions">
+        {
+          <div className="mt-4 flex flex-wrap gap-2">
             <Button
-              icon="refresh-cw"
               loading={busy}
               onClick={() => {
                 setBusy(true);
                 void humanSession.renew().finally(() => setBusy(false));
               }}
             >
+              {!busy && <RefreshCw aria-hidden />}
               {t("account.renew")}
             </Button>
-            <Button icon="log-out" onClick={() => void humanSession.logout()}>
+            <Button onClick={() => void humanSession.logout()}>
+              <LogOut aria-hidden />
               {t("account.signOut")}
             </Button>
           </div>
-        )}
+        }
       </Card>
       <Card
-        icon="monitor-smartphone"
+        icon={MonitorSmartphone}
         title={t("account.everywhere")}
         lead={t("account.everywhere.d")}
       >
-        {!__DEMO__ && (
-          <div className="rv-account-actions">
-            <Button
-              variant="danger"
-              icon="log-out"
-              onClick={() => void humanSession.logout(true)}
-            >
-              {t("account.signOutAll")}
-            </Button>
+        {
+          <Button
+            variant="danger"
+            onClick={() => void humanSession.logout(true)}
+          >
+            <LogOut aria-hidden />
+            {t("account.signOutAll")}
+          </Button>
+        }
+      </Card>
+      {extras ? <SessionList /> : <NotYet what="account.sessionList" />}
+    </>
+  );
+}
+
+function PasswordCard() {
+  const t = useT();
+  const action = useAction();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [done, setDone] = useState(false);
+  if (!extras) return null;
+  const x = extras;
+  return (
+    <Card
+      icon={KeyRound}
+      title={t("account.password")}
+      lead={t("x.acc.passwordD")}
+    >
+      <form
+        className="grid gap-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setDone(false);
+          const ok = await action.run(async () => {
+            await x.changePassword(current, next);
+            return true;
+          });
+          if (ok) {
+            setCurrent("");
+            setNext("");
+            setDone(true);
+          }
+        }}
+      >
+        <TextField
+          label={t("x.acc.current")}
+          reveal
+          autoComplete="current-password"
+          value={current}
+          onChange={(e) => setCurrent(e.target.value)}
+        />
+        <TextField
+          label={t("x.acc.new")}
+          reveal
+          autoComplete="new-password"
+          hint={t("x.acc.newHint")}
+          value={next}
+          onChange={(e) => setNext(e.target.value)}
+        />
+        {action.error && (
+          <Notice tone="fail" role="alert">
+            {t(action.error as MessageKey)}
+          </Notice>
+        )}
+        {done && (
+          <Notice tone="ok" role="status">
+            {t("x.acc.changed")}
+          </Notice>
+        )}
+        <Button
+          type="submit"
+          variant="primary"
+          className="w-fit"
+          loading={action.busy}
+        >
+          {t("x.acc.change")}
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+function TotpCard() {
+  const t = useT();
+  const x = useExtras();
+  const action = useAction();
+  const [code, setCode] = useState("");
+  if (!x) return null;
+  const enabled = x.me().totp;
+  return (
+    <Card
+      icon={Smartphone}
+      title={t("account.totp")}
+      lead={t(enabled ? "x.acc.totpOn" : "x.acc.totpOff")}
+    >
+      <form
+        className="grid gap-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const ok = await action.run(async () => {
+            await x.setTotp(!enabled, code);
+            return true;
+          });
+          if (ok) setCode("");
+        }}
+      >
+        {!enabled && (
+          <div className="grid gap-3 sm:grid-cols-[auto_1fr] sm:items-center">
+            <QrPattern />
+            <p className="text-sm text-muted">
+              {t("x.acc.scan", { code: x.credentials.totp })}
+            </p>
           </div>
         )}
-      </Card>
-      <NotYet what="account.sessionList" />
-    </>
+        <TextField
+          label={t("x.acc.code")}
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+        />
+        {action.error && (
+          <Notice tone="fail" role="alert">
+            {t(action.error as MessageKey)}
+          </Notice>
+        )}
+        <Button
+          type="submit"
+          variant={enabled ? "danger" : "primary"}
+          className="w-fit"
+          loading={action.busy}
+        >
+          {t(enabled ? "x.acc.totpRemove" : "x.acc.totpEnable")}
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+/** A decorative stand-in for an enrolment QR code (demo only). */
+function QrPattern() {
+  const cells = Array.from(
+    { length: 121 },
+    (_, i) => ((i * 7919) ^ (i * 31)) % 3 === 0,
+  );
+  return (
+    <svg
+      viewBox="0 0 11 11"
+      aria-hidden
+      className="size-24 rounded-control border border-line bg-white p-1.5"
+    >
+      {cells.map((on, i) =>
+        on ? (
+          <rect
+            key={i}
+            x={i % 11}
+            y={Math.floor(i / 11)}
+            width="1"
+            height="1"
+            fill="#141414"
+          />
+        ) : null,
+      )}
+      {[
+        [0, 0],
+        [8, 0],
+        [0, 8],
+      ].map(([cx, cy]) => (
+        <g key={`${cx}${cy}`}>
+          <rect x={cx} y={cy} width="3" height="3" fill="#141414" />
+          <rect
+            x={cx! + 0.6}
+            y={cy! + 0.6}
+            width="1.8"
+            height="1.8"
+            fill="#fff"
+          />
+          <rect x={cx! + 1} y={cy! + 1} width="1" height="1" fill="#141414" />
+        </g>
+      ))}
+    </svg>
+  );
+}
+
+function SessionList() {
+  const t = useT();
+  const f = useFormat();
+  const x = useExtras();
+  const action = useAction();
+  if (!x) return null;
+  return (
+    <Card
+      icon={MonitorSmartphone}
+      title={t("account.sessionList")}
+      lead={t("x.acc.sessionsD")}
+    >
+      <ul className="divide-y divide-line">
+        {x.sessions().map((s) => (
+          <li
+            key={s.id}
+            className="flex items-center justify-between gap-3 py-2.5 text-sm"
+          >
+            <span className="min-w-0">
+              <span className="block font-medium">
+                {s.device}
+                {s.current && (
+                  <span className="ms-2 text-xs text-tone-ok-text">
+                    · {t("x.acc.thisOne")}
+                  </span>
+                )}
+              </span>
+              <span className="block text-xs text-muted">
+                {s.location} · {f.date(s.at)}
+              </span>
+            </span>
+            {!s.current && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void action.run(() => x.revokeSession(s.id))}
+              >
+                {t("x.acc.revoke")}
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </Card>
   );
 }

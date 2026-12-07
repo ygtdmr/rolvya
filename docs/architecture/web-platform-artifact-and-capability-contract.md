@@ -58,6 +58,18 @@ dist/
 
 The inventory can expand with **genuine** browser/platform needs. A nonexistent or unused artifact must not be claimed as 'required by all browsers'.
 
+## Code-split distribution (ADR 0051, 2026-12-07)
+
+[ADR 0051](../decisions/0051-v3-panel-stack-and-code-split-distribution.md) replaces the single-JS table below:
+
+- one SRI-pinned `app.<hash>.js` entry;
+- lazy `chunk-<hash>.js` files;
+- one SRI-pinned `app.<hash>.css`;
+- self-hosted `font-<hash>.woff2` files;
+- the same shell, brand and locale files.
+
+The directory holds 5 to 128 files. The controller (`asset_kind`), the operational `asset_digest` and the release manifest (`web_asset`, `web_complete`) accept exactly these names. The controller serves `index.html` for browser route paths. The table below records the 2026-12-06 state for history.
+
 ## Implemented distribution (2026-12-06)
 
 [ADR 0049](../decisions/0049-v2-panel-visual-direction.md) adds reviewed brand files and locale catalogs. The verified `dist/` is flat and contains only these files:

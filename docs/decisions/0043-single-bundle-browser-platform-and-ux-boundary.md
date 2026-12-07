@@ -1,6 +1,6 @@
 # ADR 0043 — Single application bundle, browser platform completeness and UX/design boundary
 
-Status: **Approved architectural and delivery constraints; exact UI design deferred**
+Status: **Approved architectural and delivery constraints; exact UI design deferred. Decision items 2 (single application JS) and 4 (no bundled fonts or icons) are superseded by [ADR 0051](0051-v3-panel-stack-and-code-split-distribution.md) (2026-12-07).**
 Date: 2026-10-25
 Owner decision: explicitly accepts the proposed React/TypeScript, Vite, React Flow, Rust/Axum REST + SSE frontend direction and requests a single minified application JavaScript bundle containing compiled CSS, no embedded fonts/icons, comprehensive relevant browser support, and UX-first decisions without selecting UI aesthetics.
 

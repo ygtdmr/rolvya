@@ -291,13 +291,19 @@ impl OperationalEmail {
             ),
             (ChallengeKind::Otp, _) => m.token.0.to_string(),
         });
+        // A sign-in link email also carries its code, for another device.
+        let code = Zeroizing::new(match &m.code {
+            Some(code) => format!("Or enter this code: {}\r\n", code.0.as_str()),
+            None => String::new(),
+        });
         let body = Zeroizing::new(format!(
-            "From: {}\r\nTo: {}\r\nSubject: Rolvya verification\r\nMessage-ID: <{}@rolvya.invalid>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nUse this one-use verification in the requesting browser and original action. It expires in ten minutes.\r\nPurpose: {}\r\n{}\r\n",
+            "From: {}\r\nTo: {}\r\nSubject: Rolvya verification\r\nMessage-ID: <{}@rolvya.invalid>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nUse this one-use verification in the requesting browser and original action. It expires in ten minutes.\r\nPurpose: {}\r\n{}\r\n{}",
             self.config.sender,
             m.recipient.as_str(),
             m.challenge,
             m.purpose.name(),
-            token.as_str()
+            token.as_str(),
+            code.as_str()
         ));
         let commitment = hex(&self
             .key

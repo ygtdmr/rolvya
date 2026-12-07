@@ -140,6 +140,7 @@ impl HumanAuth {
                 kind,
                 purpose: ChallengePurpose::OwnerAction,
                 token: secret,
+                code: None,
             }),
             grant,
         })

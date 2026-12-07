@@ -10,8 +10,9 @@ import {
   type ActionCommand,
   type ActionReceipt,
 } from "../api/budget";
-import { Button, Notice } from "../ui/kit";
-import { Field as TextField } from "../ui/form";
+import { Button } from "../components/ui/button";
+import { Notice } from "../components/ui/notice";
+import { Field as TextField } from "../components/ui/field";
 import { useT } from "../i18n/locale";
 
 /**
@@ -156,7 +157,7 @@ export function ExactActionSteps<P>({
       {receipt?.state === "pending" && !proof && !stale && !uncertain && (
         <>
           {receipt.password ? (
-            <form className="rv-exact-form" onSubmit={submitProof}>
+            <form className="grid gap-3" onSubmit={submitProof}>
               <TextField
                 label={t("exact.password")}
                 reveal
@@ -186,8 +187,8 @@ export function ExactActionSteps<P>({
               </Button>
             </form>
           ) : receipt.email ? (
-            <div className="rv-exact-form">
-              <p className="rv-muted">{t("exact.emailOnly")}</p>
+            <div className="grid gap-3">
+              <p className="text-sm text-muted">{t("exact.emailOnly")}</p>
               <Button
                 loading={busy}
                 onClick={() => {
@@ -227,7 +228,7 @@ export function ExactActionSteps<P>({
       )}
       {receipt?.state === "email_pending" && !stale && !uncertain && (
         <form
-          className="rv-exact-form"
+          className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
             const form = e.currentTarget,

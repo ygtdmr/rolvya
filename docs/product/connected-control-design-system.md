@@ -29,6 +29,8 @@ Principles:
 
 ## The design foundation: tokens, themes and typography
 
+> **Implementation (2026-12-07):** under [ADR 0051](../decisions/0051-v3-panel-stack-and-code-split-distribution.md) the token source is `apps/web/src/styles/tokens.css` (Tailwind v4 `@theme`: colours with the tone scale, radii, shadow, type and motion durations, with a dark override block). Shared Elements live in `apps/web/src/components/ui/` and charts in `apps/web/src/components/charts/`. See [panel implementation](../development/connected-control-panel.md#v3-panel-2026-12-07).
+
 These are **application UI tokens**, **not a reconstruction of the existing approved logo's unverified exact brand HEX colors**. The approved brand remains **navy / blue / gray, no gold**. Token changes across themes must be made centrally; prohibit one-off component hex constants and arbitrary animation timings.
 
 | Token role | Dark-first reference | Light reference | Usage |

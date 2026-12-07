@@ -1,9 +1,19 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { BudgetFailure } from "../api/budget";
 import type { PlanConversation, PlanConversations } from "../api/plan";
 import { humanSession } from "../auth/session";
 import { useFormat, useT, type MessageKey } from "../i18n/locale";
-import { Button, Icon, Notice, Skeleton, Tabs } from "../ui/kit";
+import { Plus } from "lucide-react";
+import { Button } from "../components/ui/button";
+import { Icon } from "../components/ui/icon";
+import { Notice } from "../components/ui/notice";
+import { Skeleton } from "../components/ui/skeleton";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "../components/ui/tabs";
 
 export type ConversationKey = { planId: string; version: number };
 export const sameConversation = (
@@ -44,7 +54,6 @@ export function Conversations(props: {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<MessageKey | null>(null);
-  const panelId = useId();
   const reload = useCallback(async () => {
     try {
       const list = await humanSession.planConversations(project);
@@ -59,15 +68,8 @@ export function Conversations(props: {
     }
   }, [project, onLoaded]);
   useEffect(() => {
-    if (__DEMO__) return;
     void reload();
   }, [reload, revision]);
-  if (__DEMO__)
-    return (
-      <aside className="rv-conv" aria-label={t("conv.title")}>
-        <p className="rv-muted rv-conv-note">{t("conv.demo")}</p>
-      </aside>
-    );
   const act = async (
     c: PlanConversation,
     run: () => Promise<void>,
@@ -96,100 +98,103 @@ export function Conversations(props: {
     list?.conversations.filter((c) => c.archived === (tab === "archived")) ??
     [];
   return (
-    <aside className="rv-conv" aria-label={t("conv.title")}>
-      <header className="rv-conv-head">
+    <aside className="wg-conv" aria-label={t("conv.title")}>
+      <header className="wg-conv-head">
         <h2>{t("conv.title")}</h2>
         <Button
-          icon="plus"
+          variant="secondary"
+          size="sm"
           aria-pressed={props.newOpen ?? false}
           disabled={!list?.canDraft}
           onClick={props.onNew}
         >
+          <Plus aria-hidden className="size-4" />
           {t("conv.new")}
         </Button>
       </header>
       {list?.blocked && (
-        <p className="rv-muted rv-conv-note">
+        <p className="wg-muted wg-conv-note">
           {t(`conv.blocked.${list.blocked}` as MessageKey)}
         </p>
       )}
       <Tabs
-        label={t("conv.title")}
         value={tab}
-        onChange={setTab}
-        panelId={panelId}
-        options={[
-          { value: "current", label: t("conv.tab.current") },
-          { value: "archived", label: t("conv.tab.archived") },
-        ]}
-      />
-      {message && (
-        <Notice tone="wait" role="status">
-          {t(message)}
-        </Notice>
-      )}
-      <div
-        className="rv-conv-panel"
-        role="tabpanel"
-        id={panelId}
-        aria-labelledby={`${panelId}-tab-${tab}`}
+        onValueChange={(v) => setTab(v as typeof tab)}
+        className="grid gap-3"
       >
-        {load.phase === "loading" ? (
-          <Skeleton label={t("conv.loading")} />
-        ) : load.phase === "forbidden" ? (
-          <p className="rv-muted rv-conv-note">{t("conv.ownerOnly")}</p>
-        ) : load.phase === "failed" ? (
-          <Notice
-            tone="fail"
-            role="alert"
-            action={
-              <Button onClick={() => void reload()}>{t("conv.retry")}</Button>
-            }
-          >
-            {t("conv.failed")}
+        <TabsList aria-label={t("conv.title")} className="justify-self-start">
+          <TabsTrigger value="current">{t("conv.tab.current")}</TabsTrigger>
+          <TabsTrigger value="archived">{t("conv.tab.archived")}</TabsTrigger>
+        </TabsList>
+        {message && (
+          <Notice tone="wait" role="status">
+            {t(message)}
           </Notice>
-        ) : shown.length === 0 ? (
-          <p className="rv-muted rv-conv-note">
-            {t(tab === "archived" ? "conv.emptyArchived" : "conv.empty")}
-          </p>
-        ) : (
-          <ul className="rv-conv-list">
-            {shown.map((c) => {
-              const key = `${c.planId}/${c.version}`;
-              return (
-                <Item
-                  key={key}
-                  c={c}
-                  selected={sameConversation(props.selected, c)}
-                  busy={busy === key}
-                  confirming={confirming === key}
-                  onSelect={() => props.onSelect(c)}
-                  onArchive={() =>
-                    void act(c, () =>
-                      humanSession.planConversationArchive(
-                        project,
-                        c,
-                        !c.archived,
-                      ),
-                    )
-                  }
-                  onAskDelete={() => setConfirming(key)}
-                  onCancelDelete={() => setConfirming(null)}
-                  onDelete={() =>
-                    void act(
-                      c,
-                      () => humanSession.planConversationDelete(project, c),
-                      () => props.onDeleted?.(c),
-                    )
-                  }
-                />
-              );
-            })}
-          </ul>
         )}
-      </div>
+        <TabsContent value={tab} className="wg-conv-panel mt-0">
+          {load.phase === "loading" ? (
+            <Skeleton label={t("conv.loading")} />
+          ) : load.phase === "forbidden" ? (
+            <p className="wg-muted wg-conv-note">{t("conv.ownerOnly")}</p>
+          ) : load.phase === "failed" ? (
+            <Notice
+              tone="fail"
+              role="alert"
+              action={
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void reload()}
+                >
+                  {t("conv.retry")}
+                </Button>
+              }
+            >
+              {t("conv.failed")}
+            </Notice>
+          ) : shown.length === 0 ? (
+            <p className="wg-muted wg-conv-note">
+              {t(tab === "archived" ? "conv.emptyArchived" : "conv.empty")}
+            </p>
+          ) : (
+            <ul className="wg-conv-list">
+              {shown.map((c) => {
+                const key = `${c.planId}/${c.version}`;
+                return (
+                  <Item
+                    key={key}
+                    c={c}
+                    selected={sameConversation(props.selected, c)}
+                    busy={busy === key}
+                    confirming={confirming === key}
+                    onSelect={() => props.onSelect(c)}
+                    onArchive={() =>
+                      void act(c, () =>
+                        humanSession.planConversationArchive(
+                          project,
+                          c,
+                          !c.archived,
+                        ),
+                      )
+                    }
+                    onAskDelete={() => setConfirming(key)}
+                    onCancelDelete={() => setConfirming(null)}
+                    onDelete={() =>
+                      void act(
+                        c,
+                        () => humanSession.planConversationDelete(project, c),
+                        () => props.onDeleted?.(c),
+                      )
+                    }
+                  />
+                );
+              })}
+            </ul>
+          )}
+        </TabsContent>
+      </Tabs>
       {list?.truncated && (
-        <p className="rv-muted rv-conv-note">{t("conv.truncated")}</p>
+        <p className="wg-muted wg-conv-note">{t("conv.truncated")}</p>
       )}
     </aside>
   );
@@ -213,17 +218,17 @@ function Item(props: {
   const state =
     c.state === "active" ? "active" : c.head ? "head" : ("draft" as const);
   return (
-    <li className="rv-conv-item" data-selected={props.selected}>
+    <li className="wg-conv-item" data-selected={props.selected}>
       <button
-        className="rv-conv-open"
+        className="wg-conv-open"
         aria-current={props.selected ? "true" : undefined}
         onClick={props.onSelect}
       >
-        <span className="rv-conv-goal" data-missing={c.goal === null}>
+        <span className="wg-conv-goal" data-missing={c.goal === null}>
           {goal}
         </span>
-        <span className="rv-conv-meta">
-          <span className="rv-conv-state" data-state={state}>
+        <span className="wg-conv-meta">
+          <span className="wg-conv-state" data-state={state}>
             {t("conv.meta", {
               v: c.version,
               state: t(`conv.state.${state}` as MessageKey),
@@ -236,7 +241,7 @@ function Item(props: {
       </button>
       {props.confirming ? (
         <div
-          className="rv-conv-confirm"
+          className="wg-conv-confirm"
           role="group"
           aria-label={t("conv.delete")}
         >
@@ -244,22 +249,29 @@ function Item(props: {
           <div>
             <Button
               variant="danger"
+              size="sm"
               loading={props.busy}
               onClick={props.onDelete}
             >
               {t("conv.delete")}
             </Button>
-            <Button onClick={props.onCancelDelete}>{t("conv.cancel")}</Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={props.onCancelDelete}
+            >
+              {t("conv.cancel")}
+            </Button>
           </div>
         </div>
       ) : (
         <div
-          className="rv-conv-actions"
+          className="wg-conv-actions"
           role="group"
           aria-label={t("conv.actions", { goal })}
         >
           <button
-            className="rv-icon-button"
+            className="wg-icon-button"
             aria-label={t(c.archived ? "conv.unarchive" : "conv.archive")}
             title={t(c.archived ? "conv.unarchive" : "conv.archive")}
             disabled={props.busy}
@@ -269,7 +281,7 @@ function Item(props: {
           </button>
           {c.state === "draft" && (
             <button
-              className="rv-icon-button"
+              className="wg-icon-button"
               aria-label={t("conv.delete")}
               title={t("conv.delete")}
               disabled={props.busy}

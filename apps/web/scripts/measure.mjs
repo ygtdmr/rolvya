@@ -1,19 +1,26 @@
 // Development-only measurements of optimized demo artifacts, never provider execution.
 import { chromium } from "@playwright/test";
 import { spawn } from "node:child_process";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { auditDist } from "./verify-dist.mjs";
+import { checkBudgets } from "./budgets.mjs";
 import { performance } from "node:perf_hooks";
 import vm from "node:vm";
 import { gzipSync, brotliCompressSync } from "node:zlib";
 await mkdir(".artifacts", { recursive: true });
-const file = (await readdir("dist")).find((x) => /^app\..*\.js$/.test(x));
-if (!file) throw Error("Build production first");
+const audit = await auditDist("dist");
+const problems = checkBudgets(audit);
+if (problems.length)
+  throw Error("Size budget exceeded: " + problems.join("; "));
+const file = audit.entry;
 const code = await readFile("dist/" + file, "utf8");
 const compile = [];
 for (let i = 0; i < 10; i++) {
   const start = performance.now();
-  new vm.Script(code + `\n// independent parse sample ${i}`, {
-    filename: file,
+  // The entry is an ES module (it imports lazy chunks), so V8 compiles it as
+  // one; linking is not needed to measure parse and compile time.
+  new vm.SourceTextModule(code + `\n// independent parse sample ${i}`, {
+    identifier: file,
   });
   compile.push(performance.now() - start);
 }
@@ -62,7 +69,6 @@ try {
       viewport: { width: 1440, height: 1000 },
       serviceWorkers: "block",
     });
-    await context.route("https://cdn.jsdelivr.net/**", (r) => r.abort());
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     await cdp.send("Performance.enable");
@@ -85,7 +91,7 @@ try {
     });
     const start = performance.now();
     await page.goto(
-      `http://127.0.0.1:4180/?nodes=${nodes}${full ? "&profile-full=1" : ""}`,
+      `http://127.0.0.1:4180/p/prj_atlas/projects?tab=plan&nodes=${nodes}${full ? "&profile-full=1" : ""}`,
     );
     await page
       .locator(".react-flow__node")
@@ -143,10 +149,12 @@ try {
       node: process.version,
       chromium: browser.version(),
       physicalDevice: false,
-      fonts: "external resources blocked to measure fallback deterministically",
+      fonts: "self-hosted (ADR 0051)",
     },
     production: {
       file,
+      initialGzipBytes: audit.entryGzipBytes + audit.stylesheetGzipBytes,
+      chunkGzipBytes: audit.chunkGzipBytes,
       bytes: Buffer.byteLength(code),
       gzipBytes: gzipSync(code).length,
       brotliBytes: brotliCompressSync(code).length,

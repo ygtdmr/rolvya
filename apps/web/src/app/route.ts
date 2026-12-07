@@ -35,3 +35,28 @@ export function routeHash(route: Route): string {
   if (route.account) return `#/account/${route.account}`;
   return `#/${route.section}${route.project && isId(route.project) ? "/" + route.project : ""}${route.task && isId(route.task) ? "?task=" + encodeURIComponent(route.task) : ""}`;
 }
+
+/** Browser path of a section page (ADR 0051 routes). */
+export function sectionPath(
+  section: Section,
+  project: string,
+  task?: string | null,
+): string {
+  const query = task && isId(task) ? `?task=${encodeURIComponent(task)}` : "";
+  return `/p/${project}/${section}${query}`;
+}
+
+/**
+ * Maps an old `#/section/project?task=` URL to its path route. Returns null
+ * for anything that is not an old route (no hash, an in-page anchor).
+ */
+export function legacyHashTarget(hash: string): string | null {
+  if (!hash.startsWith("#/")) return null;
+  const route = parseRoute(hash);
+  if (route.account) return `/account/${route.account}`;
+  if (!route.project) return "/";
+  const [path] = hash.slice(2).split("?");
+  const section = (path ?? "").split("/")[0] as Section;
+  if (!SECTIONS.includes(section)) return "/";
+  return sectionPath(route.section, route.project, route.task);
+}

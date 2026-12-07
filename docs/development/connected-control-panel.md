@@ -1,6 +1,6 @@
 # Connected Control panel implementation
 
-> **2026-12-06:** The visual layer was replaced by the Owner-approved v2 direction ([ADR 0049](../decisions/0049-v2-panel-visual-direction.md)). The sections "v2 integration" and "Production artifacts and CSP" describe the current state; older paragraphs record the G1-07 to G1-09 history.
+> **2026-12-07:** The v3 panel ([ADR 0051](../decisions/0051-v3-panel-stack-and-code-split-distribution.md)) replaces the v2 visual layer and the single-bundle distribution. The section "v3 panel (2026-12-07)" describes the current state. "v2 integration" and the older paragraphs, including "Production artifacts and CSP", record history where they disagree with it.
 
 G1-07 implements `apps/web/` with React, strict TypeScript, Vite/Rolldown and read-only React Flow. It preserves ADRs 0042/0043/0048 and the [Connected Control design system](../product/connected-control-design-system.md). This is a browser foundation, not production activation or MVP release certification.
 
@@ -36,9 +36,33 @@ Browser tests use optimized builds, not Vite HMR. `ROLVYA_CHROMIUM` can identify
 
 The five sections share tokens, controls, overlays, status badges, tables and orchestration patterns. Project/task hash routes preserve selection across navigation and browser history. Projects has separate hierarchy and dependency views with one task inspector; groups never execute. Execution separates termination, pending verification, acceptance and unknown provider state. Costs distinguish holds, settlement, provisional and unknown liabilities; integer minor units use exact BigInt/Intl formatting. Approval previews cannot submit or mutate ceilings. Connections distinguish API/CLI accounts and current blockers. Results distinguish accepted evidence, candidates and isolated publication.
 
-The demo uses synthetic A/B/G/C data. Advancing it simulates receipt of independent evidence and group acceptance without creating DAG nodes, changing budgets or contacting a backend. It never represents actual account entitlement, cloud execution, email, model output or repository publication.
+The demo build runs an in-browser simulated controller (see [live simulation demo](#live-simulation-demo-2026-12-07)). It never represents actual account entitlement, cloud execution, email, model output or repository publication, and its banner says so on every project screen.
 
-Dark/light themes, English locale variants, demo-only expanded/RTL QA labels, external Inter/IBM Plex Mono/Lucide resources and system-font/labeled-control fallbacks share one implementation. Native dialogs trap and restore focus. The shared select-only combobox keeps focus and supports arrows, boundaries, typeahead, touch and nested dismissal without the native select creation path that emitted strict-CSP violations in WebKit; no policy permission is relaxed. Motion uses common CSS tokens and optional native View Transitions, with reduced-motion fallbacks. Phone layouts start with the hierarchy and use drawers. Browser reflow simulations do not establish physical-device or assistive-technology certification.
+Dark/light themes, the shipped languages including right-to-left Arabic, external Inter/IBM Plex Mono/Lucide resources and system-font/labeled-control fallbacks share one implementation. Native dialogs trap and restore focus. The shared select-only combobox keeps focus and supports arrows, boundaries, typeahead, touch and nested dismissal without the native select creation path that emitted strict-CSP violations in WebKit; no policy permission is relaxed. Motion uses common CSS tokens and optional native View Transitions, with reduced-motion fallbacks. Phone layouts start with the hierarchy and use drawers. Browser reflow simulations do not establish physical-device or assistive-technology certification.
+
+## v3 panel (2026-12-07)
+
+Design: [v3 panel and workspaces design](../superpowers/specs/2026-12-07-v3-panel-and-workspaces-design.md). Plan: [Part A implementation plan](../superpowers/plans/2026-12-07-v3-panel-part-a.md). The data core is unchanged: API client, SSE, session, exact-action logic and the demo source.
+
+- **Stack:** React 19 with the React Compiler, Vite 8 (Rolldown), Tailwind v4 (`src/styles/tokens.css` holds the `@theme` tokens for light and dark), Radix primitives, cmdk, lucide-react, TanStack Query and Router, `zod/mini`, visx scales and patterns.
+- **Routes:** path-based, `/p/<project>/<section>` with `projects` (`tab`, `task`), `execution` (`task`), `costs-approvals`, `connections`, `results-activity` (`task`, `kind`), plus `/account/<tab>` and `/settings/workspace`. Search values are validated; a rejected value is dropped. Old `#/<section>/<project>` links are rewritten on load to the same section and task.
+- **Structure:** `src/app/` (router, shell, providers), `src/components/ui/` (shared Elements) and `src/components/charts/` (hatched bars, waterfall, dot strip, step line, each with a screen-reader table), `src/data/` (query client and SSE invalidation), `src/shell/` (sidebar, switchers, command palette, help, settings, sign-in, account), `src/sections/<section>/` (one folder per section) and `src/settings/` (workspace placeholder).
+- **Sections:** Projects has an overview (proven budget headroom, task progress, what needs a person) and a Plan tab (React Flow graph, plan record and conversations, and an accessible WAI-ARIA task tree). Execution has an attempt dot strip, a searchable task table and a task sheet with the attempt state machine. Costs & Approvals has headroom, a budget waterfall, categories, the three forecasts, ceiling history and the exact Owner ceiling increase in a dialog. Connections has lane cards, a detail sheet and the worker qualification card. Results & Activity has the verified-results trend, a results table with a provenance sheet and the activity feed with a kind filter in the URL.
+- **Honesty rules carried over:** headroom with unreconciled cost items reads "Unknown", never a figure; a result whose checks did not pass is never shown as published; in production, actions without an endpoint are disabled with their reason and the workspace page says workspaces are not provided by this controller yet.
+- **Widgets:** the plan graph, the state machine, the plan panel, the task detail, plan conversations and plan activation keep their v2 rules in `src/styles/widgets.css` (prefix `wg-`), with the v2 variables bridged to the v3 tokens. The old `app.css` (5,725 lines) and `src/ui/` kit are removed.
+- **Distribution:** one SRI-pinned `app.<hash>.js` and `app.<hash>.css`, lazy `chunk-<hash>.js` files, self-hosted `font-<hash>.woff2`, `sw.js`, the manifest, brand SVGs and locale catalogs. Budgets: entry plus stylesheet at most 300 KiB gzip, each chunk at most 200 KiB. Measured on 2026-12-07: entry 134,197 bytes and stylesheet 18,736 bytes gzip. The service worker now precaches the lazy chunks with the fonts, brand images and catalogs, so every section opens offline.
+- **Performance sample** (`npm run measure`, demo build, Chromium in Docker): navigation to all graph nodes rendered on the Plan tab took 0.7 s for 200 tasks, 1.9 s for 1,000 and 38 s for 5,000. The graph renders every task; there is no 200-node preview limit (the paragraph under "Evidence and limits" is out of date on that point). Layout shift on the Plan tab was 0.17 to 0.56. These are not physical-device numbers.
+
+## Live simulation demo (2026-12-07)
+
+Design: [v3 live demo and polish](../superpowers/specs/2026-12-07-v3-live-demo-and-polish-design.md).
+
+- `src/sim/` (demo build only, removed from production by `__DEMO__`): `store.ts` (state in local storage `rolvya.sim.v2`, a one-second clock, speed and reset), `engine.ts` (admission against reserved headroom, attempts, verification, retries, settlement, publication, pause on insufficient headroom), `planner.ts` (the simulated planning agent), `seed.ts`, `source.ts` (the demo `ReadSource`), `session.ts` (`SimSession`, the same public methods as `BrowserSession`) and `extras.ts`.
+- `src/app/extras.ts` defines the `Extras` service for features the controller does not provide yet; it is `null` in production. The method names are a UI proposal, not an API contract. `useExtras()` returns a fresh object per simulated change because the React Compiler memoizes reads on a stable object.
+- Wired screens: workspace switcher (list, switch, create), new project dialog, notifications, workspace settings (rename, members and the single-admin handover, invitations, admin elevation to project Owner with step-up and Owner notice, audit), add, verify and revoke connections, task retry, pause and resume, account password, authenticator and session list.
+- Demo sign-in: `owner@rolvya.demo` / `demo-password`, authenticator code `246810`; the sign-in screen shows them in the demo build only.
+- Strict CSP: Radix modal dialogs inject a runtime scroll-lock `<style>`. `react-style-singleton` is aliased to `src/platform/style-singleton.ts` (inert) and the lock rule lives in `tokens.css` under `body[data-scroll-locked]`.
+- Browser tests sign in through the demo (`tests/support.ts` `openAt`), start from the fresh seed and pause the clock so pages hold still.
 
 ## v2 integration (2026-12-06)
 
@@ -50,7 +74,7 @@ The application shell (`src/app/App.tsx`) keeps the existing data core: `api/` (
 - One status bar under the top bar reports offline, stale and recovery states. While the snapshot is live it stays in the document for assistive technology but takes no space.
 - Real features: sign-in, renew, sign-out, plan draft, review and activation, the budget-increase exact action, paging and SSE.
 - Features without an endpoint are labeled "not provided by this controller yet": password change, authenticator enrolment, the session list, members and invitations, notifications.
-- Languages: English bundled; Turkish, German, Spanish and Japanese load on demand. Every catalog has the same 563 keys and placeholders (unit test).
+- Languages: English bundled; Turkish, German, Spanish, French, Russian, Arabic and Japanese load on demand (Owner decision 2026-12-07; the QA pseudo-locales were removed). Arabic lays the panel out right to left and keeps Latin digits. Every catalog has the same keys and placeholders as English (unit test). The French, Russian and Arabic catalogs need a native-speaker review.
 
 ## Rust and browser authority
 
@@ -70,7 +94,7 @@ Vite preview applies tested CSP, no-referrer, nosniff, frame restrictions and an
 
 ## PWA and recovery
 
-Only the exact public static shell paths (the four core files plus the brand and locale files) can enter the versioned cache. All cache fetches omit credentials. APIs, queries, foreign origins, authenticated bearer requests and mutations are excluded. No private snapshots, source, billing records, challenges or offline command queue are stored. A worker preserves its coherent HTML/JS generation until a new shell is ready; explicit activation requires matching message and client origins, then cleans only older Rolvya caches. Initial installation does not reload the page. Offline/reconnection state never implies task failure or settled charges.
+Only the exact public static shell paths (the core files plus the lazy chunks, fonts, brand images and locale catalogs) can enter the versioned cache. All cache fetches omit credentials. APIs, queries, foreign origins, authenticated bearer requests and mutations are excluded. No private snapshots, source, billing records, challenges or offline command queue are stored. A worker preserves its coherent HTML/JS generation until a new shell is ready; explicit activation requires matching message and client origins, then cleans only older Rolvya caches. Initial installation does not reload the page. Offline/reconnection state never implies task failure or settled charges.
 
 The favicon and manifest icon are the Owner-approved light app-icon tile SVG. Raster icons and physical installability certification remain release gates.
 

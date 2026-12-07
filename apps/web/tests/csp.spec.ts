@@ -1,81 +1,101 @@
 import { test, expect } from "@playwright/test";
-import { ready } from "./support";
-// Both initial rendering and navigation must preserve the strict browser policy.
-test("five sections preserve task identity and exact financial boundaries", async ({
-  page,
-}) => {
-  const violations: string[] = [];
-  await page.addInitScript(() => {
-    document.addEventListener("securitypolicyviolation", (e) => {
-      (window as unknown as { csp: unknown[] }).csp ??= [];
-      (window as unknown as { csp: unknown[] }).csp.push({
-        directive: e.violatedDirective,
-        blocked: e.blockedURI,
-        source: e.sourceFile,
-        line: e.lineNumber,
-        column: e.columnNumber,
-        sample: e.sample,
-      });
-    });
-  });
-  page.on("pageerror", (e) => violations.push(e.message));
-  const csp = () =>
-    page.evaluate(() => (window as unknown as { csp?: unknown[] }).csp ?? []);
+import {
+  PROJECT,
+  SECTIONS,
+  TASK,
+  openAt,
+  openSettings,
+  ready,
+  watchCsp,
+} from "./support";
+
+// Every screen, overlay and route change must keep the strict policy: no
+// inline script, no markup style attribute, no third-party origin.
+test("no CSP violations across all sections and dialogs", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const csp = await watchCsp(page);
   await ready(page);
-  expect(await csp()).toEqual([]);
   const nav = page.getByRole("navigation", { name: "Sections" });
   await expect(nav.getByRole("link")).toHaveCount(5);
-  await expect(page.getByText("Demo workspace", { exact: true })).toBeVisible();
-  // Brand images, icons and fonts load as separate files under the policy.
+  // Brand images load as separate files under the policy.
   await expect
     .poll(() =>
       page.evaluate(() =>
-        [...document.querySelectorAll<HTMLImageElement>("img.rv-mark")].some(
-          (img) => img.complete && img.naturalWidth > 0,
-        ),
+        [
+          ...document.querySelectorAll<HTMLImageElement>("img[src*='rolvya-']"),
+        ].some((img) => img.complete && img.naturalWidth > 0),
       ),
     )
     .toBe(true);
-  await page.locator('.react-flow__node[data-id="A"]').click();
-  const inspector = page.getByRole("complementary", {
-    name: "Harden request validation",
-  });
-  await expect(inspector).toBeVisible();
-  await inspector.getByRole("button", { name: "Open in Execution" }).click();
-  await expect(page).toHaveURL(/execution.*task=A/);
+  for (const section of SECTIONS) {
+    await page.goto(`/p/${PROJECT}/${section}`);
+    await expect(page.locator("h1")).toBeVisible();
+  }
+  // Plan tab: React Flow graph and the accessible tree.
+  await page.goto(`/p/${PROJECT}/projects?tab=plan`);
   await expect(
-    page.getByText("worker-7c2a", { exact: false }).first(),
+    page.getByRole("tree", { name: "Task hierarchy" }),
   ).toBeVisible();
-  await nav.getByRole("link", { name: "Costs & Approvals" }).click();
+  // Sheets: task detail, connection and result provenance.
+  await page.goto(`/p/${PROJECT}/execution?task=${TASK.id}`);
+  await expect(page.getByRole("dialog", { name: TASK.title })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.goto(`/p/${PROJECT}/connections`);
+  await page
+    .getByRole("button", { name: /AWS ECS Fargate/ })
+    .first()
+    .click();
   await expect(
-    page.getByText("Unknown", { exact: true }).first(),
+    page.getByRole("dialog", { name: "AWS ECS Fargate" }),
   ).toBeVisible();
-  await page.getByRole("textbox", { name: "New total ceiling" }).fill("9999");
+  await page.keyboard.press("Escape");
+  await page.goto(`/p/${PROJECT}/results-activity`);
+  await page.getByRole("table").getByRole("button").first().click();
+  await expect(page.getByRole("list", { name: "Provenance" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // Command palette, help and display settings.
+  await page.keyboard.press("ControlOrMeta+k");
   await expect(
-    page.getByRole("button", { name: "Prepare exact approval" }),
-  ).toBeDisabled();
-  await expect(
-    page.getByRole("checkbox", { name: /I confirm this exact project/ }),
-  ).toBeDisabled();
-  await expect(
-    page.getByText("$240.00", { exact: true }).first(),
+    page.getByRole("dialog", { name: "Command palette" }),
   ).toBeVisible();
-  await nav.getByRole("link", { name: "Connections" }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("?");
   await expect(
-    page.getByRole("button", { name: /^Codex CLI/ }).first(),
+    page.getByRole("dialog", { name: /Keyboard shortcuts/ }),
   ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await openSettings(page);
+  await page.keyboard.press("Escape");
+  // Account and workspace pages.
+  for (const tab of ["profile", "security", "sessions"]) {
+    await page.goto(`/account/${tab}`);
+    await expect(page.locator("h1")).toBeVisible();
+  }
+  await page.goto("/settings/workspace");
   await expect(
-    page.getByRole("button", { name: /^Claude Code CLI/ }).first(),
+    page.getByRole("heading", { name: "Rolvya Labs", level: 1 }),
   ).toBeVisible();
-  await nav.getByRole("link", { name: "Results & Activity" }).click();
+  // Simulated dialogs: new project and add connection.
+  await page.goto(`/p/${PROJECT}/connections`);
+  await page.getByRole("button", { name: "Add connection" }).click();
   await expect(
-    page
-      .getByRole("article", { name: "Harden request validation" })
-      .getByText("Accepted")
-      .first(),
+    page.getByRole("dialog", { name: "Add connection" }),
   ).toBeVisible();
-  await page.goBack();
-  await expect(page).toHaveURL(/connections/);
-  expect(violations).toEqual([]);
+  await page.keyboard.press("Escape");
+  // Inline styles come only from the CSSOM (React style props), which the
+  // policy allows; a markup style attribute would have been reported.
   expect(await csp()).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("demo Owner reaches the step-up approval for a ceiling increase", async ({
+  page,
+}) => {
+  await openAt(page, `/p/${PROJECT}/costs-approvals`);
+  const raise = page.getByRole("button", { name: /Raise the ceiling/ });
+  await expect(raise).not.toHaveAttribute("aria-disabled", "true");
+  await raise.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
 });

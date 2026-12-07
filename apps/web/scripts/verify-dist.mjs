@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { readdir, lstat, readFile } from "node:fs/promises";
-import { join, extname, dirname, resolve } from "node:path";
+import { basename, join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { gzipSync, brotliCompressSync } from "node:zlib";
@@ -26,7 +26,7 @@ const BRAND_DIR = resolve(
   "../../../assets/brand",
 );
 const BRAND_FILE = /^(rolvya-[a-z]+(?:-[a-z]+)*)\.[\w-]{8,}\.svg$/;
-const LOCALE_FILE = /^locale-(tr|de|es|ja)\.([0-9a-f]{12})\.json$/;
+const LOCALE_FILE = /^locale-(tr|de|es|fr|ru|ar|ja)\.([0-9a-f]{12})\.json$/;
 /**
  * Brand images must be the reviewed hand-converted SVGs, byte for byte, and
  * inert: no script, event handler, foreign content or external reference.
@@ -71,37 +71,164 @@ async function auditLocale(root, file) {
   )
     fail(`catalog must be a flat string map ${file}`);
 }
-export async function auditDist(root, { brandDir = BRAND_DIR } = {}) {
+/** ADR 0051: the exact production policy, also emitted by vite.config.ts. */
+export const STRICT_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const ENTRY = /^app\.[\w-]{8,}\.js$/;
+const STYLESHEET = /^app\.[\w-]{8,}\.css$/;
+const CHUNK = /^chunk-[\w-]{8,}\.js$/;
+const FONT = /^font-[\w-]{8,}\.woff2$/;
+const LIMITS = {
+  entry: 1 << 20,
+  chunk: 1 << 20,
+  css: 512 << 10,
+  font: 256 << 10,
+};
+const sri = (text) =>
+  `sha384-${createHash("sha384").update(text).digest("base64")}`;
+/**
+ * Parses one script and returns the chunk files it imports. Fails on runtime
+ * code evaluation and on any import that is not a sibling content-hashed chunk.
+ */
+function auditScript(file, code) {
+  if (/sourceMappingURL/.test(code)) fail(`source map reference in ${file}`);
+  const imports = [];
+  const stack = [parse(code, { ecmaVersion: "latest", sourceType: "module" })];
+  const target = (source) => {
+    // Rolldown writes chunk imports as constant template literals.
+    const value =
+      source?.type === "Literal"
+        ? source.value
+        : source?.type === "TemplateLiteral" && source.expressions.length === 0
+          ? source.quasis[0]?.value.cooked
+          : null;
+    const name = typeof value === "string" ? value.replace(/^\.?\//, "") : "";
+    if (!CHUNK.test(name) && !ENTRY.test(name))
+      fail(`external JS import ${String(value)} in ${file}`);
+    imports.push(name);
+  };
+  while (stack.length) {
+    const node = stack.pop();
+    if (!node || typeof node !== "object") continue;
+    if (
+      node.type === "ImportDeclaration" ||
+      node.type === "ImportExpression" ||
+      node.type === "ExportAllDeclaration" ||
+      (node.type === "ExportNamedDeclaration" && node.source)
+    )
+      target(node.source);
+    if (
+      node.type === "CallExpression" &&
+      ["eval", "importScripts"].includes(node.callee?.name)
+    )
+      fail(`runtime code loading/evaluation in ${file}`);
+    if (
+      node.type === "NewExpression" &&
+      ["Function", "Worker", "SharedWorker"].includes(node.callee?.name)
+    )
+      fail(`unapproved executable constructor in ${file}`);
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) stack.push(...value);
+      else if (value && typeof value === "object") stack.push(value);
+    }
+  }
+  return imports;
+}
+/** The stylesheet may reference only same-origin self-hosted fonts. */
+function auditStylesheet(css, fonts) {
+  if (/sourceMappingURL/.test(css)) fail("source map reference in stylesheet");
+  if (/@import\b/i.test(css)) fail("external stylesheet @import");
+  const urls = [...css.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)].map(
+    (m) => m[2],
+  );
+  for (const url of urls) {
+    const name = url.replace(/^\.?\//, "");
+    if (!url.startsWith("#") && !(FONT.test(name) && fonts.includes(name)))
+      fail(`external or unknown stylesheet URL ${url}`);
+  }
+  return urls
+    .filter((u) => !u.startsWith("#"))
+    .map((u) => u.replace(/^\.?\//, ""));
+}
+/**
+ * Markers of the demo build's simulated controller. A production
+ * distribution must hold none: the simulation exists only behind __DEMO__.
+ */
+const SIMULATION_MARKERS = ["rolvya.sim.", "owner@rolvya.demo"];
+
+export async function auditDist(
+  root,
+  { brandDir = BRAND_DIR, demo = basename(resolve(root)) === "dist-demo" } = {},
+) {
   const files = await inventory(root);
-  if (files.some((f) => extname(f).toLowerCase() === ".css"))
-    fail("emitted CSS stylesheet");
-  const executable = files.filter((f) => /\.(?:[cm]?js)$/i.test(f));
-  const apps = executable.filter((f) => /^app\.[\w-]{8,}\.js$/.test(f));
-  if (executable.length !== 2 || apps.length !== 1 || !files.includes("sw.js"))
-    fail("exactly one hashed app JS and one standalone sw.js required");
-  const app = apps[0];
+  if (files.length < 5 || files.length > 128)
+    fail("distribution must hold 5 to 128 files");
+  const entries = files.filter((f) => ENTRY.test(f));
+  const stylesheets = files.filter((f) => STYLESHEET.test(f));
+  const chunks = files.filter((f) => CHUNK.test(f));
+  const fonts = files.filter((f) => FONT.test(f));
   const brand = files.filter((f) => BRAND_FILE.test(f));
   const locales = files.filter((f) => LOCALE_FILE.test(f));
+  if (stylesheets.length !== 1) fail("exactly one stylesheet required");
+  if (entries.length !== 1 || !files.includes("sw.js"))
+    fail("exactly one hashed entry JS and one standalone sw.js required");
+  const [app] = entries,
+    [stylesheet] = stylesheets;
   for (const file of files)
     if (
-      !["index.html", "manifest.webmanifest", "sw.js", app].includes(file) &&
-      !brand.includes(file) &&
-      !locales.includes(file)
+      ![
+        "index.html",
+        "manifest.webmanifest",
+        "sw.js",
+        app,
+        stylesheet,
+      ].includes(file) &&
+      ![...chunks, ...fonts, ...brand, ...locales].includes(file)
     )
       fail(`unapproved asset ${file}`);
   for (const file of brand) await auditBrand(root, file, brandDir);
   for (const file of locales) await auditLocale(root, file);
-  const [html, code, sw, manifestText] = await Promise.all(
-    ["index.html", app, "sw.js", "manifest.webmanifest"].map((f) =>
+  const read = (f) => readFile(join(root, f));
+  const [html, sw, manifestText] = await Promise.all(
+    ["index.html", "sw.js", "manifest.webmanifest"].map((f) =>
       readFile(join(root, f), "utf8"),
     ),
   );
-  if (Buffer.byteLength(code) > 4 * 1024 * 1024)
-    fail("application JS exceeds the bounded audit size");
   if (Buffer.byteLength(html) > 40000) fail("HTML exceeds bounded shell size");
-  // Inert parsing with the same noscript rules as a JS-enabled browser. There
-  // is no execution or resource loader; regex and scripting-disabled DOMs can
-  // miss executable tags that the production browser sees.
+  const scripts = new Map();
+  for (const file of [app, ...chunks]) {
+    const bytes = await read(file);
+    if (bytes.length > (file === app ? LIMITS.entry : LIMITS.chunk))
+      fail(`script exceeds the bounded audit size ${file}`);
+    scripts.set(file, bytes.toString("utf8"));
+  }
+  const cssText = (await read(stylesheet)).toString("utf8");
+  if (Buffer.byteLength(cssText) > LIMITS.css) fail("stylesheet too large");
+  for (const file of fonts)
+    if ((await read(file)).length > LIMITS.font) fail(`font too large ${file}`);
+  // Every chunk must be reachable from the entry through static or dynamic imports.
+  const reached = new Set([app]);
+  const queue = [app];
+  while (queue.length) {
+    const file = queue.pop();
+    for (const next of auditScript(file, scripts.get(file))) {
+      if (!scripts.has(next)) fail(`import of missing chunk ${next}`);
+      if (!reached.has(next)) {
+        reached.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  for (const chunk of chunks)
+    if (!reached.has(chunk)) fail(`unreachable chunk ${chunk}`);
+  if (!demo)
+    for (const [file, code] of scripts)
+      if (SIMULATION_MARKERS.some((m) => code.includes(m)))
+        fail(`demo simulation code in production script ${file}`);
+  const usedFonts = auditStylesheet(cssText, fonts);
+  for (const font of fonts)
+    if (!usedFonts.includes(font)) fail(`unreferenced font ${font}`);
+  // Inert parsing with the same noscript rules as a JS-enabled browser.
   const nodes = [],
     pending = [
       parseHtml(html, { scriptingEnabled: true, sourceCodeLocationInfo: true }),
@@ -114,20 +241,14 @@ export async function auditDist(root, { brandDir = BRAND_DIR } = {}) {
   }
   const attributes = (node) =>
     Object.fromEntries((node.attrs ?? []).map((a) => [a.name, a.value]));
+  const rels = (node) =>
+    (attributes(node).rel ?? "").toLowerCase().split(/\s+/);
   if (
-    /unsafe-inline|unsafe-eval/i.test(html) ||
     nodes.some(
-      (node) =>
-        node.tagName === "style" ||
-        (node.tagName === "link" &&
-          (attributes(node).rel ?? "")
-            .toLowerCase()
-            .split(/\s+/)
-            .includes("stylesheet")),
-    ) ||
-    /sourceMappingURL/.test(code)
+      (node) => node.tagName === "style" || "style" in attributes(node),
+    )
   )
-    fail("inline style/script policy, external stylesheet, or source map");
+    fail("inline style element or attribute");
   const tags = nodes.filter((node) => node.tagName === "script");
   if (
     tags.length !== 1 ||
@@ -138,92 +259,47 @@ export async function auditDist(root, { brandDir = BRAND_DIR } = {}) {
   if (
     attrs.src !== "/" + app ||
     attrs.type !== "module" ||
-    attrs.integrity !==
-      `sha384-${createHash("sha384").update(code).digest("base64")}`
+    attrs.integrity !== sri(scripts.get(app))
   )
-    fail("broken app reference or integrity");
+    fail("broken entry reference or integrity");
+  const links = nodes.filter(
+    (node) => node.tagName === "link" && rels(node).includes("stylesheet"),
+  );
+  if (
+    links.length !== 1 ||
+    attributes(links[0]).href !== "/" + stylesheet ||
+    attributes(links[0]).integrity !== sri(cssText)
+  )
+    fail("broken stylesheet reference or integrity");
   const metas = nodes.filter(
     (node) =>
       node.tagName === "meta" &&
       attributes(node)["http-equiv"]?.toLowerCase() ===
         "content-security-policy",
   );
+  const first = Math.min(
+    tags[0].sourceCodeLocation?.startOffset ?? 0,
+    links[0].sourceCodeLocation?.startOffset ?? 0,
+  );
   if (
     metas.length !== 1 ||
     metas[0].parentNode?.tagName !== "head" ||
-    !(
-      metas[0].sourceCodeLocation?.startOffset <
-      tags[0].sourceCodeLocation?.startOffset
-    )
+    !(metas[0].sourceCodeLocation?.startOffset < first)
   )
     fail("CSP must be in head before executable content");
-  const policy = attributes(metas[0]).content;
-  if (
-    !policy ||
-    /unsafe-inline|unsafe-eval/.test(policy) ||
-    !policy.includes("style-src-attr 'none'") ||
-    !policy.includes("connect-src 'self'") ||
-    !policy.includes("object-src 'none'")
-  )
-    fail("missing strict CSP");
-  const css = [];
-  const stack = [parse(code, { ecmaVersion: "latest", sourceType: "module" })];
-  while (stack.length) {
-    const node = stack.pop();
-    if (!node || typeof node !== "object") continue;
-    if (
-      [
-        "ImportDeclaration",
-        "ImportExpression",
-        "ExportAllDeclaration",
-      ].includes(node.type) ||
-      (node.type === "ExportNamedDeclaration" && node.source)
-    )
-      fail("external JS chunk/import");
-    if (
-      node.type === "CallExpression" &&
-      ["eval", "importScripts"].includes(node.callee?.name)
-    )
-      fail("runtime code loading/evaluation");
-    if (
-      node.type === "NewExpression" &&
-      ["Function", "Worker", "SharedWorker"].includes(node.callee?.name)
-    )
-      fail("unapproved executable constructor");
-    const text =
-      node.type === "Literal" && typeof node.value === "string"
-        ? node.value
-        : node.type === "TemplateLiteral" && node.expressions.length === 0
-          ? node.quasis.map((q) => q.value.cooked).join("")
-          : null;
-    if (text !== null) {
-      if (text.startsWith("/*rv-style-v1*/")) css.push(text);
-      if (
-        /data:(?:image|font|application\/(?:font|x-font))|<svg\b|d09GMg|d09GRg|PHN2Zy/i.test(
-          text,
-        )
-      )
-        fail("embedded font/icon payload");
-    }
-    for (const value of Object.values(node)) {
-      if (Array.isArray(value)) stack.push(...value);
-      else if (value && typeof value === "object") stack.push(value);
-    }
-  }
-  if (css.length !== 1 || !css[0].includes(".rv-app"))
-    fail("missing single compiled application stylesheet");
-  const cssHash = createHash("sha256").update(css[0]).digest("base64");
-  if (!policy.includes(`'sha256-${cssHash}'`))
-    fail("style hash does not authorize actual compiled CSS");
+  if (attributes(metas[0]).content !== STRICT_CSP)
+    fail("CSP differs from the ADR 0051 policy");
   if (
     /__SHELL_PATHS__|__CACHE_NAME__|importScripts|\beval\s*\(/.test(sw) ||
-    !sw.includes(app) ||
-    [...brand, ...locales].some((f) => !sw.includes(`"/${f}"`))
+    [app, stylesheet, ...fonts, ...brand, ...locales].some(
+      (f) => !sw.includes(`"/${f}"`),
+    )
   )
     fail("invalid standalone SW version/static inventory");
   // Every catalog must be one the application actually requests.
+  const allCode = [...scripts.values()].join("\n");
   for (const file of locales)
-    if (!code.includes(`/${file}`)) fail(`unreferenced catalog ${file}`);
+    if (!allCode.includes(`/${file}`)) fail(`unreferenced catalog ${file}`);
   const manifest = JSON.parse(manifestText);
   if (
     manifest.id !== "/" ||
@@ -247,21 +323,25 @@ export async function auditDist(root, { brandDir = BRAND_DIR } = {}) {
   )
     fail("manifest icon must be the reviewed app-icon tile");
   const icons = nodes.filter(
-    (node) =>
-      node.tagName === "link" &&
-      (attributes(node).rel ?? "").toLowerCase().split(/\s+/).includes("icon"),
+    (node) => node.tagName === "link" && rels(node).includes("icon"),
   );
   if (icons.length !== 1 || attributes(icons[0]).href !== manifest.icons[0].src)
     fail("favicon must be the reviewed app-icon tile");
+  const entryCode = scripts.get(app);
   return {
     files,
-    jsBytes: Buffer.byteLength(code),
-    gzipBytes: gzipSync(code).length,
-    brotliBytes: brotliCompressSync(code).length,
-    cssBytes: Buffer.byteLength(css[0]),
-    cssHash,
+    entry: app,
+    stylesheet,
+    chunks,
+    fonts,
     brand,
     locales,
+    entryGzipBytes: gzipSync(entryCode).length,
+    stylesheetGzipBytes: gzipSync(cssText).length,
+    chunkGzipBytes: Object.fromEntries(
+      chunks.map((c) => [c, gzipSync(scripts.get(c)).length]),
+    ),
+    brotliEntryBytes: brotliCompressSync(entryCode).length,
     brandIcons:
       "favicon and manifest icon byte-identical to assets/brand; installability still needs a real browser check",
   };

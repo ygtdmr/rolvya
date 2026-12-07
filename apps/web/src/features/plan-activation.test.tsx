@@ -20,7 +20,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("shows the exact frozen revision and never activates from a demo build", async () => {
+it("shows the exact frozen revision and activates only after explicit confirmation", async () => {
   vi.spyOn(humanSession, "planReview").mockResolvedValue(
     parsePlanReview(review()),
   );
@@ -48,10 +48,13 @@ it("shows the exact frozen revision and never activates from a demo build", asyn
   const confirm = screen.getByRole("checkbox", {
     name: /I reviewed this exact project/,
   });
-  expect(confirm).toBeDisabled();
-  expect(
-    screen.getByRole("button", { name: "Prepare exact activation" }),
-  ).toBeDisabled();
+  const prepare = screen.getByRole("button", {
+    name: "Prepare exact activation",
+  });
+  expect(confirm).toBeEnabled();
+  expect(prepare).toBeDisabled();
+  await userEvent.click(confirm);
+  expect(prepare).toBeEnabled();
   expect(activate).not.toHaveBeenCalled();
 });
 
@@ -74,7 +77,7 @@ it("non-Owner members see no draft details", async () => {
   expect(screen.queryByText("a".repeat(64))).toBeNull();
 });
 
-it("no head offers a bounded draft request that demo builds cannot send", async () => {
+it("no head offers a bounded draft request after explicit confirmation", async () => {
   vi.spyOn(humanSession, "planReview").mockResolvedValue(null);
   const draft = vi.spyOn(humanSession, "planDraft");
   render(
@@ -91,7 +94,7 @@ it("no head offers a bounded draft request that demo builds cannot send", async 
   );
   expect(
     screen.getByRole("button", { name: "Request frozen plan" }),
-  ).toBeDisabled();
+  ).toBeEnabled();
   expect(draft).not.toHaveBeenCalled();
 });
 
