@@ -1,5 +1,6 @@
 import { ReadError } from "../api/client";
 import type { ReadSource, Role, Snapshot, Finance } from "../api/model";
+import { launchBenchmark } from "./benchmark";
 import { iso, omit } from "./random";
 import { latency, world } from "./store";
 import type { SimProject, SimState } from "./state";
@@ -152,7 +153,12 @@ export function projectList(s: SimState) {
 export function liveSnapshot(project: string): Snapshot | null {
   const s = world();
   const p = visibleProjects(s).find((x) => x.id === project);
-  return s.signedIn && p?.active ? snapshotOf(s, p) : null;
+  return s.signedIn && p?.active ? withBenchmark(snapshotOf(s, p)) : null;
+}
+/** `npm run measure` only: the synthetic plan chosen at launch, if any. */
+function withBenchmark(snapshot: Snapshot): Snapshot {
+  const tasks = launchBenchmark();
+  return tasks ? { ...snapshot, tasks } : snapshot;
 }
 
 /** The demo read source: the panel's production code reads the simulation. */
@@ -173,6 +179,6 @@ export const simSource: ReadSource = {
     if (!p) throw new ReadError("forbidden");
     // No activated plan yet: the Owner plan review takes over (RC-03).
     if (!p.active) throw new ReadError("unavailable");
-    return snapshotOf(s, p);
+    return withBenchmark(snapshotOf(s, p));
   },
 };

@@ -22,6 +22,7 @@ Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlie
     - the skip-link check signs in to the demo first.
 
     No security assertion was removed or weakened.
+  - `npm run measure` works with the live demo again: it signs in to the simulation, and `?nodes=200|1000|5000` (read once at launch, demo build only) replaces the simulated plan. Local result (Docker, Chromium, `dist-demo`): 200 nodes render in about 1.7 s, 1,000 in about 3.8 s and 5,000 in about 30 s. Rendering 5,000 nodes is slow; there is no render-time budget yet, so this is a known limitation and not a gate.
 
 ## Demo feedback round 3: email link and code, languages, lifecycle zoom (2026-12-07; branch `codex/v3-panel`, not merged)
 

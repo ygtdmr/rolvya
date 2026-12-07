@@ -1,4 +1,5 @@
 import type { ReadSource, Snapshot } from "../api/model";
+import { benchmarkTasks } from "../sim/benchmark";
 export const DEMO_PROJECT = "prj_atlas";
 const at = (minute: string) => `2026-11-01T09:${minute}:00Z`;
 export function demoSnapshot(project = DEMO_PROJECT): Snapshot {
@@ -403,22 +404,7 @@ export const demoSource: ReadSource = {
   async snapshot(project, signal) {
     signal.throwIfAborted();
     const snapshot = demoSnapshot(project);
-    const n = Number(new URLSearchParams(location.search).get("nodes"));
-    if ([200, 1000, 5000].includes(n))
-      snapshot.tasks = Array.from({ length: n }, (_, i) => ({
-        id: `T_${i}`,
-        title: `Benchmark task ${i}`,
-        kind: "leaf",
-        parent: null,
-        dependencies: i >= 100 ? [`T_${i - 100}`] : [],
-        status: i % 3 === 0 ? "verified" : "planned",
-        model: "Synthetic benchmark model",
-        effort: "medium",
-        mode: "api",
-        scope: ["src/"],
-        criteria: ["Deterministic fixture"],
-        blockers: [],
-      }));
+    snapshot.tasks = benchmarkTasks(location.search) ?? snapshot.tasks;
     return snapshot;
   },
 };

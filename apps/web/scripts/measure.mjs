@@ -89,6 +89,13 @@ try {
         /* Wait for the local static preview to become ready. */
       }
     });
+    // The demo simulates sign-in; measure the plan page once signed in.
+    await page.goto("http://127.0.0.1:4180/");
+    await page.getByLabel("Email address").fill("owner@rolvya.demo");
+    await page.getByLabel("Password", { exact: true }).fill("demo-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.locator("h1").first().waitFor();
+    await page.getByLabel("Email address").waitFor({ state: "detached" });
     const start = performance.now();
     await page.goto(
       `http://127.0.0.1:4180/p/prj_atlas/projects?tab=plan&nodes=${nodes}${full ? "&profile-full=1" : ""}`,
