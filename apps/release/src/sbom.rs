@@ -30,6 +30,9 @@ fn expression(raw: &str) -> Result<String> {
             | "CDLA-Permissive-2.0"
             | "BSD-2-Clause"
             | "(MIT OR Apache-2.0)"
+            // tslib, rendered into the browser bundle: zero-clause BSD, the same
+            // reviewed list as the browser license check (scripts/licenses.mjs).
+            | "0BSD"
     ) {
         return Err("unreviewed dependency license expression".into());
     }
@@ -388,6 +391,7 @@ mod tests {
             assert!(expression(value).is_err());
         }
         assert_eq!(expression("MIT/Apache-2.0").unwrap(), "MIT OR Apache-2.0");
+        assert_eq!(expression("0BSD").unwrap(), "0BSD");
         assert_eq!(
             expression("Apache-2.0 AND ISC").unwrap(),
             "Apache-2.0 AND ISC"
