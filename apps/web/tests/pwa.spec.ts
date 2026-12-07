@@ -54,7 +54,9 @@ test("static shell works offline and private API responses never enter caches", 
   expect(paths.some((p) => p.startsWith("/api/"))).toBe(false);
   expect(paths).toContain("/index.html");
   // Brand images and language catalogs are part of the static shell.
-  expect(paths.some((p) => /^\/rolvya-mark\.[\w-]+\.svg$/.test(p))).toBe(true);
+  expect(paths.some((p) => /^\/rolvya-lockup\.[\w-]+\.svg$/.test(p))).toBe(
+    true,
+  );
   expect(paths.some((p) => /^\/locale-tr\.[0-9a-f]{12}\.json$/.test(p))).toBe(
     true,
   );

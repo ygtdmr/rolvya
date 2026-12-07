@@ -68,6 +68,26 @@ impl Contained {
     }
 }
 
+/// Local preview only (`offline-demo`): runs until stopped and reports nothing.
+pub(crate) fn demo(binary: &Path, web: &Path, port: &str) -> Result<()> {
+    let port: u16 = port.parse().map_err(|_| "invalid port")?;
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .map_err(|_| "demo runtime unavailable")?
+        .block_on(journey::demo(
+            &Inputs {
+                binary,
+                web: Some(web),
+                app_key: None,
+                require_no_network: false,
+            },
+            port,
+            "Add request validation and tests to the public API",
+        ))
+}
+
 fn execute(binary: &Path, web: &Path, key: &Path, require_no_network: bool) -> Result<Measured> {
     let report = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

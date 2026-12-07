@@ -17,13 +17,21 @@ import { Canvas } from "../sections/graph";
 import { buildView } from "../sections/plan";
 import { layout as computeLayout, type LayoutMode } from "../sections/layout";
 import { ExactActionSteps, useExactAction } from "./exact-action";
+import { Conversations, type ConversationKey } from "./conversations";
 
 type Load =
   | { phase: "loading" }
   | { phase: "none" }
+  | { phase: "gone" }
   | { phase: "forbidden" }
   | { phase: "failed" }
   | { phase: "review"; review: PlanReview };
+
+/** What the main area shows: the head, a new request, or one stored version. */
+type View =
+  | { kind: "head" }
+  | { kind: "new" }
+  | { kind: "version"; key: ConversationKey };
 
 /**
  * RC-03: a bound project without an active plan. The Owner requests a frozen
@@ -42,10 +50,24 @@ export function PlanActivation({
 }) {
   const t = useT();
   const [load, setLoad] = useState<Load>({ phase: "loading" });
+  const [view, setView] = useState<View>({ kind: "head" });
+  const [revision, setRevision] = useState(0);
   const reload = useCallback(async () => {
+    if (view.kind === "new") return;
     try {
-      const review = await humanSession.planReview(project);
-      setLoad(review ? { phase: "review", review } : { phase: "none" });
+      const review =
+        view.kind === "head"
+          ? await humanSession.planReview(project)
+          : await humanSession.planReviewAt(
+              project,
+              view.key.planId,
+              view.key.version,
+            );
+      setLoad(
+        review
+          ? { phase: "review", review }
+          : { phase: view.kind === "head" ? "none" : "gone" },
+      );
     } catch (error) {
       setLoad(
         error instanceof BudgetFailure && error.status === 403
@@ -53,11 +75,21 @@ export function PlanActivation({
           : { phase: "failed" },
       );
     }
-  }, [project]);
+  }, [project, view]);
   useEffect(() => {
     setLoad({ phase: "loading" });
     void reload();
   }, [reload]);
+  const drafted = () => {
+    setView({ kind: "head" });
+    setRevision((r) => r + 1);
+  };
+  const shown: ConversationKey | null =
+    view.kind === "version"
+      ? view.key
+      : view.kind === "head" && load.phase === "review"
+        ? { planId: load.review.planId, version: load.review.version }
+        : null;
   return (
     <main className="rv-costs rv-plan" data-ui="plan-activation">
       <header className="rv-costs-head">
@@ -67,7 +99,7 @@ export function PlanActivation({
           </h1>
           <p className="rv-muted">{t("plan.lead")}</p>
         </div>
-        {load.phase === "review" && (
+        {view.kind !== "new" && load.phase === "review" && (
           <span className="rv-chip-button rv-plan-badge">
             {t("plan.badge", {
               v: load.review.version,
@@ -76,43 +108,71 @@ export function PlanActivation({
           </span>
         )}
       </header>
-      {load.phase === "loading" ? (
-        <Skeleton label={t("plan.loading")} />
-      ) : load.phase === "forbidden" ? (
-        <EmptyState icon="lock" title={t("plan.forbidden")}>
-          {t("plan.forbidden.d")}
-        </EmptyState>
-      ) : load.phase === "failed" ? (
-        <EmptyState
-          icon="triangle-alert"
-          title={t("plan.failed")}
-          action={
-            <Button onClick={() => void reload()}>{t("plan.retry")}</Button>
-          }
-        >
-          {t("plan.failed.d")}
-        </EmptyState>
-      ) : load.phase === "none" ? (
-        <DraftRequest project={project} onDrafted={() => void reload()} />
-      ) : load.review.state === "active" ? (
-        <EmptyState
-          icon="circle-check"
-          title={t("plan.active")}
-          action={
-            <Button onClick={onActivated}>{t("plan.reloadSnapshot")}</Button>
-          }
-        >
-          {t("plan.active.d")}
-        </EmptyState>
-      ) : (
-        <Review
+      <div className="rv-plan-split">
+        <Conversations
           project={project}
-          name={name}
-          review={load.review}
-          onReload={() => void reload()}
-          onActivated={onActivated}
+          selected={shown}
+          newOpen={view.kind === "new"}
+          revision={revision}
+          onNew={() => setView({ kind: "new" })}
+          onSelect={(c) =>
+            setView(
+              c.head
+                ? { kind: "head" }
+                : {
+                    kind: "version",
+                    key: { planId: c.planId, version: c.version },
+                  },
+            )
+          }
+          onDeleted={() => setView({ kind: "head" })}
         />
-      )}
+        <div className="rv-plan-main">
+          {view.kind === "new" ? (
+            <DraftRequest project={project} onDrafted={drafted} />
+          ) : load.phase === "loading" ? (
+            <Skeleton label={t("plan.loading")} />
+          ) : load.phase === "forbidden" ? (
+            <EmptyState icon="lock" title={t("plan.forbidden")}>
+              {t("plan.forbidden.d")}
+            </EmptyState>
+          ) : load.phase === "failed" ? (
+            <EmptyState
+              icon="triangle-alert"
+              title={t("plan.failed")}
+              action={
+                <Button onClick={() => void reload()}>{t("plan.retry")}</Button>
+              }
+            >
+              {t("plan.failed.d")}
+            </EmptyState>
+          ) : load.phase === "gone" ? (
+            <EmptyState icon="circle-dashed" title={t("conv.gone")} />
+          ) : load.phase === "none" ? (
+            <DraftRequest project={project} onDrafted={drafted} />
+          ) : load.review.state === "active" ? (
+            <EmptyState
+              icon="circle-check"
+              title={t("plan.active")}
+              action={
+                <Button onClick={onActivated}>
+                  {t("plan.reloadSnapshot")}
+                </Button>
+              }
+            >
+              {t("plan.active.d")}
+            </EmptyState>
+          ) : (
+            <Review
+              project={project}
+              name={name}
+              review={load.review}
+              onReload={() => void reload()}
+              onActivated={onActivated}
+            />
+          )}
+        </div>
+      </div>
     </main>
   );
 }
@@ -208,7 +268,7 @@ function Review({
   const [mode, setMode] = useState<LayoutMode>("tree");
   const [confirmed, setConfirmed] = useState(false);
   const [proposal, setProposal] = useState<PlanProposal | null>(null);
-  const allowed = !__DEMO__ && review.state === "draft";
+  const allowed = !__DEMO__ && review.state === "draft" && review.head;
   const view = useMemo(
     () =>
       buildView({
@@ -256,6 +316,17 @@ function Review({
   ];
   return (
     <div className="rv-plan-grid">
+      {review.goal && (
+        <blockquote className="rv-plan-goal">
+          <span className="rv-muted">{t("conv.goalLabel")}</span>
+          <p>{review.goal}</p>
+        </blockquote>
+      )}
+      {review.state === "draft" && !review.head && (
+        <Notice tone="wait" role="status">
+          {t("conv.stale")}
+        </Notice>
+      )}
       <dl className="rv-costs-metrics rv-plan-metrics">
         <div>
           <dt>{t("plan.m.tasks")}</dt>

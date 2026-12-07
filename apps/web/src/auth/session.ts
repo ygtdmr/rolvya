@@ -8,15 +8,25 @@ import {
   type BudgetReceipt,
 } from "../api/budget";
 import {
+  parsePlanConversations,
   parsePlanDraft,
   parsePlanReview,
+  type PlanConversation,
+  type PlanConversations,
   type PlanDraftReceipt,
   type PlanProposal,
   type PlanReview,
 } from "../api/plan";
 /** Project-scoped command or read resources; never a generic router. */
 type ProjectResource =
-  "budget" | "plan/activation" | "plan/draft" | "plan/review";
+  | "budget"
+  | "plan/activation"
+  | "plan/draft"
+  | "plan/review"
+  | `plan/review/${string}/${number}`
+  | "plan/conversations"
+  | "plan/conversations/archive"
+  | "plan/conversations/delete";
 export type AuthPhase =
   | "checking"
   | "unauthenticated"
@@ -284,6 +294,73 @@ export class BrowserSession {
       if (error instanceof BudgetFailure && error.status === 404) return null;
       throw error;
     }
+  };
+  /** RC-10: Owner-only review of one stored version; `null` if it is gone. */
+  planReviewAt = async (
+    project: string,
+    planId: string,
+    version: number,
+  ): Promise<PlanReview | null> => {
+    if (!isId(planId) || !Number.isSafeInteger(version) || version < 1)
+      throw new BudgetFailure(400);
+    try {
+      return await this.#ownerAction(
+        project,
+        `plan/review/${planId}/${version}`,
+        null,
+        parsePlanReview,
+        1048576,
+      );
+    } catch (error) {
+      if (error instanceof BudgetFailure && error.status === 404) return null;
+      throw error;
+    }
+  };
+  /** RC-10: the Owner's plan conversations, newest first. */
+  planConversations = async (project: string): Promise<PlanConversations> =>
+    this.#ownerAction(
+      project,
+      "plan/conversations",
+      null,
+      parsePlanConversations,
+      262144,
+    );
+  /** RC-10: reversible; changes nothing about the plan or its execution. */
+  planConversationArchive = async (
+    project: string,
+    c: Pick<PlanConversation, "planId" | "version">,
+    archived: boolean,
+  ): Promise<void> => {
+    await this.#ownerAction(
+      project,
+      "plan/conversations/archive",
+      { planId: c.planId, version: c.version, archived, confirm: true },
+      (v) => {
+        if (v.schema !== 1 || v.archived !== archived)
+          throw new BudgetFailure(503);
+        return v;
+      },
+    );
+  };
+  /** RC-10: permanently delete the exact never-activated draft. */
+  planConversationDelete = async (
+    project: string,
+    c: Pick<PlanConversation, "planId" | "version" | "fingerprint">,
+  ): Promise<void> => {
+    await this.#ownerAction(
+      project,
+      "plan/conversations/delete",
+      {
+        planId: c.planId,
+        version: c.version,
+        fingerprint: c.fingerprint,
+        confirm: true,
+      },
+      (v) => {
+        if (v.schema !== 1 || v.deleted !== true) throw new BudgetFailure(503);
+        return v;
+      },
+    );
   };
   async #ownerAction<T>(
     project: string,

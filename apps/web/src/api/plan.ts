@@ -22,6 +22,10 @@ export interface PlanReview {
   version: number;
   fingerprint: string;
   state: "draft" | "active";
+  /** Only the head draft can be activated. */
+  head: boolean;
+  /** The Owner's recorded goal for this version, if any. */
+  goal: string | null;
   tasks: Task[];
   optimistic: PlanCosts;
   expected: PlanCosts;
@@ -68,6 +72,8 @@ export function parsePlanReview(value: Record<string, unknown>): PlanReview {
     !version(value.version) ||
     !fingerprint(value.fingerprint) ||
     !["draft", "active"].includes(String(value.state)) ||
+    typeof value.head !== "boolean" ||
+    !(value.goal === null || text(value.goal, 1024)) ||
     !Array.isArray(value.tasks) ||
     value.tasks.length === 0 ||
     value.tasks.length > MAX_TASKS
@@ -133,6 +139,8 @@ export function parsePlanReview(value: Record<string, unknown>): PlanReview {
     version: value.version as number,
     fingerprint: value.fingerprint as string,
     state: value.state as PlanReview["state"],
+    head: value.head as boolean,
+    goal: value.goal as string | null,
     tasks,
     optimistic: costs(value.optimistic),
     expected: costs(value.expected),
@@ -155,4 +163,89 @@ export function parsePlanDraft(
   )
     throw new ReadError("invalid");
   return value as unknown as PlanDraftReceipt;
+}
+
+/** RC-10: one Owner plan request in a project and its recorded goal. */
+export interface PlanConversation {
+  planId: string;
+  version: number;
+  fingerprint: string;
+  state: "draft" | "active";
+  head: boolean;
+  goal: string | null;
+  createdAt: string | null;
+  archived: boolean;
+}
+export interface PlanConversations {
+  canDraft: boolean;
+  /** Why a new plan cannot be requested now. */
+  blocked: "active_plan" | "other_plan" | null;
+  conversations: PlanConversation[];
+  truncated: boolean;
+}
+
+const MAX_CONVERSATIONS = 200;
+const instant = (v: unknown) =>
+  typeof v === "string" &&
+  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/.test(v);
+
+/** Validates the controller's conversation list; never infers missing fields. */
+export function parsePlanConversations(
+  value: Record<string, unknown>,
+): PlanConversations {
+  const blocked = value.blocked;
+  if (
+    value.schema !== 1 ||
+    typeof value.canDraft !== "boolean" ||
+    !(
+      blocked === null ||
+      blocked === "active_plan" ||
+      blocked === "other_plan"
+    ) ||
+    value.canDraft !== (blocked === null) ||
+    typeof value.truncated !== "boolean" ||
+    !Array.isArray(value.conversations) ||
+    value.conversations.length > MAX_CONVERSATIONS
+  )
+    throw new ReadError("invalid");
+  const seen = new Set<string>();
+  const conversations = value.conversations.map((raw: unknown) => {
+    if (!raw || typeof raw !== "object") throw new ReadError("invalid");
+    const c = raw as Record<string, unknown>;
+    const key = `${String(c.planId)}/${String(c.version)}`;
+    if (
+      !id(c.planId) ||
+      !version(c.version) ||
+      !fingerprint(c.fingerprint) ||
+      !["draft", "active"].includes(String(c.state)) ||
+      typeof c.head !== "boolean" ||
+      !(c.goal === null || text(c.goal, 1024)) ||
+      !(c.createdAt === null || instant(c.createdAt)) ||
+      typeof c.archived !== "boolean" ||
+      seen.has(key)
+    )
+      throw new ReadError("invalid");
+    seen.add(key);
+    return {
+      planId: c.planId as string,
+      version: c.version as number,
+      fingerprint: c.fingerprint as string,
+      state: c.state as PlanConversation["state"],
+      head: c.head as boolean,
+      goal: c.goal as string | null,
+      createdAt: c.createdAt as string | null,
+      archived: c.archived as boolean,
+    };
+  });
+  if (
+    conversations.filter((c) => c.head).length > 1 ||
+    conversations.filter((c) => c.state === "active").length > 1
+  )
+    throw new ReadError("invalid");
+  return {
+    canDraft: value.canDraft as boolean,
+    blocked: blocked as PlanConversations["blocked"],
+    conversations,
+    truncated: value.truncated as boolean,
+  };
 }
