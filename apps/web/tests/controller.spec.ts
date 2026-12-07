@@ -41,6 +41,33 @@ async function openPlanPanel(page: Page) {
 async function showHierarchy(page: Page) {
   await page.getByRole("tab", { name: "Task hierarchy", exact: true }).click();
 }
+/**
+ * Axe on settled colours: wait until no finite entrance animation is running
+ * (the sign-in form and panel sections fade in), then audit WCAG 2.2 AA.
+ */
+async function axeViolations(page: Page) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter(
+                (a) =>
+                  a.playState === "running" &&
+                  a.effect?.getTiming().iterations !== Infinity,
+              ).length,
+        ),
+      { timeout: 10_000, intervals: [100] },
+    )
+    .toBe(0);
+  return (
+    await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+      .analyze()
+  ).violations;
+}
 /** The ceiling field takes major units in the snapshot's currency. */
 function major(minor: bigint, currency: string) {
   const digits = new Intl.NumberFormat("en", {
@@ -522,13 +549,7 @@ test("login accessibility and mobile composition", async ({
   await page.getByLabel("Email address").focus();
   await page.keyboard.press("Tab");
   await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
-  expect(
-    (
-      await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-        .analyze()
-    ).violations,
-  ).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -571,13 +592,7 @@ test("login accessibility and mobile composition", async ({
       return Math.min(...samples);
     });
     expect(contrast).toBeGreaterThanOrEqual(4.5);
-    expect(
-      (
-        await new AxeBuilder({ page })
-          .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-          .analyze()
-      ).violations,
-    ).toEqual([]);
+    expect(await axeViolations(page)).toEqual([]);
     await page.screenshot({
       path: `.artifacts/login-mobile-${theme.toLowerCase()}.png`,
     });
@@ -926,13 +941,7 @@ test("operational TOTP Owner inspects real R09/Git evidence and commits one exac
   expect(after.plan.fingerprint).toBe(initial.plan.fingerprint);
   expect(after.cursor).toBeGreaterThan(initial.cursor);
   expect(after.finance.approvals[0].total).toBe(total);
-  expect(
-    (
-      await new AxeBuilder({ page })
-        .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
-        .analyze()
-    ).violations,
-  ).toEqual([]);
+  expect(await axeViolations(page)).toEqual([]);
   // The approval dialog is modal: close it before using the account menu.
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
