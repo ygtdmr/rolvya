@@ -20,7 +20,7 @@ Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlie
     - the plan narrative is opened when it is collapsed;
     - attempt details are read in the task sheet;
     - the skip-link check signs in to the demo first.
-    
+
     No security assertion was removed or weakened.
 
 ## Demo feedback round 3: email link and code, languages, lifecycle zoom (2026-12-07; branch `codex/v3-panel`, not merged)
