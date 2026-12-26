@@ -4,6 +4,9 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
+/// Accepted distance between the controller and GitHub clocks, the same margin the
+/// App JWT gives `iat`. It also covers the lookup made after `now` was read.
+const CLOCK_SKEW: i64 = 60;
 pub(super) struct Api {
     client: Option<reqwest::Client>,
     origin: String,
@@ -200,8 +203,9 @@ impl Api {
         }
         let reply: Reply<'_> = serde_json::from_slice(&raw).map_err(|_| GitError::Integrity)?;
         let expires = parse_time(reply.expires_at)?;
+        let hour = now.checked_add(3600).ok_or(GitError::Integrity)?;
         if expires <= now
-            || expires > now.checked_add(3600).ok_or(GitError::Integrity)?
+            || expires > hour.checked_add(CLOCK_SKEW).ok_or(GitError::Integrity)?
             || reply.token.is_empty()
             || reply.token.len() > 16384
             || reply.token.bytes().any(|b| b.is_ascii_control())
@@ -218,7 +222,8 @@ impl Api {
         model::location(&location)?;
         let token = Token {
             value: Zeroizing::new(reply.token.into()),
-            expires,
+            // The margin never extends how long the controller uses a token.
+            expires: expires.min(hour),
             location,
         };
         let meta = self

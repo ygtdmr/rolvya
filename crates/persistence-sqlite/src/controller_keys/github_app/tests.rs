@@ -163,6 +163,51 @@ async fn installation_tokens_require_exact_repository_minimal_permissions_and_cu
         assert_eq!(f.world.attempts.load(Ordering::SeqCst), 0);
     }
 }
+/// GitHub starts the hour when it mints the token, after the controller read its
+/// own clock, so a valid expiry can lie slightly beyond one local hour.
+#[tokio::test]
+async fn token_expiry_tolerates_bounded_clock_skew_without_extending_local_validity() {
+    let f = Fixture::new().await;
+    let mut tx = f.remote.store.pool.begin().await.unwrap();
+    let b = consent::current(&mut tx, &f.remote.key, &f.project, NOW)
+        .await
+        .unwrap();
+    drop(tx);
+    for ahead in [0, 1, 60] {
+        f.world.remote_ahead.store(ahead, Ordering::SeqCst);
+        let token = f.remote.token(&b, "read").await.unwrap();
+        assert_eq!(token.expires, NOW + 3600, "remote ahead by {ahead}");
+    }
+    f.world.remote_ahead.store(-5, Ordering::SeqCst);
+    let token = f.remote.token(&b, "read").await.unwrap();
+    assert_eq!(token.expires, NOW + 3595);
+    f.world.remote_ahead.store(61, Ordering::SeqCst);
+    assert_eq!(
+        f.remote.token(&b, "read").await.err(),
+        Some(GitError::Integrity)
+    );
+}
+#[tokio::test]
+async fn restored_controller_mints_no_token_even_for_reads() {
+    let f = Fixture::new().await;
+    sqlx::query("INSERT INTO controller_restore_holds VALUES(?,?,?,?)")
+        .bind("a".repeat(64))
+        .bind("b".repeat(64))
+        .bind("c".repeat(64))
+        .bind(NOW)
+        .execute(&f.remote.store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.remote
+            .read_pinned(&f.project, &f.world.base)
+            .await
+            .unwrap_err(),
+        GitError::Denied
+    );
+    assert_eq!(f.count("git_credential_uses").await, 0);
+    assert!(f.world.tokens.lock().unwrap().is_empty());
+}
 #[tokio::test]
 async fn contents_read_token_cannot_authorize_publication() {
     let f = Fixture::new().await;

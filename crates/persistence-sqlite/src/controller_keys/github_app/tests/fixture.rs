@@ -80,6 +80,8 @@ pub struct World {
     pub wrong_installation: AtomicBool,
     pub token_extra: AtomicBool,
     pub token_expired: AtomicBool,
+    /// Seconds the remote clock is ahead of the controller clock.
+    pub remote_ahead: std::sync::atomic::AtomicI64,
     pub permission_read: AtomicBool,
     pub throttle: AtomicBool,
     pub lose_ref: AtomicBool,
@@ -139,6 +141,7 @@ impl World {
             wrong_installation: AtomicBool::new(false),
             token_extra: AtomicBool::new(false),
             token_expired: AtomicBool::new(false),
+            remote_ahead: std::sync::atomic::AtomicI64::new(0),
             permission_read: AtomicBool::new(false),
             throttle: AtomicBool::new(false),
             lose_ref: AtomicBool::new(false),
@@ -303,7 +306,7 @@ async fn handler(State(w): State<Arc<World>>, r: Request) -> Response {
             .unwrap()
             .insert(token.clone(), granted.clone());
         return ok(
-            json!({"token":token,"expires_at":http::date(if w.token_expired.load(Ordering::SeqCst){w.now}else{w.now+3600}).unwrap(),"permissions":granted,"repositories":[{"id":if w.wrong_repo.load(Ordering::SeqCst){100}else{99},"full_name":location}]}),
+            json!({"token":token,"expires_at":http::date(if w.token_expired.load(Ordering::SeqCst){w.now}else{w.now+3600+w.remote_ahead.load(Ordering::SeqCst)}).unwrap(),"permissions":granted,"repositories":[{"id":if w.wrong_repo.load(Ordering::SeqCst){100}else{99},"full_name":location}]}),
         );
     }
     let permission = w.tokens.lock().unwrap().get(&auth).cloned();

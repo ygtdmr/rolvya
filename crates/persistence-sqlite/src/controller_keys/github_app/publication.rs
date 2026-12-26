@@ -120,6 +120,10 @@ impl GitHubRemote {
         self.http.active()?;
         let now = self.now()?;
         let mut tx = self.store.pool.begin_immediate().await?;
+        // A restored controller signs nothing, not even for a read.
+        if !crate::controller_keys::operations::external_authority_available(&mut tx).await? {
+            return Err(GitError::Denied);
+        }
         let jwt =
             super::super::secret_broker::github_consumer::jwt(&mut tx, &self.key, b, now).await?;
         one(sqlx::query("INSERT INTO git_credential_uses(project_id,binding_version,purpose,recorded_at) VALUES(?,?,?,?)").bind(b.binding.project.as_str()).bind(b.version).bind(purpose).bind(now).execute(&mut *tx).await?.rows_affected())?;

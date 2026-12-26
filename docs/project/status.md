@@ -2,6 +2,16 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## PROD-04 token gates (2026-12-26; branch `fix/github-token-gates`, not merged)
+
+For [#57](https://github.com/ygtdmr/rolvya/issues/57), first of the planned changes before any live GitHub client. Production GitHub access stays disabled. Both changes touch authentication and need the Owner's manual review.
+
+- An installation token whose expiry lay a second beyond one local hour was refused, although GitHub starts the hour after the controller read its clock. Up to 60 seconds is now accepted, and local use still ends after one hour.
+- A controller with a restore hold could still sign an App JWT for a read. It now signs nothing while the hold exists.
+- Sandbox prepared with the Owner's approval: a private test repository with a `main` ruleset, and a private test App with exactly `contents=write`, `pull_requests=write` and `metadata=read`, installed on that repository only. Checked read-only with one metadata token, then revoked. No live publication, webhook delivery or protected-branch refusal has been tested.
+- Web development dependencies: `vite` 8.3.7, `parse5` 8.1.1 and `semver` 7.8.6, for GHSA-p4f5-76q4-ffq7, GHSA-wp8c-jm64-5g84 and GHSA-rfgr-cjwv-66j6. `npm audit` had started to fail on every pull request. `vite` also moves its bundler `rolldown` to 1.2.19, and `parse5` moves `entities` to 9.0.0.
+- Spend: none.
+
 ## Demo feedback round 4: no motion switch, tree selection keeps focus (2026-12-07; branch `codex/v3-panel`, not merged)
 
 - The in-panel "Reduce motion" switch and its preference are removed at the Owner's request. The panel follows the operating system's reduced-motion setting only; every reduced-motion fallback stays.
