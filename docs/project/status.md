@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Faster pull request CI (2026-12-26; branch `codex/ci-speed`, not merged)
+## Release checks beside the tests (2026-12-27; branch `codex/ci-release-speed`, not merged)
+
+The Owner approved starting the release work before the tests finish and rebuilding on a separate runner. Workflow changes need the Owner's manual review.
+
+- The release build with its installed acceptance, and the independent rebuild, now run on two runners beside the Rust and frontend checks. **Release candidate assessment** still needs all of them, compares both builds byte for byte and only then publishes the build candidate. A run with a failed test publishes no candidate.
+- The acceptance binaries compile while the distribution is built, in their own target directory. The journey, its container and its checks are unchanged.
+- Browser test fix: the German and Japanese overflow test could measure the header of the collapsed, fully transparent plan panel, depending on load time. It failed the `main` run `52011015261` that way. It now measures visible elements only.
+- Known defect, not fixed here: on a 375px phone the German Costs and approvals page scrolls sideways by 18px, because of a screen-reader-only table. The test usually measures before that table loads.
+- No product code, dependency or release content changes. Spend: none.
+
+## Faster pull request CI (2026-12-26; merged in PR #102 at `45f7495`)
 
 Pull requests waited 41-48 minutes for **Required checks** in five of the last six successful runs. Workflow configuration changes need the Owner's manual review. No check, test or required status is removed.
 
@@ -11,7 +21,7 @@ Pull requests waited 41-48 minutes for **Required checks** in five of the last s
 - Cause 3: tests compiled SQLite and the cryptography crates without optimization, while most tests migrate a new database. Those dependencies now use `opt-level = 3` in the dev/test profile only: three test groups fell from 104 to 74 seconds locally. Rolvya's own crates keep debug assertions and overflow checks, and the release profile is unchanged.
 - Listing the tests before and after the split gives identical sets: 1189 Rust tests and 180 browser tests.
 - First measured run (`52003922503`): **Required checks** finished after 18.5 minutes, against 41-48 before; the Rust checks took 6 minutes and the frontend checks 6.5. It passed the same 1220 Rust test executions and 180 browser tests as before, and the distributed controller binary is byte-identical. The release assessment is now 11.6 of the 18.5 minutes.
-- The release assessment still waits for the Rust and frontend checks; changing that order is left to the Owner.
+- The release assessment still waits for the Rust and frontend checks; changing that order was left to the Owner (see the section above).
 - No dependency, migration or paid runner. Spend: none.
 
 ## PROD-04 GitHub App key intake (2026-12-26; branch `feat/github-app-intake`, not merged)

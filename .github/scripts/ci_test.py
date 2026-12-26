@@ -149,6 +149,9 @@ class RepositoryChecks(unittest.TestCase):
         self.assertIn('needs: [repository, rust-parts]', workflow)
         self.assertIn('needs: [repository, web-static, browser]', workflow)
         self.assertIn('needs: [repository, secrets, rust, audit, web, release]', workflow)
+        # No build candidate is published before every check and both builds passed.
+        self.assertIn('needs: [repository, secrets, rust, web, release-build, release-rebuild]', workflow)
+        self.assertIn('diff --recursive --no-dereference candidate independent-candidate', workflow)
 
     def test_manifest_coverage_accepts_verified_roots_and_members_only(self):
         self.write('Cargo.toml', '[workspace]')

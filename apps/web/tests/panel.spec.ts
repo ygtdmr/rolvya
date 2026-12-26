@@ -338,6 +338,9 @@ for (const [name, lang] of [
             ),
           ]
             .filter((el) => el.offsetParent !== null)
+            // Below 1440px the plan panel starts collapsed: zero width and
+            // fully transparent. Its header is not on screen, so not clipped.
+            .filter((el) => el.checkVisibility({ opacityProperty: true }))
             .filter((el) => el.scrollWidth > el.clientWidth + 1)
             .filter((el) => getComputedStyle(el).textOverflow !== "ellipsis")
             .map((el) => el.outerHTML.slice(0, 80)),
