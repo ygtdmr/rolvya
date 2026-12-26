@@ -305,6 +305,9 @@ jobs:
       # runs `cargo build` itself on the clean commit and finds this build fresh.
       - name: Build, seal and inspect actual optimized distribution
         run: |
+          # The first cargo call installs the components of rust-toolchain.toml.
+          # Two concurrent first calls would race for the same download.
+          cargo --version
           (
             cargo build --release --locked -p rolvya-release --features journey --target-dir "$RUNNER_TEMP/acceptance-target"
             cargo build --release --locked -p rolvya-controller --features offline-validation --bin rolvya-controller-offline --target-dir "$RUNNER_TEMP/acceptance-target"
