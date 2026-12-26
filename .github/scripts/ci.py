@@ -149,7 +149,33 @@ def verify_rust_manifest_coverage(metadata):
         raise ValueError(f'Unchecked Rust manifest(s) outside verified workspaces: {unchecked}')
 
 
-def rust_check():
+# Substring filters for the slowest library test modules. libtest runs a test in
+# 'unit-a' when its name contains any of them and in 'unit-b' when it contains
+# none, so a new or renamed test always lands in exactly one part.
+UNIT_A_FILTERS = ('github_app::', 'human_auth::')
+RUST_PARTS = ('lint', 'unit-a', 'unit-b', 'integration')
+
+
+def rust_commands(manifest, part=None):
+    """Cargo commands of one CI part, or of the whole gate without a part."""
+    test = ['cargo', 'test', '--manifest-path', manifest, '--workspace', '--all-features', '--locked']
+    skips = [argument for name in UNIT_A_FILTERS for argument in ('--skip', name)]
+    lint = [
+        ['cargo', 'fmt', '--manifest-path', manifest, '--all', '--', '--check'],
+        ['cargo', 'clippy', '--manifest-path', manifest, '--workspace', '--all-targets', '--all-features', '--locked', '--', '-D', 'warnings'],
+    ]
+    # Together the test parts cover what a plain `cargo test` runs: library,
+    # binary and example targets, integration tests and documentation tests.
+    return {
+        None: [*lint, test],
+        'lint': lint,
+        'unit-a': [[*test, '--lib', '--', *UNIT_A_FILTERS]],
+        'unit-b': [[*test, '--lib', '--', *skips]],
+        'integration': [[*test, '--bins', '--examples', '--test', '*'], [*test, '--doc']],
+    }[part]
+
+
+def rust_check(part=None):
     data = inventory()
     if not data['rust']:
         raise ValueError('Rust job invoked without a Rust manifest')
@@ -164,19 +190,20 @@ def rust_check():
                                   'workspace_roots': roots})
     verify_rust_registration({'packages': packages, 'workspace_members': members})
     for manifest in data['rust_manifests']:
-        commands = [
-            ['cargo', 'fmt', '--manifest-path', manifest, '--all', '--', '--check'],
-            ['cargo', 'clippy', '--manifest-path', manifest, '--workspace', '--all-targets', '--all-features', '--locked', '--', '-D', 'warnings'],
-            ['cargo', 'test', '--manifest-path', manifest, '--workspace', '--all-features', '--locked'],
-        ]
-        for command in commands:
+        for command in rust_commands(manifest, part):
             subprocess.run(command, cwd=ROOT, check=True)
-    if data['migrations']:
+    if data['migrations'] and part in (None, 'lint'):
         subprocess.run(['bash', '.github/scripts/check-migrations.sh'], cwd=ROOT, check=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('command', choices=['inventory', 'repository', 'rust'])
-    command = parser.parse_args().command
-    {'inventory': inventory, 'repository': repository_check, 'rust': rust_check}[command]()
+    parser.add_argument('--part', choices=RUST_PARTS, help='run one part of the rust gate; default: all of it')
+    arguments = parser.parse_args()
+    if arguments.part and arguments.command != 'rust':
+        parser.error('--part applies to the rust command only')
+    if arguments.command == 'rust':
+        rust_check(arguments.part)
+    else:
+        {'inventory': inventory, 'repository': repository_check}[arguments.command]()

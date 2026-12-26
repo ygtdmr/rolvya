@@ -2,6 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## Faster pull request CI (2026-12-26; branch `codex/ci-speed`, not merged)
+
+Pull requests waited 41-48 minutes for **Required checks** in five of the last six successful runs. Workflow configuration changes need the Owner's manual review. No check, test or required status is removed.
+
+- Cause 1: one browser job ran 180 tests of three engines one after another (985-1080 seconds of test time in the last five runs), and the release assessment starts only after it. Browser tests now run in nine parallel jobs and the static checks in their own job. **Frontend checks** passes only when all of them pass.
+- Cause 2: one job ran every Rust check in sequence. `ci.py rust --part` now splits them over four parallel jobs, and **Rust checks** passes only when all of them pass. `ci.py rust` without a part still runs the whole gate.
+- Cause 3: tests compiled SQLite and the cryptography crates without optimization, while most tests migrate a new database. Those dependencies now use `opt-level = 3` in the dev/test profile only: three test groups fell from 104 to 74 seconds locally. Rolvya's own crates keep debug assertions and overflow checks, and the release profile is unchanged.
+- Listing the tests before and after the split gives identical sets: 1189 Rust tests and 180 browser tests.
+- The release assessment still waits for the Rust and frontend checks; changing that order is left to the Owner.
+- No dependency, migration or paid runner. Spend: none.
+
 ## PROD-04 GitHub App key intake (2026-12-26; branch `feat/github-app-intake`, not merged)
 
 For [#57](https://github.com/ygtdmr/rolvya/issues/57). Owner decision of 2026-12-26: the controller host supplies the App key, and the Owner then consents to the exact record versions in the panel with step-up. This opens a production write path into the Secret Broker and needs the Owner's manual review.

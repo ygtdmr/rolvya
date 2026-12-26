@@ -127,6 +127,29 @@ class RepositoryChecks(unittest.TestCase):
                 ci.rust_check()
             commands.assert_not_called()
 
+    def test_rust_parts_together_cover_the_whole_gate(self):
+        whole = ci.rust_commands('Cargo.toml')
+        parts = {part: ci.rust_commands('Cargo.toml', part) for part in ci.RUST_PARTS}
+        self.assertEqual(parts['lint'], whole[:2])
+        test = whole[2]
+        self.assertEqual(test[:2], ['cargo', 'test'])
+        # Every part keeps the package and feature selection of the whole run.
+        for part in ('unit-a', 'unit-b', 'integration'):
+            for command in parts[part]:
+                self.assertEqual(command[:len(test)], test)
+        select = {part: [command[len(test):] for command in parts[part]] for part in parts if part != 'lint'}
+        # The same filters select one half of the library tests and skip the other.
+        self.assertEqual(select['unit-a'], [['--lib', '--', *ci.UNIT_A_FILTERS]])
+        self.assertEqual(select['unit-b'], [['--lib', '--', *[a for f in ci.UNIT_A_FILTERS for a in ('--skip', f)]]])
+        self.assertEqual(select['integration'], [['--bins', '--examples', '--test', '*'], ['--doc']])
+
+    def test_ci_workflow_runs_every_rust_part_and_requires_split_jobs(self):
+        workflow = (REAL_ROOT / '.github/workflows/ci.yml').read_text()
+        self.assertIn(f"part: [{', '.join(ci.RUST_PARTS)}]", workflow)
+        self.assertIn('needs: [repository, rust-parts]', workflow)
+        self.assertIn('needs: [repository, web-static, browser]', workflow)
+        self.assertIn('needs: [repository, secrets, rust, audit, web, release]', workflow)
+
     def test_manifest_coverage_accepts_verified_roots_and_members_only(self):
         self.write('Cargo.toml', '[workspace]')
         self.write('crates/checked/Cargo.toml', '[package]')

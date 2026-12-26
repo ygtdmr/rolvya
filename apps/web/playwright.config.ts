@@ -1,7 +1,19 @@
 import { defineConfig, devices } from "@playwright/test";
 const engines = process.env.ROLVYA_BROWSER_ENGINES?.split(",") ?? ["chromium"];
+// CI runs the genuine-controller specs (which need the Rust fixture) and all
+// other specs as separate jobs. The two selections are exact complements, so a
+// new spec file always belongs to one of them; without a suite everything runs.
+const CONTROLLER = "**/controller.spec.ts";
+const suites: Record<string, { testMatch?: string; testIgnore?: string }> = {
+  all: {},
+  controller: { testMatch: CONTROLLER },
+  panel: { testIgnore: CONTROLLER },
+};
+const suite = suites[process.env.ROLVYA_BROWSER_SUITE ?? "all"];
+if (!suite) throw new Error("Unknown ROLVYA_BROWSER_SUITE");
 export default defineConfig({
   testDir: "./tests",
+  ...suite,
   fullyParallel: false,
   workers: 1,
   retries: 0,

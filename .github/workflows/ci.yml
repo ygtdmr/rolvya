@@ -79,13 +79,18 @@ jobs:
             "$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=-1 .
           fi
 
-  rust:
-    name: Rust checks
+  # The gate of `ci.py rust`, split over runners. ci.py defines the parts so that
+  # every test runs in exactly one of them.
+  rust-parts:
+    name: Rust checks (${{ matrix.part }})
     needs: repository
     if: needs.repository.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    # 13-18 minutes on a typical runner; slower runners have exceeded 20.
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, unit-a, unit-b, integration]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,9 +100,26 @@ jobs:
         env:
           RUST_VERSION: ${{ needs.repository.outputs.rust_toolchain }}
         run: rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy
-      - run: python3 .github/scripts/ci.py rust
+      - run: python3 .github/scripts/ci.py rust --part "$PART"
+        env:
+          PART: ${{ matrix.part }}
       - name: Run the installed offline journey without any network
+        if: matrix.part == 'integration'
         run: bash scripts/offline-container-journey.sh
+
+  # Keeps the meaning of "Rust checks" for the required aggregate, the release
+  # assessment and the integration policy: every Rust part passed.
+  rust:
+    name: Rust checks
+    needs: [repository, rust-parts]
+    if: always() && needs.repository.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every Rust part to succeed
+        env:
+          PARTS: ${{ needs.rust-parts.result }}
+        run: test "$PARTS" = success
 
   audit:
     name: Dependency audit
@@ -121,12 +143,12 @@ jobs:
           tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$RUNNER_TEMP" --strip-components=1 cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit
           "$RUNNER_TEMP/cargo-audit" audit
 
-  web:
-    name: Frontend checks
+  web-static:
+    name: Frontend static checks
     needs: repository
     if: needs.repository.outputs.web == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: apps/web
@@ -149,18 +171,7 @@ jobs:
       - run: node scripts/verify-dist.mjs dist-demo
       - run: npm run licenses
       - run: npm audit --audit-level=moderate
-      - name: Install pinned Rust for genuine browser authentication fixtures
-        env:
-          RUST_VERSION: ${{ needs.repository.outputs.rust_toolchain }}
-        run: rustup toolchain install "$RUST_VERSION" --profile minimal
-      - name: Compile private Rust HTTPS browser fixture
-        run: cargo test --manifest-path ../../Cargo.toml -p rolvya-persistence-sqlite --lib --locked --no-run
-        env:
-          CARGO_INCREMENTAL: '0'
-      - run: npx playwright install --with-deps chromium firefox webkit
-      - run: npm run test:browser
-        env:
-          ROLVYA_BROWSER_ENGINES: chromium,firefox,webkit
+      - run: npx playwright install --with-deps chromium
       - run: npm run measure
       # Add JS/TS analysis without replacing the repository's managed Rust/actions
       # default setup. Every SARIF finding fails this job; none are filtered.
@@ -179,12 +190,88 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
-          name: connected-control-browser-evidence
+          name: connected-control-static-evidence
+          path: apps/web/.artifacts/
+          include-hidden-files: true
+          retention-days: 14
+
+  # The same browser suite as one serial run, split over runners: every engine
+  # runs every test exactly once. Each job keeps one Playwright worker, so tests
+  # never compete with each other for a runner.
+  browser:
+    name: Browser checks (${{ matrix.engine }}, ${{ matrix.suite }} ${{ matrix.shard }})
+    needs: repository
+    if: needs.repository.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+        suite: [panel]
+        shard: [1/2, 2/2]
+        include:
+          - {engine: chromium, suite: controller, shard: 1/1}
+          - {engine: firefox, suite: controller, shard: 1/1}
+          - {engine: webkit, suite: controller, shard: 1/1}
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build
+      - run: npm run build:demo
+      - name: Install pinned Rust for genuine browser authentication fixtures
+        if: matrix.suite == 'controller'
+        env:
+          RUST_VERSION: ${{ needs.repository.outputs.rust_toolchain }}
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: Compile private Rust HTTPS browser fixture
+        if: matrix.suite == 'controller'
+        run: cargo test --manifest-path ../../Cargo.toml -p rolvya-persistence-sqlite --lib --locked --no-run
+        env:
+          CARGO_INCREMENTAL: '0'
+      - run: npx playwright install --with-deps "$ROLVYA_BROWSER_ENGINES"
+        env:
+          ROLVYA_BROWSER_ENGINES: ${{ matrix.engine }}
+      # --fully-parallel lets shards split a spec file by test; one worker still
+      # runs the tests of a shard one after another.
+      - run: npm run test:browser -- --fully-parallel --shard="$SHARD"
+        env:
+          ROLVYA_BROWSER_ENGINES: ${{ matrix.engine }}
+          ROLVYA_BROWSER_SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: connected-control-browser-evidence-${{ matrix.engine }}-${{ matrix.suite }}-${{ strategy.job-index }}
           path: |
             apps/web/.artifacts/
             apps/web/test-results/
           include-hidden-files: true
           retention-days: 14
+
+  # Keeps the meaning of "Frontend checks" for the required aggregate, the
+  # release assessment and the integration policy: every frontend job passed.
+  web:
+    name: Frontend checks
+    needs: [repository, web-static, browser]
+    if: always() && needs.repository.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every frontend job to succeed
+        env:
+          STATIC: ${{ needs.web-static.result }}
+          BROWSER: ${{ needs.browser.result }}
+        run: test "$STATIC" = success && test "$BROWSER" = success
 
   release:
     name: Release candidate assessment

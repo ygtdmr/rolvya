@@ -30,7 +30,7 @@ npm run test:browser
 npm run measure
 ```
 
-Browser tests use optimized builds, not Vite HMR. `ROLVYA_CHROMIUM` can identify an installed Chromium executable. CI installs pinned Playwright Chromium/Firefox/WebKit and selects them through `ROLVYA_BROWSER_ENGINES`. Missing or blocked browser installations are not passing tests.
+Browser tests use optimized builds, not Vite HMR. `ROLVYA_CHROMIUM` can identify an installed Chromium executable. CI installs pinned Playwright Chromium/Firefox/WebKit and selects them through `ROLVYA_BROWSER_ENGINES`. CI splits the suite over parallel jobs: `ROLVYA_BROWSER_SUITE=controller` runs `controller.spec.ts` and `panel` runs every other spec, in shards. Together the jobs run every test once per engine; **Frontend checks** passes only when all of them and the static checks pass. Without the variable the whole suite runs. Missing or blocked browser installations are not passing tests.
 
 ## Implemented product
 
