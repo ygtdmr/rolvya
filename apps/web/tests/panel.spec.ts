@@ -229,15 +229,23 @@ test("selecting a graph node keeps the page scroll position", async ({
         el = el.parentElement;
       return Math.round((el ?? document.documentElement).scrollTop || scrollY);
     });
-  await page.evaluate(() => {
-    const main = document.getElementById("main");
-    let el: HTMLElement | null = main;
-    while (el && el.scrollHeight <= el.clientHeight + 1) el = el.parentElement;
-    (el ?? document.documentElement).scrollTop = 160;
-    scrollTo(0, 160);
-  });
-  const before = await scrolled();
-  expect(before).toBeGreaterThan(0);
+  // Opening a page ends with the router's own reset to the top, which can come
+  // after the first node is drawn. Scroll until the position holds, so that
+  // only the selection below can move the page.
+  let before = 0;
+  await expect(async () => {
+    await page.evaluate(() => {
+      const main = document.getElementById("main");
+      let el: HTMLElement | null = main;
+      while (el && el.scrollHeight <= el.clientHeight + 1)
+        el = el.parentElement;
+      (el ?? document.documentElement).scrollTop = 160;
+      scrollTo(0, 160);
+    });
+    await page.waitForTimeout(500);
+    before = await scrolled();
+    expect(before).toBeGreaterThan(0);
+  }).toPass({ timeout: 10000 });
   await node.click();
   await expect(page).toHaveURL(/task=/);
   await page.waitForTimeout(400);

@@ -9,6 +9,7 @@ The Owner approved starting the release work before the tests finish and rebuild
 - The release build with its installed acceptance, and the independent rebuild, now run on two runners beside the Rust and frontend checks. **Release candidate assessment** still needs all of them, compares both builds byte for byte and only then publishes the build candidate. A run with a failed test publishes no candidate.
 - The acceptance binaries compile while the distribution is built, in their own target directory. The journey, its container and its checks are unchanged.
 - Browser test fix: the German and Japanese overflow test could measure the header of the collapsed, fully transparent plan panel, depending on load time. It failed the `main` run `52011015261` that way. It now measures visible elements only.
+- Browser test fix: the test that selecting a graph node keeps the scroll position could scroll before the router's own reset to the top of a newly opened page, and then blamed the selection (CI run `52019723512`). It now scrolls until the position holds, then selects; the assertion is unchanged.
 - Known defect, not fixed here: on a 375px phone the German Costs and approvals page scrolls sideways by 18px, because of a screen-reader-only table. The test usually measures before that table loads.
 - No product code, dependency or release content changes. Spend: none.
 
