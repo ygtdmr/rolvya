@@ -15,6 +15,67 @@ struct SigningKey<'a> {
     app_id: i64,
     pkcs8: &'a str,
 }
+/// GitHub issues App keys as PKCS#1 PEM only; the stored record and the signer use
+/// PKCS#8. Any other label, an encrypted key or extra text is refused.
+pub(in crate::controller_keys) fn pkcs8_from_pem(pem: &[u8]) -> Result<Zeroizing<Vec<u8>>, E> {
+    /// `AlgorithmIdentifier { rsaEncryption, NULL }` after `version 0`.
+    const HEADER: &[u8] = &[
+        0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+        0x01, 0x05, 0x00,
+    ];
+    fn der(tag: u8, parts: &[&[u8]]) -> Result<Zeroizing<Vec<u8>>, E> {
+        let len = u16::try_from(parts.iter().map(|p| p.len()).sum::<usize>())
+            .map_err(|_| E::InvalidInput)?;
+        // Sized up front: growing would leave an unwiped copy behind.
+        let mut out = Zeroizing::new(Vec::with_capacity(usize::from(len) + 4));
+        out.push(tag);
+        match len {
+            0..=0x7f => out.push(len as u8),
+            0x80..=0xff => out.extend([0x81, len as u8]),
+            _ => {
+                out.push(0x82);
+                out.extend(len.to_be_bytes());
+            }
+        }
+        for p in parts {
+            out.extend_from_slice(p);
+        }
+        Ok(out)
+    }
+    let body = std::str::from_utf8(pem)
+        .ok()
+        .and_then(|s| {
+            s.trim_end()
+                .strip_prefix("-----BEGIN RSA PRIVATE KEY-----")?
+                .strip_suffix("-----END RSA PRIVATE KEY-----")
+        })
+        .ok_or(E::InvalidInput)?;
+    let mut compact = Zeroizing::new(String::with_capacity(body.len()));
+    compact.extend(body.chars().filter(|c| !matches!(c, '\r' | '\n')));
+    let pkcs1 = Zeroizing::new(
+        STANDARD
+            .decode(compact.as_bytes())
+            .map_err(|_| E::InvalidInput)?,
+    );
+    let inner = der(0x04, &[&pkcs1])?;
+    der(0x30, &[HEADER, &inner])
+}
+/// The Broker record body the signer reads. Refuses anything that is not an RSA key of
+/// at least 2048 bits.
+pub(in crate::controller_keys) fn signing_record(
+    app: i64,
+    pkcs8: &[u8],
+) -> Result<Zeroizing<String>, E> {
+    let pair = ring::signature::RsaKeyPair::from_pkcs8(pkcs8).map_err(|_| E::InvalidInput)?;
+    if pair.public().modulus_len() < 256 {
+        return Err(E::InvalidInput);
+    }
+    let encoded = Zeroizing::new(STANDARD.encode(pkcs8));
+    Ok(Zeroizing::new(format!(
+        "{{\"format\":1,\"app_id\":{app},\"pkcs8\":\"{}\"}}",
+        encoded.as_str()
+    )))
+}
 pub(in crate::controller_keys) async fn references(
     c: &mut sqlx::SqliteConnection,
     k: &ControllerKey,

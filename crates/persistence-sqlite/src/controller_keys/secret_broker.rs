@@ -1,5 +1,6 @@
 //! Encrypted local authority. Production authentication, entitlement and consumers
 //! are unavailable: all public operations deny until trusted implementations exist.
+//! The one exception is the host intake of a GitHub App's two records (`github_intake`).
 use super::{ControllerBootstrap, ControllerKey};
 use crate::{
     PlanStore, PrincipalId, RequestId,
@@ -12,6 +13,7 @@ use zeroize::Zeroizing;
 pub(in crate::controller_keys) mod aws_consumer;
 pub(in crate::controller_keys) mod crypto;
 pub(in crate::controller_keys) mod github_consumer;
+pub(in crate::controller_keys) mod github_intake;
 #[cfg(feature = "offline-validation")]
 pub mod offline;
 mod store;

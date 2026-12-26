@@ -90,14 +90,7 @@ pub(in crate::controller_keys) fn signing_record(
         .decode(encoded)
         .map(zeroize::Zeroizing::new)
         .map_err(|_| GitError::InvalidInput)?;
-    let pair =
-        ring::signature::RsaKeyPair::from_pkcs8(&pkcs8).map_err(|_| GitError::InvalidInput)?;
-    if pair.public().modulus_len() < 256 {
-        return Err(GitError::InvalidInput);
-    }
-    Ok(zeroize::Zeroizing::new(format!(
-        "{{\"format\":1,\"app_id\":{APP},\"pkcs8\":\"{encoded}\"}}"
-    )))
+    super::super::secret_broker::github_consumer::signing_record(APP, &pkcs8)
 }
 
 struct Object {

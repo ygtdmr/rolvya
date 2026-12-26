@@ -18,7 +18,13 @@ fn unsafe_controller_startup_is_nonzero_and_diagnostics_do_not_echo_inputs() {
         .unwrap();
     file.write_all(b"{\"not_a_configuration\":\"recognizable-private-invalid-input\"}")
         .unwrap();
-    for command in ["serve", "initialize", "recover-key", "unknown-command"] {
+    for command in [
+        "serve",
+        "initialize",
+        "recover-key",
+        "github-app-intake",
+        "unknown-command",
+    ] {
         let output = Command::new(executable())
             .arg(command)
             .arg(&path)

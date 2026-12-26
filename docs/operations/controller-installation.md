@@ -45,6 +45,20 @@ The independent issuer signs the exact serialized `EnrollmentStatement` with Ed2
 
 For an existing project, `prepare-binding CONFIG` reads strict `{project,human,legacy}` input through a protected descriptor. It verifies the exact existing actor and active human and records a short-lived keyed approval. The intended human must then authenticate normally and affirm the approval through the same-origin CSRF-protected `POST /api/control/v1/auth/project-binding` with `{approval,confirm:true}`. This endpoint accepts no caller-selected project/human/role. It invokes existing `bind_existing_project` authority, preserving conflict and last-Owner protection. There is no public ownership claim, bulk adoption or budget change. Current browser enrollment/binding guidance is operator-assisted; no general administration console is exposed.
 
+## GitHub App credentials
+
+`github-app-intake CONFIG` stores one GitHub App's private key and webhook secret in the encrypted Secret Broker for one existing project. It contacts no remote and activates nothing: GitHub access also needs the project Owner's consent to the exact record versions in the panel, and production still has no live GitHub client.
+
+Put both secrets in separate files on the controller host, owned by the service identity with mode 0600, in a directory with mode 0700 that is outside every controller directory (database, custody, scratch, assets, backups, archive). The key file is the PKCS#1 PEM file exactly as GitHub issues it; the command converts it to PKCS#8 in memory. The webhook secret is 32 to 128 printable characters **without a trailing line break**. The command reads strict JSON on stdin that names the files and never contains a secret:
+
+```json
+{ "project": "PROJECT", "request": "intake-1", "app_id": 123, "private_key_file": "/etc/rolvya/github/private-key.pem", "webhook_secret_file": "/etc/rolvya/github/webhook-secret" }
+```
+
+It prints the App ID and the two record references (`signing_key`, `webhook_secret`) for the repository binding, and no secret. Everything is checked before the first write. If the command is interrupted, repeat it with the same `request` and the same files; a different request does not overwrite. To replace both secrets, add `"replace": { "signing_key": 1, "webhook_secret": 1 }` with the current versions and use a new `request`. Consent to the earlier versions stops working at once, so the Owner must consent again. The command is refused while a restore hold exists.
+
+The command cannot check that the key belongs to the App ID; GitHub does that at first use. After a successful intake, remove the plaintext files from the host, and keep any other copy only in protected custody. Replacing a record here does not delete the old key at GitHub.
+
 ## Service, mail and readiness
 
 `serve CONFIG` starts the existing rustls/Axum human panel and bounded backup scheduler, and drains on SIGTERM/SIGINT. Database pool size remains four. Public `/health/live` reports process liveness; `/health/ready` reports a bounded database-serving check only. Host-only `readiness CONFIG` distinguishes schema/key/auth, persistent storage, recent verified backup, restore completion and external reconciliation. Its pre-listener `browser_https_ready` is false. Billable execution is always false in this executable; no Boolean config flag enables workers/providers.

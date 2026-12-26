@@ -1,6 +1,6 @@
 //! RC-04 offline-validation credential intake. Compiled only with the
-//! `offline-validation` feature. Production keeps `Unimplemented`: a production
-//! Broker intake authority is open P0 Broker work (OQ-005), not RC-04.
+//! `offline-validation` feature. Production keeps `Unimplemented`, except for the
+//! host intake of a GitHub App's two records (`github_intake`, PROD-04).
 //!
 //! The offline authority admits only host-operator connection creation and
 //! first storage for `offline-` scopes in API-key mode, plus the simulator's one
