@@ -10,6 +10,7 @@ Pull requests waited 41-48 minutes for **Required checks** in five of the last s
 - Cause 2: one job ran every Rust check in sequence. `ci.py rust --part` now splits them over four parallel jobs, and **Rust checks** passes only when all of them pass. `ci.py rust` without a part still runs the whole gate.
 - Cause 3: tests compiled SQLite and the cryptography crates without optimization, while most tests migrate a new database. Those dependencies now use `opt-level = 3` in the dev/test profile only: three test groups fell from 104 to 74 seconds locally. Rolvya's own crates keep debug assertions and overflow checks, and the release profile is unchanged.
 - Listing the tests before and after the split gives identical sets: 1189 Rust tests and 180 browser tests.
+- First measured run (`52003922503`): **Required checks** finished after 18.5 minutes, against 41-48 before; the Rust checks took 6 minutes and the frontend checks 6.5. It passed the same 1220 Rust test executions and 180 browser tests as before, and the distributed controller binary is byte-identical. The release assessment is now 11.6 of the 18.5 minutes.
 - The release assessment still waits for the Rust and frontend checks; changing that order is left to the Owner.
 - No dependency, migration or paid runner. Spend: none.
 
