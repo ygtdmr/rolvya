@@ -94,6 +94,8 @@ The project owner has **approved Rust as the only Rolvya-owned backend language*
 
 CI stages: formatting/lint → unit/property tests → schema/migration tests → contract/integration suites → security scans → controlled end-to-end suites → docs checks. Each stage reports exact command, environment and artifacts. Merge/release gates, supported platforms and performance budgets need decisions before enforcement.
 
+CI splits the Rust gate over parallel jobs with `ci.py rust --part <lint|unit-a|unit-b|integration>`. Every test runs in exactly one part, and **Rust checks** passes only when every part passes. Locally, `ci.py rust` runs the whole gate. The browser suite is split the same way; see [browser implementation](connected-control-panel.md).
+
 ## Reporting and handoff
 
 For every change record tests run/not run, expected vs actual results, failing cases, residual risks, usage and affected requirement IDs. Update [project status](../project/status.md) only on evidence; do not mark a feature implemented merely because tests are documented.

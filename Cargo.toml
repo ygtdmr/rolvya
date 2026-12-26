@@ -50,3 +50,14 @@ rolvya-plan-validator = { path = "crates/plan-validator" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Tests spend most of their time in SQLite and cryptography. Compile only those
+# dependencies with optimization in the dev/test profile; Rolvya's own crates
+# keep debug assertions and overflow checks. The release profile is unaffected.
+[profile.dev.package]
+libsqlite3-sys = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
