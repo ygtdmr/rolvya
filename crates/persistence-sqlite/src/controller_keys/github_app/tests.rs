@@ -557,6 +557,74 @@ async fn production_network_is_disabled_even_with_verified_existing_key() {
         GitError::LiveIntegrationDisabled
     );
 }
+fn access(f: &Fixture, mode: GitHubMode) -> GitHubAccess {
+    GitHubAccess {
+        app_id: f.binding.app.get(),
+        installation_id: f.binding.installation.get(),
+        repository_id: f.binding.repository.get(),
+        mode,
+    }
+}
+#[tokio::test]
+async fn host_read_only_access_inspects_but_signs_nothing_for_a_write() {
+    let mut f = Fixture::new().await;
+    assert_eq!(
+        f.remote.inspect(&f.project).await.err(),
+        Some(GitError::LiveIntegrationDisabled),
+        "inspection needs a host configuration"
+    );
+    f.remote.access = Some(access(&f, GitHubMode::ReadOnly));
+    let report = f.remote.inspect(&f.project).await.unwrap();
+    assert_eq!(report.head, f.world.base);
+    assert_eq!(report.location, f.binding.location);
+    assert_eq!(report.binding_version, 1);
+    let prepared = f.prepare("task-a").await.unwrap();
+    let uses = f.count("git_credential_uses").await;
+    assert_eq!(
+        f.remote
+            .publish(&f.co, &f.project, &prepared.operation)
+            .await
+            .unwrap_err(),
+        GitError::Denied
+    );
+    assert_eq!(f.count("git_credential_uses").await, uses);
+    assert_eq!(f.world.ref_count().await, 0);
+    // The refusal came before the submission marker, so publishing still works.
+    f.remote.access = Some(access(&f, GitHubMode::Publish));
+    let receipt = f
+        .remote
+        .publish(&f.co, &f.project, &prepared.operation)
+        .await
+        .unwrap();
+    assert_eq!(receipt.state, PublicationState::Published);
+    f.remote.access = Some(access(&f, GitHubMode::ReadOnly));
+    assert_eq!(
+        f.remote
+            .create_pull_request(&f.co, &f.project, &prepared.operation)
+            .await
+            .unwrap_err(),
+        GitError::Denied
+    );
+}
+#[tokio::test]
+async fn host_access_for_another_app_installation_or_repository_signs_nothing() {
+    let mut f = Fixture::new().await;
+    for change in [
+        |a: &mut GitHubAccess| a.app_id += 1,
+        |a: &mut GitHubAccess| a.installation_id += 1,
+        |a: &mut GitHubAccess| a.repository_id += 1,
+    ] {
+        let mut a = access(&f, GitHubMode::Publish);
+        change(&mut a);
+        f.remote.access = Some(a);
+        assert_eq!(
+            f.remote.inspect(&f.project).await.err(),
+            Some(GitError::Denied)
+        );
+    }
+    assert_eq!(f.count("git_credential_uses").await, 0);
+    assert!(f.world.tokens.lock().unwrap().is_empty());
+}
 #[tokio::test]
 async fn sqlite_abort_and_ignored_intent_writes_roll_back_before_remote_effect() {
     for ignore in [false, true] {

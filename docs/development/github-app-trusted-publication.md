@@ -6,7 +6,7 @@ last-reviewed: 2026-10-30
 
 # Trusted GitHub App remote publication
 
-G1-01 is an **offline Rust/SQLite foundation**, with real RS256 signing and bounded GitHub REST request/response handling exercised through private HTTP fixtures. No App was created or installed. The production connector has no client and returns `LiveIntegrationDisabled`; there is no public transport, verifier, credential-export or activation override.
+G1-01 is an **offline Rust/SQLite foundation**, with real RS256 signing and bounded GitHub REST request/response handling exercised through private HTTP fixtures. No App was created or installed for it. By default the production connector has no client and returns `LiveIntegrationDisabled`; there is no public transport, verifier or credential-export override. PROD-04 adds the [host access gate](#host-access-gate-prod-04).
 
 Base: PR [#32](https://github.com/ygtdmr/rolvya/pull/32), merged as `1cb3b2638f71faf24bc2ae8ce188d5ccb59e9a71`, with its complete tree verified against `9d725f6aecd0791efedaa14ab8c78e7d2f803183`. Approved authority remains [ADR 0008](../decisions/0008-github-authentication.md), [remote-only Git](../decisions/0003-remote-git-only.md), the [Git contract](../architecture/git-remote-integration-contract.md) and existing human, financial and worker controls.
 
@@ -59,6 +59,12 @@ Separately, pinned `cargo-audit 0.22.2` with RustSec database `2295466c4e9df2664
 ## Production credential intake (PROD-04)
 
 `rolvya-controller github-app-intake` is the only production path into the Secret Broker. `secret_broker::github_intake` admits one host principal, one `github` connection per project and App (`github-app`, account `app-<id>`), the two records the consumer reads, and only their creation or exact-version replacement. Reads, use, revocation and export stay unavailable, and so does every other provider. GitHub issues PKCS#1 PEM; `github_consumer::pkcs8_from_pem` wraps it as PKCS#8 before storage, so the signer and the record format are unchanged. RSA keys under 2048 bits, encrypted keys and any other PEM label are refused. See [controller installation](../operations/controller-installation.md#github-app-credentials). No real App key has been stored with it yet.
+
+## Host access gate (PROD-04)
+
+`GitHubRemote::open` still has no client. `open_live` needs the host's `github` configuration section, which names one App, installation and repository and a `read_only` or `publish` mode. Its client uses public PKI and the fixed `https://api.github.com` origin, refuses plain HTTP, redirects and proxies, and has bounded timeouts. `GitHubAccess::permits` runs for every token before the App key is opened: another App, installation or repository is refused, and so is a publication or pull request token in `read_only` mode. The gate adds to consent, acceptance and restore checks and replaces none of them.
+
+The only production caller is the read-only host command `github-inspect`. The service composes no publisher, because production has no accepted task results yet. The client has not contacted GitHub. See [controller installation](../operations/controller-installation.md#github-access-gate).
 
 ## Production gates and next work
 

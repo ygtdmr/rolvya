@@ -2,7 +2,9 @@
 //! the Secret Broker. It contacts no remote and activates nothing: GitHub access also
 //! needs the Owner's consent to the returned versions and a live client.
 use super::*;
-use crate::controller_keys::github_app::{AppId, CredentialReference};
+use crate::controller_keys::github_app::{
+    AppId, CredentialReference, GitError, GitHubInspection, GitHubRemote,
+};
 use crate::controller_keys::secret_broker::{
     self as broker, AdminRequest, PutSecret, RecordScope, SecretBroker, SecretValue, SecretVersion,
     github_consumer, github_intake as intake,
@@ -132,6 +134,33 @@ impl HostOperator {
             signing_key,
             webhook_secret,
         })
+    }
+    /// One read-only GitHub check of a project's consented repository binding, with the
+    /// App, installation and repository this host's configuration names.
+    pub async fn github_inspect(
+        &self,
+        project: &ProjectId,
+    ) -> Result<GitHubInspection, OperationError> {
+        let access = self
+            .config
+            .github
+            .as_ref()
+            .ok_or(OperationError::InvalidConfiguration)?;
+        let refused = |e: GitError| match e {
+            GitError::KeyUnavailable => OperationError::RecoveryRequired,
+            GitError::Denied | GitError::Revoked | GitError::Expired => {
+                OperationError::Unauthorized
+            }
+            GitError::Integrity => OperationError::Integrity,
+            GitError::Storage | GitError::Busy => OperationError::Storage,
+            _ => OperationError::Unavailable,
+        };
+        GitHubRemote::open_live(&self.bootstrap, access)
+            .await
+            .map_err(refused)?
+            .inspect(project)
+            .await
+            .map_err(refused)
     }
     /// A private file outside every controller directory, so that no backup, asset
     /// or custody directory ends up holding the plaintext key.

@@ -245,3 +245,46 @@ async fn github_intake_is_refused_while_a_restore_hold_exists() {
     );
     assert_eq!(t.versions().await, 0);
 }
+#[tokio::test]
+async fn github_access_is_absent_by_default_and_its_configuration_is_strict() {
+    let t = Intake::new().await;
+    assert!(t.f.config.github.is_none());
+    assert_eq!(
+        t.f.op.github_inspect(&t.project).await.err(),
+        Some(OperationError::InvalidConfiguration)
+    );
+    let base = serde_json::to_value(&t.f.config).unwrap();
+    let parse = |github: serde_json::Value| {
+        let mut v = base.clone();
+        v["github"] = github;
+        serde_json::from_value::<DeploymentConfig>(v)
+            .map_err(|_| OperationError::InvalidConfiguration)
+            .and_then(|c| c.validate().map(|()| c))
+    };
+    let valid = serde_json::json!({
+        "app_id":APP,"installation_id":7,"repository_id":99,"mode":"read_only"
+    });
+    let config = parse(valid.clone()).unwrap();
+    for (field, value) in [
+        ("app_id", serde_json::json!(0)),
+        ("installation_id", serde_json::json!(-1)),
+        ("repository_id", serde_json::json!("99")),
+        ("mode", serde_json::json!("merge")),
+        ("origin", serde_json::json!("https://example.org")),
+    ] {
+        let mut v = valid.clone();
+        v[field] = value;
+        assert!(parse(v).is_err(), "{field}");
+    }
+    let mut v = valid;
+    v.as_object_mut().unwrap().remove("mode");
+    assert!(parse(v).is_err(), "the mode has no default");
+    // Configured, but the Owner has consented to no binding: refused before any request.
+    let Intake { f, project, .. } = t;
+    f.op.close().await;
+    let op = HostOperator::open(config).await.unwrap();
+    assert_eq!(
+        op.github_inspect(&project).await.err(),
+        Some(OperationError::Unauthorized)
+    );
+}

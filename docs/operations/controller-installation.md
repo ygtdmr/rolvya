@@ -47,7 +47,7 @@ For an existing project, `prepare-binding CONFIG` reads strict `{project,human,l
 
 ## GitHub App credentials
 
-`github-app-intake CONFIG` stores one GitHub App's private key and webhook secret in the encrypted Secret Broker for one existing project. It contacts no remote and activates nothing: GitHub access also needs the project Owner's consent to the exact record versions in the panel, and production still has no live GitHub client.
+`github-app-intake CONFIG` stores one GitHub App's private key and webhook secret in the encrypted Secret Broker for one existing project. It contacts no remote and activates nothing: GitHub access also needs the project Owner's consent to the exact record versions in the panel and the `github` configuration section below.
 
 Put both secrets in separate files on the controller host, owned by the service identity with mode 0600, in a directory with mode 0700 that is outside every controller directory (database, custody, scratch, assets, backups, archive). The key file is the PKCS#1 PEM file exactly as GitHub issues it; the command converts it to PKCS#8 in memory. The webhook secret is 32 to 128 printable characters **without a trailing line break**. The command reads strict JSON on stdin that names the files and never contains a secret:
 
@@ -58,6 +58,18 @@ Put both secrets in separate files on the controller host, owned by the service 
 It prints the App ID and the two record references (`signing_key`, `webhook_secret`) for the repository binding, and no secret. Everything is checked before the first write. If the command is interrupted, repeat it with the same `request` and the same files; a different request does not overwrite. To replace both secrets, add `"replace": { "signing_key": 1, "webhook_secret": 1 }` with the current versions and use a new `request`. Consent to the earlier versions stops working at once, so the Owner must consent again. The command is refused while a restore hold exists.
 
 The command cannot check that the key belongs to the App ID; GitHub does that at first use. After a successful intake, remove the plaintext files from the host, and keep any other copy only in protected custody. Replacing a record here does not delete the old key at GitHub.
+
+## GitHub access gate
+
+Without a `github` section in the controller configuration, no GitHub client exists. The section names exactly one App, installation and repository, and a mode without a default:
+
+```json
+"github": { "app_id": 123, "installation_id": 456, "repository_id": 789, "mode": "read_only" }
+```
+
+`read_only` lets the controller request tokens with read permissions only. `publish` also permits isolated `rolvya/…` attempt branches and draft pull requests, and never a merge. Enabling `publish` is a live Git write and needs the Owner's explicit approval first. The gate only narrows access: current Owner consent, accepted work and the restore hold are still checked, and a binding for another App, installation or repository is refused before the App key is opened.
+
+`github-inspect CONFIG` reads `{ "project": "PROJECT" }` on stdin and makes one read-only check: installation, exact permissions, repository identity and the head of the source branch. It signs an App JWT with the stored key and requests one read token, which GitHub expires after an hour. It prints no secret. `serve` does not use the GitHub client yet.
 
 ## Service, mail and readiness
 

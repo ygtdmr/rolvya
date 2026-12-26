@@ -43,6 +43,11 @@ struct BindingInput {
     human: String,
     legacy: String,
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectInput {
+    project: String,
+}
 #[cfg(feature = "offline-validation")]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -381,6 +386,19 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             println!(
                 "{}",
                 serde_json::to_string(&op.github_app_intake(&body).await?)
+                    .map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
+        }
+        // PROD-04: one read-only GitHub check; needs the `github` configuration section.
+        ("github-inspect", 2) if profile == Profile::Production => {
+            let body: ProjectInput = serde_json::from_slice(&input(4096)?)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            let project = rolvya_domain::ids::ProjectId::new(&body.project)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            println!(
+                "{}",
+                serde_json::to_string(&op.github_inspect(&project).await?)
                     .map_err(|_| OperationError::Integrity)?
             );
             Ok(())

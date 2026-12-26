@@ -2,7 +2,15 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Dependency updates (2026-12-27; branch `chore/dependency-updates`, not merged)
+## PROD-04 live GitHub client and host gate (2026-12-27; branch `feat/github-live-client`, not merged)
+
+For [#57](https://github.com/ygtdmr/rolvya/issues/57). The HTTPS client exists, off by default. It touches GitHub authentication and needs the Owner's manual review.
+
+- A new optional `github` configuration section names one App, installation and repository and a mode, `read_only` or `publish`. Without it there is no client. A token for anything else is refused before the App key is opened. See [controller installation](../operations/controller-installation.md#github-access-gate).
+- New host command `github-inspect`: one read-only check of a consented binding against GitHub. It is the only production caller; `serve` publishes nothing.
+- Not tested against live GitHub. No migration or dependency change. Spend: none.
+
+## Dependency updates (2026-12-27; merged in PR #106 at `5e95606`)
 
 The Owner asked to update every dependency that has a newer release. Every direct Rust and npm dependency is at its newest usable release; [dependency advisories](../development/dependency-advisories.md) lists what stays back and why (TypeScript 6.0.3, the rustls *ring* provider). The Rust toolchain stays at 1.99.1.
 
@@ -58,13 +66,13 @@ Pull requests waited 41-48 minutes for **Required checks** in five of the last s
 - The release assessment still waits for the Rust and frontend checks; changing that order was left to the Owner (see the section above).
 - No dependency, migration or paid runner. Spend: none.
 
-## PROD-04 GitHub App key intake (2026-12-26; branch `feat/github-app-intake`, not merged)
+## PROD-04 GitHub App key intake (2026-12-26; merged in PR #101 at `83b698a`)
 
 For [#57](https://github.com/ygtdmr/rolvya/issues/57). Owner decision of 2026-12-26: the controller host supplies the App key, and the Owner then consents to the exact record versions in the panel with step-up. This opens a production write path into the Secret Broker and needs the Owner's manual review.
 
 - New host command `github-app-intake`: it reads the App's private key and webhook secret from private files, converts GitHub's PKCS#1 PEM to PKCS#8 in memory, and stores both as encrypted records. An intake can be repeated after an interruption, and a replacement must name the current versions. See [controller installation](../operations/controller-installation.md#github-app-credentials).
 - The Broker authority behind it admits only those two GitHub records of the named App. Every other provider and action stays unavailable in production.
-- GitHub access stays disabled: there is no live client. The sandbox App's key has not been stored with this command. No migration, dependency or configuration change. Spend: none.
+- This change adds no live client. The sandbox App's key has not been stored with this command. No migration, dependency or configuration change. Spend: none.
 
 ## PROD-04 token gates (2026-12-26; merged in PR #100 at `90b815e`)
 
