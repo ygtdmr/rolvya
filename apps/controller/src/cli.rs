@@ -374,6 +374,17 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             );
             Ok(())
         }
+        // PROD-04: stores the App key and webhook secret. It activates no GitHub access.
+        ("github-app-intake", 2) if profile == Profile::Production => {
+            let body: GitHubAppIntake = serde_json::from_slice(&input(4096)?)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            println!(
+                "{}",
+                serde_json::to_string(&op.github_app_intake(&body).await?)
+                    .map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
+        }
         ("readiness", 2) => {
             println!(
                 "{}",

@@ -2,7 +2,15 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## PROD-04 token gates (2026-12-26; branch `fix/github-token-gates`, not merged)
+## PROD-04 GitHub App key intake (2026-12-26; branch `feat/github-app-intake`, not merged)
+
+For [#57](https://github.com/ygtdmr/rolvya/issues/57). Owner decision of 2026-12-26: the controller host supplies the App key, and the Owner then consents to the exact record versions in the panel with step-up. This opens a production write path into the Secret Broker and needs the Owner's manual review.
+
+- New host command `github-app-intake`: it reads the App's private key and webhook secret from private files, converts GitHub's PKCS#1 PEM to PKCS#8 in memory, and stores both as encrypted records. An intake can be repeated after an interruption, and a replacement must name the current versions. See [controller installation](../operations/controller-installation.md#github-app-credentials).
+- The Broker authority behind it admits only those two GitHub records of the named App. Every other provider and action stays unavailable in production.
+- GitHub access stays disabled: there is no live client. The sandbox App's key has not been stored with this command. No migration, dependency or configuration change. Spend: none.
+
+## PROD-04 token gates (2026-12-26; merged in PR #100 at `90b815e`)
 
 For [#57](https://github.com/ygtdmr/rolvya/issues/57), first of the planned changes before any live GitHub client. Production GitHub access stays disabled. Both changes touch authentication and need the Owner's manual review.
 

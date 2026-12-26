@@ -255,7 +255,7 @@ impl DeploymentConfig {
         Ok(())
     }
 }
-fn normalized(path: &Path) -> bool {
+pub(super) fn normalized(path: &Path) -> bool {
     path.is_absolute()
         && path != Path::new("/")
         && path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
