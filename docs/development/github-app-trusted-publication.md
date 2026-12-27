@@ -22,7 +22,7 @@ Base: PR [#32](https://github.com/ygtdmr/rolvya/pull/32), merged as `1cb3b2638f7
 
 G1-01’s original R09 path accepts **synthetic result JSON**, not general coding patches. G1-01 publishes exactly those accepted bytes to an Owner-allowed result path. `AcceptedChange` is internal and has no public constructor or deserialization path. A red/green external compile-fail regression guards that boundary; no public publication method accepts caller-manufactured acceptance metadata. It cannot attach unrelated code to a successful task. [G1-02](verified-coding-artifacts.md) now adds a separate typed coding-result path with private synthetic verification; it does not let coding bytes borrow synthetic acceptance. Production independent execution remains blocked.
 
-`GitHubRemote::prepare` calls a narrow R09 bridge in the authoritative transaction. It rechecks actual artifact bytes, accepted manifest/provenance, frozen fingerprint, executable attempt, current fence and succeeded state. Expired execution leases do not erase accepted work. Only trusted generated `refs/heads/rolvya/<installation>/<project>/<task>/<attempt>` identities are used; each component is SHA-256 encoded. There is no caller-chosen destination, force update, deletion or merge endpoint.
+`GitHubRemote::prepare` calls a narrow R09 bridge in the authoritative transaction. It rechecks actual artifact bytes, accepted manifest/provenance, frozen fingerprint, executable attempt, current fence and succeeded state. Expired execution leases do not erase accepted work. Only trusted generated `refs/heads/rolvya/<installation>/<project>/<task>/<attempt>` identities are used; each component is the first 192 bits of a SHA-256 digest, so the whole reference has 213 bytes and fits GitHub's 255-byte limit. There is no caller-chosen destination, force update, deletion or merge endpoint.
 
 Allowed-prefix policy is bound to Owner consent. Traversal, hidden/Git paths, workflow/security/credential configuration, manifest files and unsupported file types are denied. The trusted controller computes the exact content-addressed blob, complete tree and deterministic commit before any remote Git write. Git SHA-1 is used only for Git object protocol identity; accepted evidence, operation commitments and MACs use SHA-256/HMAC.
 
@@ -64,11 +64,54 @@ Separately, pinned `cargo-audit 0.22.2` with RustSec database `2295466c4e9df2664
 
 `GitHubRemote::open` still has no client. `open_live` needs the host's `github` configuration section, which names one App, installation and repository and a `read_only` or `publish` mode. Its client uses public PKI and the fixed `https://api.github.com` origin, refuses plain HTTP, redirects and proxies, and has bounded timeouts. `GitHubAccess::permits` runs for every token before the App key is opened: another App, installation or repository is refused, and so is a publication or pull request token in `read_only` mode. The gate adds to consent, acceptance and restore checks and replaces none of them.
 
-The only production caller is the read-only host command `github-inspect`. The service composes no publisher, because production has no accepted task results yet. The client has not contacted GitHub. See [controller installation](../operations/controller-installation.md#github-access-gate).
+The only production caller is the read-only host command `github-inspect`. The service composes no publisher, because production has no accepted task results yet. The [live sandbox run](#live-sandbox-evidence-prod-04) exercised the same client. See [controller installation](../operations/controller-installation.md#github-access-gate).
+
+## Live sandbox evidence (PROD-04)
+
+On 2026-12-27 the production client ran against the Owner's private sandbox repository with a private test App. The Owner had approved writes to that repository only: isolated branches, draft pull requests and one write to `main` that had to be refused. **The accepted result was synthetic and the run came from a test, so this is not evidence about an installed controller.** The controller store, Owner consent and key custody were the test fixture's; the App key, signing, tokens, network and repository were real.
+
+Observed:
+
+- A `read_only` host refused publication before any token was signed for it.
+- One isolated branch and one draft pull request were created. Repeating both operations created nothing new. The pull request was open, draft and unmerged.
+- A fast-forward of `main` with a `contents=write` token got status 422, "Changes must be made through a pull request." `main` kept its commit. The ruleset has no bypass actor. So the ruleset refused the write, not a missing permission.
+- A revoked installation token got status 401 on its next use. Every token the run received was revoked at the end.
+
+GitHub's `x-accepted-github-permissions` header states what each call needs. This is the complete list of calls the client made:
+
+| Credential | Call | Status | GitHub requires |
+| --- | --- | --- | --- |
+| App JWT | `GET /app/installations/{id}` | 200 | App JWT |
+| App JWT | `POST /app/installations/{id}/access_tokens` | 201 | App JWT |
+| App JWT | `GET /repos/{repository}/installation` | 200 | App JWT |
+| every token | `GET /repositories/{id}` | 200 | `metadata=read` |
+| `read`, `publication` | `GET /repos/{repository}/git/ref/{ref}` | 200, 404 | `contents=read` |
+| `read` | `GET /repos/{repository}/git/commits/{id}` | 200 | `contents=read` |
+| `read` | `GET /repos/{repository}/git/trees/{id}` | 200 | `contents=read` |
+| `read` | `GET /repos/{repository}/git/blobs/{id}` | 200 | `contents=read` |
+| `publication` | `POST /repos/{repository}/git/blobs` | 201 | `contents=write` |
+| `publication` | `POST /repos/{repository}/git/trees` | 201 | `contents=write` |
+| `publication` | `POST /repos/{repository}/git/commits` | 201 | `contents=write` |
+| `publication` | `POST /repos/{repository}/git/refs` | 201 | `contents=write`; also `workflows=write` when a workflow file changes |
+| `pull_request` | `GET /repos/{repository}/pulls` | 200 | `pull_requests=read` |
+| `pull_request` | `POST /repos/{repository}/pulls` | 201 | `pull_requests=write` |
+
+The App's three permissions, `contents=write`, `pull_requests=write` and `metadata=read`, are therefore all used and sufficient. The test alone made two further calls: `PATCH /repos/{repository}/git/refs/heads/main` and `DELETE /installation/token`.
+
+The first attempts failed and exposed two defects that the simulation had hidden. Both are fixed, and the simulated remotes now behave like GitHub:
+
+1. Branch names had 277 bytes. GitHub refuses references over 255 bytes, so no publication could have succeeded. An intent prepared under the old name is refused after an upgrade; no production controller has one.
+2. GitHub returns a commit message without its final newline. The receipt check compared it exactly and reported `Integrity` after a correct publication. It now ignores trailing white space; the commit identity, checked first, covers the exact bytes.
+
+The failed attempts left one extra isolated branch without a pull request in the sandbox.
+
+The scenario is `github_app/tests/live.rs`. CI runs it against the simulated remote. The live variants are ignored tests, started by hand with `ROLVYA_GITHUB_SANDBOX` naming a private folder that holds `sandbox.json` (`app_id`, `installation_id`, `repository_id`, `location`), `private-key.pem` and `webhook-secret`. Each publication run writes a new branch and pull request and needs the Owner's approval.
+
+Not tested live: a suspended or removed installation (`live_sandbox_suspension` is ready and needs the Owner to suspend it), key rollover, rate limits, webhooks and coding artifacts.
 
 ## Production gates and next work
 
-Real App registration/installation, protected key onboarding, permission/ruleset/bypass verification, effective webhook trust/transport, live App signing-key rollover and operational restore policy require separate authorized integration evidence. Real-source/commit interoperability and real protected-branch behavior have not been tested. G1-01’s positive scope is accepted synthetic result bytes; [G1-02](verified-coding-artifacts.md) adds independently fixture-verified coding artifacts, with production runner attestation still unavailable. No live credentials, external user-repository publication, email, cloud/model operations or spending occurred. No protected merge or next milestone is started.
+Installed-controller publication, effective webhook trust/transport, live App signing-key rollover and operational restore policy require separate authorized integration evidence. Commit interoperability and protected-branch behavior are tested only in the sandbox run above. G1-01’s positive scope is accepted synthetic result bytes; [G1-02](verified-coding-artifacts.md) adds independently fixture-verified coding artifacts, with production runner attestation still unavailable. No live credentials, external user-repository publication, email, cloud/model operations or spending occurred. No protected merge or next milestone is started.
 
 ## Official contracts checked 2026-10-30
 

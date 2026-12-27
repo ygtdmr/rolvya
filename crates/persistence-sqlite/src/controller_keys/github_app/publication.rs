@@ -832,7 +832,9 @@ impl RemoteGit for GitHubRemote {
             || http::sha(&remote["tree"]["sha"])? != i.tree
             || remote["parents"].as_array().is_none_or(|p| p.len() != 1)
             || http::sha(&remote["parents"][0]["sha"])? != i.base
-            || remote["message"] != i.message()
+            // GitHub returns the message without its final newline; the checked commit
+            // identity already covers the exact bytes.
+            || remote["message"].as_str().map(str::trim_end) != Some(i.message().trim_end())
         {
             return Err(GitError::Integrity);
         }

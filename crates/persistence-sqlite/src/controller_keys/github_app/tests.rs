@@ -25,6 +25,20 @@ fn unsafe_paths_and_protected_configuration_fail_closed() {
     assert!(model::path("src/main.rs").is_ok());
 }
 #[test]
+fn isolated_branch_fits_githubs_limit_and_depends_on_every_identity() {
+    let target = model::target("i", "p", "t", "a");
+    assert_eq!(target.len(), 213);
+    assert!(target.starts_with("refs/heads/rolvya/"));
+    for other in [
+        model::target("x", "p", "t", "a"),
+        model::target("i", "x", "t", "a"),
+        model::target("i", "p", "x", "a"),
+        model::target("i", "p", "t", "x"),
+    ] {
+        assert_ne!(target, other);
+    }
+}
+#[test]
 fn source_branch_ref_syntax_is_bounded() {
     for p in [
         "",
@@ -41,6 +55,7 @@ fn source_branch_ref_syntax_is_bounded() {
 }
 
 mod fixture;
+mod live;
 use fixture::*;
 use serde_json::json;
 use std::sync::atomic::Ordering;

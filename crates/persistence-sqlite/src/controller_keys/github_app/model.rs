@@ -218,13 +218,16 @@ pub(super) fn allowed(b: &RepositoryBinding, p: &str) -> Result<(), GitError> {
     }
     Ok(())
 }
+/// The isolated branch of one attempt. GitHub refuses references over 255 bytes, so each
+/// component is the first 192 bits of its SHA-256 digest; the whole name has 213 bytes.
 pub(super) fn target(installation: &str, project: &str, task: &str, attempt: &str) -> String {
+    let part = |v: &str| hash(v.as_bytes())[..48].to_owned();
     format!(
         "refs/heads/rolvya/{}/{}/{}/{}",
-        hash(installation.as_bytes()),
-        hash(project.as_bytes()),
-        hash(task.as_bytes()),
-        hash(attempt.as_bytes())
+        part(installation),
+        part(project),
+        part(task),
+        part(attempt)
     )
 }
 /// Git's SHA-1 object identity only; authorization and artifact commitments use SHA-256/HMAC.
