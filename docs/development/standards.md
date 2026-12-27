@@ -40,7 +40,7 @@ Before editing, an agent must:
 
 1. Scope one reviewable change to an existing planned task; pin its starting commit.
 2. Make changes on an isolated **remote** branch or equivalent remote workspace; no local desktop sync.
-3. Prefer conventional commits (`type(scope): summary`) as a *proposed* convention, subject to owner approval.
+3. Use conventional commits (`type(scope): summary`) for pull request titles, which become the commit titles on `main`.
 4. Keep schema migrations forward/backward-compatible under a documented migration policy; rollback must not silently discard durable tasks or spending records.
 5. Include tests, benchmark results where relevant and a manifest of changed files/refs.
 6. Update affected Markdown specifications, ADR links and [actual status](../project/status.md) **in the same change** when implementation behavior changes.
@@ -73,4 +73,4 @@ An agent must not claim completion unless its deliverables, reproducible tests, 
 
 ## Open decisions
 
-Rust edition/toolchain, remaining dependency versions, SQLite schema/migrations and `synchronous`/checkpoint policy, application style/linter tooling, commit-convention approval, coverage thresholds and performance SLOs still need their implementation/evidence. The [repository CI and routine merge contract](pull-request-integration.md) now defines CODEOWNERS, branch-rule and automation direction; settings and live protected-merge verification are explicit activation gates. **Axum, SQLx and initial WAL/pool/busy settings are already Approved (ADRs 0012–0014).** **Backend Rust and SQLite database engines are settled.**
+Rust edition/toolchain, remaining dependency versions, SQLite schema/migrations and `synchronous`/checkpoint policy, application style/linter tooling, coverage thresholds and performance SLOs still need their implementation/evidence. The [pull request integration contract](pull-request-integration.md) defines CI, rulesets, branch names and the merge process. **Axum, SQLx and initial WAL/pool/busy settings are already Approved (ADRs 0012–0014).** **Backend Rust and SQLite database engines are settled.**

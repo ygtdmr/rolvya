@@ -1,4 +1,3 @@
-# Advisory ownership only: the sole Owner also authors Codex PRs.
-# Required CODEOWNER approval would deadlock; rules require zero reviews.
-# Sensitive changes stay excluded from the automatic merge controller.
+# Advisory ownership only: the sole Owner also authors the pull requests.
+# Required CODEOWNER approval would deadlock; the main ruleset requires zero reviews.
 * @ygtdmr

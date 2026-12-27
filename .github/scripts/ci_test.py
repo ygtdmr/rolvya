@@ -23,17 +23,8 @@ class RepositoryChecks(unittest.TestCase):
         ci.ROOT = Path(self.temp.name)
         self.addCleanup(setattr, ci, 'ROOT', REAL_ROOT)
         subprocess.run(['git', 'init', '-q', str(ci.ROOT)], check=True)
-        for name in ('LICENSE', '.github/CODEOWNERS', '.github/integration-policy.json', '.github/integration-ruleset.json', '.github/scripts/integration-policy.cjs'):
+        for name in ('LICENSE', '.github/CODEOWNERS', '.github/rulesets/main.json', '.github/rulesets/release-tags.json'):
             self.write(name, (REAL_ROOT / name).read_text())
-        # Repository fixtures are deliberately implementation-free, even after
-        # the real project registers source components or routine boundaries.
-        policy = json.loads((ci.ROOT / '.github/integration-policy.json').read_text())
-        policy['sourceRules'] = []
-        self.write('.github/integration-policy.json', json.dumps(policy))
-        generated = subprocess.check_output(['node', '-e',
-            "const fs=require('node:fs'); const m=require(process.argv[1]); const p=JSON.parse(fs.readFileSync(process.argv[2])); process.stdout.write(m.codeowners(p));",
-            str(ci.ROOT / '.github/scripts/integration-policy.cjs'), str(ci.ROOT / '.github/integration-policy.json')], text=True)
-        self.write('.github/CODEOWNERS', generated)
 
     def write(self, name, text):
         path = ci.ROOT / name
@@ -127,6 +118,19 @@ class RepositoryChecks(unittest.TestCase):
                 ci.rust_check()
             commands.assert_not_called()
 
+    def test_verified_workspace_runs_every_command_of_the_part(self):
+        self.write('Cargo.toml', '[workspace]')
+        self.write('Cargo.lock', '')
+        self.write('rust-toolchain.toml', '[toolchain]\nchannel="1.99.1"')
+        data, files = ci.inventory(), ci.tracked_files()
+        metadata = {'workspace_root': str(ci.ROOT), 'packages': [], 'workspace_members': []}
+        with patch.object(ci, 'inventory', return_value=data), \
+                patch.object(ci, 'tracked_files', return_value=files), \
+                patch.object(ci.subprocess, 'check_output', return_value=json.dumps(metadata)), \
+                patch.object(ci.subprocess, 'run') as commands:
+            ci.rust_check('lint')
+        self.assertEqual([call.args[0] for call in commands.call_args_list], ci.rust_commands('Cargo.toml', 'lint'))
+
     def test_rust_parts_together_cover_the_whole_gate(self):
         whole = ci.rust_commands('Cargo.toml')
         parts = {part: ci.rust_commands('Cargo.toml', part) for part in ci.RUST_PARTS}
@@ -200,53 +204,56 @@ class RepositoryChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Rust workspace'):
             ci.inventory()
 
+    def weaken(self, name, change):
+        path = f'.github/rulesets/{name}.json'
+        ruleset = json.loads((REAL_ROOT / path).read_text())
+        change(ruleset, {rule['type']: rule.get('parameters') for rule in ruleset['rules']})
+        self.write(path, json.dumps(ruleset))
 
-    def test_shared_owner_is_valid_but_foreign_author_fails_repository_ci(self):
-        ci.repository_check()
-        policy = json.loads((ci.ROOT / '.github/integration-policy.json').read_text())
-        policy['account']['id'] = 999
-        self.write('.github/integration-policy.json', json.dumps(policy))
-        with self.assertRaisesRegex(ValueError, 'pinned repository Owner'):
-            ci.repository_check()
-
-    def test_codeowner_or_general_self_approval_deadlocks_fail_repository_ci(self):
-        template = json.loads((ci.ROOT / '.github/integration-ruleset.json').read_text())
+    def test_rulesets_that_require_self_approval_fail(self):
         for key, value in [('require_code_owner_review', True), ('required_approving_review_count', 1), ('require_last_push_approval', True)]:
-            bad = json.loads(json.dumps(template))
-            bad['rules'][-1]['parameters'][key] = value
-            self.write('.github/integration-ruleset.json', json.dumps(bad))
-            with self.assertRaisesRegex(ValueError, 'must not require self-approval'):
-                ci.repository_check()
+            with self.subTest(key):
+                self.weaken('main', lambda _, rules: rules['pull_request'].update({key: value}))
+                with self.assertRaisesRegex(ValueError, 'must not require self-approval'):
+                    ci.repository_check()
 
-    def test_ruleset_template_cannot_ship_active_before_settings_and_smoke(self):
-        template = json.loads((ci.ROOT / '.github/integration-ruleset.json').read_text())
-        template['enforcement'] = 'active'
-        self.write('.github/integration-ruleset.json', json.dumps(template))
-        with self.assertRaisesRegex(ValueError, 'template must stay disabled'):
-            ci.repository_check()
+    def test_rulesets_with_a_bypass_or_without_enforcement_fail(self):
+        for name in ('main', 'release-tags'):
+            for key, value in [('enforcement', 'disabled'), ('bypass_actors', [{'actor_id': 5}])]:
+                with self.subTest(name=name, key=key):
+                    self.weaken(name, lambda ruleset, _: ruleset.update({key: value}))
+                    with self.assertRaisesRegex(ValueError, f'Ruleset {name} must be active without bypass'):
+                        ci.repository_check()
+            self.weaken(name, lambda *_: None)
+        ci.repository_check()
 
-    def test_speculative_source_registration_fails_repository_ci(self):
-        policy = json.loads((ci.ROOT / '.github/integration-policy.json').read_text())
-        policy['sourceRules'] = [{'kind': 'rust', 'root': 'crates/text/src/format', 'manifest': 'Cargo.toml',
-            'tests': ['crates/text/tests/format.rs'], 'rationale': 'Unimplemented fixture'}]
-        self.write('.github/integration-policy.json', json.dumps(policy))
-        with self.assertRaises((ValueError, FileNotFoundError)):
-            ci.repository_check()
+    def test_rulesets_cannot_exclude_refs(self):
+        for name in ('main', 'release-tags'):
+            with self.subTest(name):
+                self.weaken(name, lambda ruleset, _: ruleset['conditions']['ref_name'].update(exclude=['refs/heads/main']))
+                with self.assertRaisesRegex(ValueError, f'Ruleset {name} must cover'):
+                    ci.repository_check()
 
+    def test_every_protection_rule_is_mandatory(self):
+        for name in ('main', 'release-tags'):
+            for rule in json.loads((REAL_ROOT / f'.github/rulesets/{name}.json').read_text())['rules']:
+                with self.subTest(name=name, rule=rule['type']):
+                    self.weaken(name, lambda ruleset, _: ruleset['rules'].remove(rule))
+                    with self.assertRaisesRegex(ValueError, f'Ruleset {name} must'):
+                        ci.repository_check()
+            self.weaken(name, lambda *_: None)
 
-    def test_registered_rust_source_and_tests_must_really_belong_to_checked_workspace(self):
-        policy = json.loads((ci.ROOT / '.github/integration-policy.json').read_text())
-        rule = {'kind': 'rust', 'root': 'crates/text/src/format', 'manifest': 'crates/text/Cargo.toml',
-                'tests': ['crates/text/tests/format.rs'], 'rationale': 'Formatting fixture'}
-        policy['sourceRules'] = [rule]
-        self.write('.github/integration-policy.json', json.dumps(policy))
-        with self.assertRaisesRegex(ValueError, 'checked workspace'):
-            ci.verify_rust_registration({'packages': [], 'workspace_members': []})
-        package = {'id': 'text', 'manifest_path': str(ci.ROOT / rule['manifest']), 'targets': []}
-        with self.assertRaisesRegex(ValueError, 'Cargo test target'):
-            ci.verify_rust_registration({'packages': [package], 'workspace_members': ['text']})
-        package['targets'] = [{'kind': ['test'], 'src_path': str(ci.ROOT / rule['tests'][0])}]
-        ci.verify_rust_registration({'packages': [package], 'workspace_members': ['text']})
+    def test_weaker_main_rule_parameters_fail(self):
+        for rule, change in [
+                ('required_status_checks', {'strict_required_status_checks_policy': False}),
+                ('required_status_checks', {'required_status_checks': [{'context': 'Required checks'}]}),
+                ('code_scanning', {'code_scanning_tools': []}),
+                ('pull_request', {'allowed_merge_methods': ['merge', 'squash']}),
+                ('pull_request', {'required_review_thread_resolution': False})]:
+            with self.subTest(rule=rule, change=change):
+                self.weaken('main', lambda _, rules: rules[rule].update(change))
+                with self.assertRaisesRegex(ValueError, 'Ruleset main must'):
+                    ci.repository_check()
 
 
 if __name__ == '__main__':

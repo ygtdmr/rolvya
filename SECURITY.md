@@ -20,11 +20,11 @@ No security certification, service-level agreement, or production-readiness guar
 
 The preferred reporting channel is the repository's [GitHub Security Advisories](https://github.com/ygtdmr/rolvya/security/advisories) page:
 
-1. Choose **Report a vulnerability** if the button is available.
+1. Choose **Report a vulnerability**.
 2. Submit a private report describing the impact and a minimal, safe reproduction.
 3. Use that private advisory thread for follow-up and coordination.
 
-This option works for external reporters **only when repository Private vulnerability reporting is enabled**. The maintainer must enable it in GitHub repository security settings. If the button is unavailable, **do not publish vulnerability details merely to reach the maintainer**. Use a private contact channel independently published by the maintainer, if one is available; otherwise retain the details privately until a suitable channel is established. No security-reporting email address or alternative confidential endpoint is currently designated in this file.
+Private vulnerability reporting is enabled for this repository. If the button is unavailable, **do not publish vulnerability details merely to reach the maintainer**. Use a private contact channel independently published by the maintainer, if one is available; otherwise retain the details privately until a suitable channel is established. No security-reporting email address or alternative confidential endpoint is currently designated in this file.
 
 Please use ordinary [GitHub Issues](https://github.com/ygtdmr/rolvya/issues) only for non-sensitive bugs, feature requests, and documentation corrections that do not reveal an exploitable weakness.
 

@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # Every main commit has its own group, so its run is never cancelled.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -32,16 +33,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
       - run: python3 .github/scripts/ci.py inventory
         id: inventory
       - run: python3 .github/scripts/ci.py repository
         env:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      - run: node --test --test-isolation=none .github/scripts/integrate.test.cjs
       - run: python3 -m unittest discover -s .github/scripts -p '*_test.py'
       - name: Validate GitHub workflow definitions
         run: |
@@ -108,7 +105,7 @@ jobs:
         run: bash scripts/offline-container-journey.sh
 
   # Keeps the meaning of "Rust checks" for the required aggregate, the release
-  # assessment and the integration policy: every Rust part passed.
+  # assessment: every Rust part passed.
   rust:
     name: Rust checks
     needs: [repository, rust-parts]
@@ -259,7 +256,7 @@ jobs:
           retention-days: 14
 
   # Keeps the meaning of "Frontend checks" for the required aggregate, the
-  # release assessment and the integration policy: every frontend job passed.
+  # release assessment: every frontend job passed.
   web:
     name: Frontend checks
     needs: [repository, web-static, browser]
