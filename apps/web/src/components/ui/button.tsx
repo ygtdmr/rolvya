@@ -49,6 +49,7 @@ export function Button({
   type,
   title,
   "aria-describedby": describedBy,
+  "aria-disabled": ariaDisabled,
   ...props
 }: ButtonProps) {
   const id = useId();
@@ -62,7 +63,7 @@ export function Button({
         {...props}
         disabled={disabled || loading}
         aria-busy={loading || undefined}
-        aria-disabled={blocked || undefined}
+        aria-disabled={blocked || ariaDisabled || undefined}
         aria-describedby={
           blocked ? cn(describedBy, `${id}-reason`) : describedBy
         }

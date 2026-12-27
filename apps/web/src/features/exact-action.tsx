@@ -29,15 +29,24 @@ export interface ExactAction<P> {
   /** A fresh, unexpired proof is attached to the pending action. */
   proof: boolean;
   run: (command: ActionCommand<P> | { status: string }) => Promise<void>;
+  /** The person pressed a command while commands were paused; nothing was sent. */
+  refused: boolean;
+  /** Records such a press and returns true while commands are paused. */
+  refuse: () => boolean;
+  clearRefusal: () => void;
 }
 export function useExactAction<P>({
   allowed,
+  paused = false,
   send,
   onCommitted,
   committedMessage,
   deniedMessage,
 }: {
+  /** The person has the authority this action needs. */
   allowed: boolean;
+  /** Authority is being revalidated: say so instead of sending a command. */
+  paused?: boolean;
   send: (
     command: ActionCommand<P> | { status: string },
   ) => Promise<ActionReceipt>;
@@ -51,6 +60,7 @@ export function useExactAction<P>({
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [remaining, setRemaining] = useState(0);
+  const [refused, setRefused] = useState(false);
   const inFlight = useRef(false);
   const deadline = useRef(0);
   const mounted = useRef(true);
@@ -78,9 +88,14 @@ export function useExactAction<P>({
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
   }, [receipt]);
+  const refuse = () => {
+    if (paused) setRefused(true);
+    return paused;
+  };
   const run = async (command: ActionCommand<P> | { status: string }) => {
-    if (inFlight.current || !allowed) return;
+    if (inFlight.current || !allowed || refuse()) return;
     inFlight.current = true;
+    setRefused(false);
     setBusy(true);
     setMessage("");
     try {
@@ -113,6 +128,9 @@ export function useExactAction<P>({
     remaining,
     proof: receipt?.state === "pending" && receipt.proofExpiresAt !== null,
     run,
+    refused,
+    refuse,
+    clearRefusal: () => setRefused(false),
   };
 }
 
@@ -121,6 +139,7 @@ export function ExactActionSteps<P>({
   action,
   proposal,
   allowed,
+  paused = false,
   stale,
   commitLabel,
   heldVerb,
@@ -128,18 +147,25 @@ export function ExactActionSteps<P>({
   action: ExactAction<P>;
   proposal: P;
   allowed: boolean;
+  /**
+   * Commands are paused for a moment. The buttons look and announce as
+   * disabled but still receive the press, so it can be answered: a natively
+   * disabled button would drop it silently (#92).
+   */
+  paused?: boolean;
   /** The authoritative state changed: this proposal can no longer authorize. */
   stale: boolean;
   commitLabel: string;
   heldVerb: string;
 }): ReactNode {
   const t = useT();
-  const { receipt, busy, uncertain, proof, remaining, run } = action;
+  const { receipt, busy, uncertain, proof, remaining, run, refuse } = action;
   const [emailKind, setEmailKind] = useState<"otp" | "magic_link">(
     "magic_link",
   );
   const submitProof = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (refuse()) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     form.reset();
@@ -181,6 +207,7 @@ export function ExactActionSteps<P>({
                 type="submit"
                 loading={busy}
                 disabled={!allowed}
+                aria-disabled={paused}
                 variant="primary"
               >
                 {t("exact.verify")}
@@ -191,6 +218,8 @@ export function ExactActionSteps<P>({
               <p className="text-sm text-muted">{t("exact.emailOnly")}</p>
               <Button
                 loading={busy}
+                disabled={!allowed}
+                aria-disabled={paused}
                 onClick={() => {
                   setEmailKind("magic_link");
                   void run({
@@ -205,6 +234,8 @@ export function ExactActionSteps<P>({
               </Button>
               <Button
                 loading={busy}
+                disabled={!allowed}
+                aria-disabled={paused}
                 variant="ghost"
                 onClick={() => {
                   setEmailKind("otp");
@@ -231,6 +262,7 @@ export function ExactActionSteps<P>({
           className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
+            if (refuse()) return;
             const form = e.currentTarget,
               data = new FormData(form);
             form.reset();
@@ -262,7 +294,12 @@ export function ExactActionSteps<P>({
             autoComplete="one-time-code"
             maxLength={6}
           />
-          <Button type="submit" loading={busy} disabled={!allowed}>
+          <Button
+            type="submit"
+            loading={busy}
+            disabled={!allowed}
+            aria-disabled={paused}
+          >
             {t("exact.confirmProof")}
           </Button>
         </form>
@@ -278,6 +315,7 @@ export function ExactActionSteps<P>({
             variant="primary"
             loading={busy}
             disabled={remaining === 0 || uncertain || !allowed}
+            aria-disabled={paused}
             onClick={() => {
               if (receipt)
                 void run({
@@ -302,6 +340,7 @@ export function ExactActionSteps<P>({
         <Button
           loading={busy}
           disabled={!allowed}
+          aria-disabled={paused}
           onClick={() => void run({ status: receipt.action })}
         >
           {t("exact.inspect")}
@@ -310,6 +349,7 @@ export function ExactActionSteps<P>({
       {!receipt && !busy && (
         <Button
           disabled={!allowed}
+          aria-disabled={paused}
           onClick={() => void run({ stage: "prepare", proposal })}
         >
           {t("exact.recover")}

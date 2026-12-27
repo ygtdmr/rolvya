@@ -75,9 +75,11 @@ export function ApprovalDialog(props: {
   const [proposal, setProposal] = useState<BudgetProposal | null>(null);
   const owner = snapshot.role === "owner";
   const blocked = approvalBlock(snapshot, props.demo ?? false);
-  const allowed = props.active && blocked === null;
+  const allowed = blocked === null;
+  const paused = !props.active;
   const action = useExactAction<BudgetProposal>({
     allowed,
+    paused,
     send:
       props.send ??
       ((command) => humanSession.budget(snapshot.project.id, command)),
@@ -123,6 +125,7 @@ export function ApprovalDialog(props: {
       .formatToParts(0)
       .find((p) => p.type === "currency")?.value ?? finance.currency;
   const reset = () => {
+    action.clearRefusal();
     setProposal(null);
     setConfirmed(false);
     setProposed("");
@@ -130,6 +133,7 @@ export function ApprovalDialog(props: {
   // A request in flight must finish in view: its outcome decides what to do.
   const close = (open: boolean) => {
     if (open || busy) return;
+    action.clearRefusal();
     if (!proposal) reset();
     props.onOpenChange(false);
   };
@@ -162,11 +166,20 @@ export function ApprovalDialog(props: {
         data-ui="budget-approval"
       >
         <div className="grid gap-5">
-          {!props.active && (
-            <Notice tone="wait" role="status">
-              {t("costs.revalidating")}
-            </Notice>
-          )}
+          {/* The hidden copy reserves the pause notice's height. Without it the
+              buttons would move under the pointer when a pause starts or ends. */}
+          <div className="grid *:[grid-area:1/1]">
+            <div aria-hidden className="invisible">
+              <Notice tone="wait">{t("costs.revalidating")}</Notice>
+            </div>
+            {paused ? (
+              <Notice tone="wait" role="status">
+                {t("costs.revalidating")}
+              </Notice>
+            ) : (
+              <Notice tone="ok">{t("status.bar.live")}</Notice>
+            )}
+          </div>
           <ol
             aria-label={t("costs.lifecycle")}
             className="flex flex-wrap gap-2"
@@ -274,6 +287,7 @@ export function ApprovalDialog(props: {
                 action={action}
                 proposal={proposal}
                 allowed={allowed}
+                paused={paused}
                 stale={stale}
                 commitLabel={t("costs.commit")}
                 heldVerb={t("costs.heldVerb")}
@@ -309,6 +323,11 @@ export function ApprovalDialog(props: {
               {message}
             </Notice>
           )}
+          {action.refused && (
+            <Notice tone="wait" role="status">
+              {t("exact.paused")}
+            </Notice>
+          )}
           {blocked && props.active && (
             <p className="text-sm text-muted">{t(blocked)}</p>
           )}
@@ -324,9 +343,10 @@ export function ApprovalDialog(props: {
               <Button
                 variant="primary"
                 disabled={!allowed || !valid || !confirmed || uncertain}
+                aria-disabled={paused}
                 loading={busy}
                 onClick={() => {
-                  if (total === null) return;
+                  if (total === null || action.refuse()) return;
                   const next: BudgetProposal = {
                     expectedVersion: finance.version,
                     currency: finance.currency,

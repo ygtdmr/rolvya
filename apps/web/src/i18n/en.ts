@@ -393,6 +393,8 @@ export const en = {
   "exact.held": "This action is held. It cannot authorize {what}.",
   "exact.revoked": "This action is revoked. It cannot authorize {what}.",
   "exact.inspect": "Inspect recorded status",
+  "exact.paused":
+    "Not submitted: the panel was checking the current project state. Press the button again once commands are available.",
   "exact.recover": "Recover prepared proposal",
   "page.older": "Load older records",
   "costs.hidden": "Financial view unavailable",
