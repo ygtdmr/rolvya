@@ -345,6 +345,7 @@
   "exact.held": "Diese Aktion ist angehalten. Sie kann {what} nicht freigeben.",
   "exact.revoked": "Diese Aktion ist widerrufen. Sie kann {what} nicht freigeben.",
   "exact.inspect": "Erfassten Status prüfen",
+  "exact.paused": "Nicht gesendet: Das Panel hat gerade den aktuellen Projektstand geprüft. Drücken Sie die Schaltfläche erneut, sobald Befehle verfügbar sind.",
   "exact.recover": "Vorbereiteten Vorschlag wiederherstellen",
   "page.older": "Ältere Einträge laden",
   "costs.hidden": "Finanzansicht nicht verfügbar",

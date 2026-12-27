@@ -83,30 +83,30 @@ function major(minor: bigint, currency: string) {
 test.use({ ignoreHTTPSErrors: true, trace: "off", screenshot: "off" });
 
 /**
- * A fresh action proof records server events. The panel then revalidates its
+ * An approval step records server events. The panel then revalidates its
  * snapshot and pauses approval commands for at least the 500 ms coalescing
- * window, so the commit button turns disabled again shortly after it first
- * becomes enabled (#92). Watch the connectivity banner from before the proof,
- * and commit only after it has left and regained `live`; otherwise a click can
- * land on a button that has just been disabled. Expect polling backs off to
+ * window, so the next button turns unavailable again shortly after it first
+ * becomes available (#92). Watch the connectivity banner from before the step,
+ * and continue only after it has left and regained `live`; otherwise the panel
+ * can refuse the press. Expect polling backs off to
  * one-second intervals and can miss the pause, so the page records it.
  */
-async function watchProofRevalidation(page: Page) {
+async function watchRevalidation(page: Page) {
   await page.evaluate(() => {
     const banner = document.querySelector('[data-ui="connectivity-banner"]');
     if (!banner) throw new Error("connectivity banner missing");
     let left = false;
-    Reflect.set(window, "proofRevalidated", false);
+    Reflect.set(window, "revalidated", false);
     new MutationObserver(() => {
       const live = banner.getAttribute("data-state") === "live";
       if (!live) left = true;
-      else if (left) Reflect.set(window, "proofRevalidated", true);
+      else if (left) Reflect.set(window, "revalidated", true);
     }).observe(banner, { attributes: true, attributeFilter: ["data-state"] });
   });
 }
-async function afterProofRevalidation(page: Page) {
+async function afterRevalidation(page: Page) {
   await page.waitForFunction(
-    () => Reflect.get(window, "proofRevalidated") === true,
+    () => Reflect.get(window, "revalidated") === true,
     undefined,
     { timeout: 8000 },
   );
@@ -1041,16 +1041,29 @@ test.describe("controlled approval acknowledgements", () => {
     await dialog
       .getByRole("checkbox", { name: /I confirm this exact project/ })
       .check();
+    await watchRevalidation(page);
     await dialog
       .getByRole("button", { name: "Prepare exact approval" })
       .click();
+    await afterRevalidation(page);
     await privateInput(
       dialog.getByLabel("Current password · fresh Owner verification"),
       controller.info.password,
     );
-    await watchProofRevalidation(page);
+    // Hold the revalidation that the proof starts, so the pause cannot end
+    // before the press below.
+    let release = () => {};
+    const held = new Promise<void>((done) => (release = done));
+    await page.route(`**${base}/snapshot`, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await watchRevalidation(page);
     await dialog.getByRole("button", { name: "Verify this action" }).click();
-    await afterProofRevalidation(page);
+    const commit = dialog.getByRole("button", {
+      name: "Commit exact ceiling increase",
+    });
+    await expect(commit).toHaveAttribute("aria-disabled", "true");
     // Keep the genuine browser TLS/cookie/Fetch-Metadata request. Discard its
     // successful response before the application can observe the receipt.
     await page.evaluate(() => {
@@ -1077,10 +1090,22 @@ test.describe("controlled approval acknowledgements", () => {
         return response;
       };
     });
-    await dialog
-      .getByRole("button", { name: "Commit exact ceiling increase" })
-      .click();
+    // #92: a press during the pause is answered and never sent. `force` skips
+    // Playwright's own wait for the button to become enabled.
+    await commit.click({ force: true });
+    await expect(dialog.getByText(/^Not submitted:/)).toBeVisible();
+    release();
+    await afterRevalidation(page);
+    await page.unroute(`**${base}/snapshot`);
+    expect(
+      await page.evaluate(() => Reflect.get(window, "budgetExecutions")),
+    ).toBe(0);
+    // The commit records server events too: wait for that pause as well.
+    await watchRevalidation(page);
+    await commit.click();
     await expect(dialog.getByText(/effect is unconfirmed/)).toBeVisible();
+    await expect(dialog.getByText(/^Not submitted:/)).toHaveCount(0);
+    await afterRevalidation(page);
     await dialog
       .getByRole("button", { name: "Inspect recorded status" })
       .click();

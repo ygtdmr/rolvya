@@ -345,6 +345,7 @@
   "exact.held": "Esta acción está retenida. No puede autorizar {what}.",
   "exact.revoked": "Esta acción está revocada. No puede autorizar {what}.",
   "exact.inspect": "Inspeccionar el estado registrado",
+  "exact.paused": "No se envió: el panel estaba comprobando el estado actual del proyecto. Vuelva a pulsar el botón cuando los comandos estén disponibles.",
   "exact.recover": "Recuperar la propuesta preparada",
   "page.older": "Cargar registros anteriores",
   "costs.hidden": "Vista financiera no disponible",

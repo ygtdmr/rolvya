@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Fewer stored backups (2026-12-27; branch `feat/fewer-backups`, not merged)
+## Approval presses during a pause are answered (2026-12-27; branch `fix/paused-command-feedback`, not merged)
+
+For [#92](https://github.com/ygtdmr/rolvya/issues/92). It changes the browser side of the budget approval, not server authority.
+
+- Defect: while the panel revalidated after an approval step, the approval buttons were natively disabled, so a press in that window was dropped without a message. The pause notice also moved the buttons when it appeared.
+- A press during a pause now shows "Not submitted" and asks the person to press again. It is never sent or queued, and an entered password is kept. The notice has reserved space.
+- The two email proof buttons ignored a pause silently; they now behave like the others.
+- The lost-approval browser test holds the revalidation, presses commit during the pause, checks that nothing was sent, and then commits once. No retry or longer timeout was added.
+- New text in all eight languages; the translations have no native review. No backend, migration or dependency change. Spend: none.
+
+## Fewer stored backups (2026-12-27; merged in PR #114 at `05cbc57`)
 
 The Owner approved two changes to the backup policy, recorded in [ADR 0015](../decisions/0015-backup-recovery.md). For [#54](https://github.com/ygtdmr/rolvya/issues/54). It decides which backups exist and needs the Owner's manual review.
 

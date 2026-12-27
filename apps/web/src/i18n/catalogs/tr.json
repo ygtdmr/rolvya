@@ -345,6 +345,7 @@
   "exact.held": "Bu işlem bekletiliyor. {what} için yetki veremez.",
   "exact.revoked": "Bu işlem iptal edildi. {what} için yetki veremez.",
   "exact.inspect": "Kayıtlı durumu incele",
+  "exact.paused": "Gönderilmedi: panel güncel proje durumunu kontrol ediyordu. Komutlar kullanılabilir olduğunda düğmeye yeniden basın.",
   "exact.recover": "Hazırlanan öneriyi geri getir",
   "page.older": "Daha eski kayıtları yükle",
   "costs.hidden": "Finansal görünüm kullanılamıyor",

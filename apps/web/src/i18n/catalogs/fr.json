@@ -345,6 +345,7 @@
   "exact.held": "Cette action est suspendue. Elle ne peut pas autoriser {what}.",
   "exact.revoked": "Cette action est révoquée. Elle ne peut pas autoriser {what}.",
   "exact.inspect": "Consulter le statut enregistré",
+  "exact.paused": "Non envoyé : le panneau vérifiait l’état actuel du projet. Appuyez de nouveau sur le bouton lorsque les commandes sont disponibles.",
   "exact.recover": "Récupérer la proposition préparée",
   "page.older": "Charger des enregistrements plus anciens",
   "costs.hidden": "Vue financière indisponible",

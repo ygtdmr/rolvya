@@ -118,6 +118,80 @@ describe("Approval dialog", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("a press while commands are paused is answered, never sent or dropped", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const receipt = {
+      state: "pending",
+      action: "action-1",
+      serverNow: now,
+      password: true,
+      email: false,
+      totp: false,
+    };
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({ ...receipt, proofExpiresAt: null })
+      .mockResolvedValueOnce({ ...receipt, proofExpiresAt: now + 300 })
+      .mockReturnValue(new Promise<never>(() => {}));
+    const view = (active: boolean) => (
+      <ApprovalDialog
+        snapshot={controller({})}
+        finance={known}
+        active={active}
+        demo={false}
+        send={send}
+        onRefresh={() => {}}
+        open
+        onOpenChange={() => {}}
+      />
+    );
+    const { rerender } = render(view(true));
+    const dialog = within(screen.getByRole("dialog"));
+    const press = (name: string) =>
+      userEvent.click(dialog.getByRole("button", { name }));
+    const refusal = () => dialog.queryByText(/^Not submitted:/);
+
+    await userEvent.type(dialog.getByLabelText("New total ceiling"), "300");
+    await userEvent.click(dialog.getByRole("checkbox"));
+    rerender(view(false));
+    await press("Prepare exact approval");
+    expect(refusal()).toBeInTheDocument();
+    expect(send).not.toHaveBeenCalled();
+    rerender(view(true));
+    await press("Prepare exact approval");
+    expect(refusal()).not.toBeInTheDocument();
+
+    const password = await dialog.findByLabelText(/^Current password/);
+    await userEvent.type(password, "fixture");
+    rerender(view(false));
+    await press("Verify this action");
+    expect(refusal()).toBeInTheDocument();
+    expect(password).toHaveValue("fixture");
+    expect(send).toHaveBeenCalledTimes(1);
+    rerender(view(true));
+    await press("Verify this action");
+
+    const name = "Commit exact ceiling increase";
+    await dialog.findByRole("button", { name });
+    rerender(view(false));
+    expect(dialog.getByRole("button", { name })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await press(name);
+    expect(refusal()).toBeInTheDocument();
+    expect(send).toHaveBeenCalledTimes(2);
+    // The press is not queued: only a new one commits.
+    rerender(view(true));
+    expect(send).toHaveBeenCalledTimes(2);
+    await press(name);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stage: "execute", action: "action-1" }),
+    );
+    expect(refusal()).not.toBeInTheDocument();
+  });
+
   it("the exact proposal is sent only from the approve button", async () => {
     const send = vi.fn(() => new Promise<never>(() => {}));
     render(
