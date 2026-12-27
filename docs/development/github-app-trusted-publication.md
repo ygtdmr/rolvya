@@ -107,7 +107,9 @@ The failed attempts left one extra isolated branch without a pull request in the
 
 The scenario is `github_app/tests/live.rs`. CI runs it against the simulated remote. The live variants are ignored tests, started by hand with `ROLVYA_GITHUB_SANDBOX` naming a private folder that holds `sandbox.json` (`app_id`, `installation_id`, `repository_id`, `location`), `private-key.pem` and `webhook-secret`. Each publication run writes a new branch and pull request and needs the Owner's approval.
 
-Not tested live: a suspended or removed installation (`live_sandbox_suspension` is ready and needs the Owner to suspend it), key rollover, rate limits, webhooks and coding artifacts.
+On 2026-12-27 the Owner suspended the installation and `live_sandbox_suspension` passed: the binding was reported as revoked after one read, and no token was issued. Inspection passed again after the Owner lifted the suspension.
+
+Not tested live: a removed installation, key rollover, rate limits, webhooks and coding artifacts.
 
 ## Production gates and next work
 
