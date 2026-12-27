@@ -118,6 +118,9 @@ impl GitHubRemote {
         purpose: &str,
     ) -> Result<http::Token, GitError> {
         self.http.active()?;
+        if let Some(access) = &self.access {
+            access.permits(&b.binding, purpose)?;
+        }
         let now = self.now()?;
         let mut tx = self.store.pool.begin_immediate().await?;
         // A restored controller signs nothing, not even for a read.

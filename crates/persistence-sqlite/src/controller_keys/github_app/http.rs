@@ -28,6 +28,28 @@ impl Api {
             offline: None,
         }
     }
+    /// Public PKI, the fixed GitHub origin and HTTPS only; no proxy or redirect.
+    pub fn live() -> Result<Self, GitError> {
+        use std::time::Duration;
+        let tls = crate::controller_keys::worker_auth::https::tls::client()
+            .map_err(|_| GitError::Unavailable)?;
+        let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls.as_ref().clone())
+            .https_only(true)
+            .http1_only()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|_| GitError::Unavailable)?;
+        Ok(Self {
+            client: Some(client),
+            ..Self::disabled()
+        })
+    }
     #[cfg(feature = "offline-validation")]
     pub fn offline(world: std::sync::Arc<super::offline::OfflineGitHub>) -> Self {
         Self {
@@ -443,4 +465,24 @@ fn source_path(s: &str) -> Result<(), GitError> {
         return Err(GitError::InvalidInput);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn live_client_has_the_fixed_origin_and_never_sends_over_plain_http() {
+        let mut api = Api::live().unwrap();
+        assert_eq!(api.origin, "https://api.github.com");
+        assert_eq!(api.active(), Ok(()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        api.origin = format!("http://{}", listener.local_addr().unwrap());
+        assert_eq!(
+            api.raw(Method::GET, "/app", "synthetic", None).await.err(),
+            Some(GitError::UnknownOutcome)
+        );
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept()).await;
+        assert!(accepted.is_err(), "no connection may be opened");
+    }
 }

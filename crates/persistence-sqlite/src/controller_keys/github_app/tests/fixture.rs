@@ -226,9 +226,11 @@ impl World {
         let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
             return false;
         };
-        v["iss"] == "123"
-            && v["iat"].as_i64() == Some(self.now - 60)
-            && v["exp"].as_i64() == Some(self.now + 540)
+        let (Some(issued), Some(expires)) = (v["iat"].as_i64(), v["exp"].as_i64()) else {
+            return false;
+        };
+        // The controller clock may be up to a minute past the fixture start.
+        v["iss"] == "123" && (self.now - 60..=self.now).contains(&issued) && expires == issued + 600
     }
     pub async fn server(self: &Arc<Self>) -> (String, JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

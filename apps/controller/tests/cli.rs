@@ -23,6 +23,7 @@ fn unsafe_controller_startup_is_nonzero_and_diagnostics_do_not_echo_inputs() {
         "initialize",
         "recover-key",
         "github-app-intake",
+        "github-inspect",
         "unknown-command",
     ] {
         let output = Command::new(executable())

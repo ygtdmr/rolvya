@@ -152,7 +152,7 @@ pub(in crate::controller_keys) fn fixture_validity(
     r.add(root).map_err(|_| ErrorCode::InvalidProtocol)?;
     public_validity_with(r, chain, name, now)
 }
-pub(in crate::controller_keys::worker_auth) fn client() -> Result<Arc<ClientConfig>, ErrorCode> {
+pub(in crate::controller_keys) fn client() -> Result<Arc<ClientConfig>, ErrorCode> {
     client_with_roots(roots())
 }
 fn client_with_roots(roots: RootCertStore) -> Result<Arc<ClientConfig>, ErrorCode> {

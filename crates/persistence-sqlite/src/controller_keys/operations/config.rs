@@ -47,6 +47,9 @@ pub struct DeploymentConfig {
     /// Absent: no activity is archived, and none is hidden from the panel.
     #[serde(default)]
     pub activity: Option<ActivityConfig>,
+    /// Absent: this controller has no GitHub client.
+    #[serde(default)]
+    pub github: Option<crate::controller_keys::github_app::GitHubAccess>,
     /// RC-04 offline-validation marker. The field exists only in the offline
     /// build; the production parser rejects it as an unknown field.
     #[cfg(feature = "offline-validation")]
@@ -114,9 +117,13 @@ impl DeploymentConfig {
                 || !self.listen.ip().is_loopback()
                 || self.email.is_some()
                 || self.support_url.is_some()
+                || self.github.is_some()
             {
                 return Err(invalid);
             }
+        }
+        if let Some(github) = &self.github {
+            github.validate().map_err(|_| invalid)?;
         }
         if let Some(email) = &self.email {
             email.validate()?;

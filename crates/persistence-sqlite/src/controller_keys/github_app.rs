@@ -1,5 +1,7 @@
-//! Trusted remote Git foundation. No live App enrollment or network activation.
+//! Trusted remote Git. Disabled unless the host configuration names the exact App,
+//! installation and repository ([`GitHubAccess`]) and the Owner consents to them.
 //! Workers propose data; only accepted bytes and current Owner consent can publish.
+mod access;
 pub(in crate::controller_keys) mod consent;
 mod http;
 mod model;
@@ -13,6 +15,7 @@ use crate::{
     PlanStore,
     admission::{Clock, SystemClock},
 };
+pub use access::{GitHubAccess, GitHubInspection, GitHubMode};
 use hmac::{Hmac, KeyInit, Mac};
 pub use model::*;
 pub use publication::{PublicationReceipt, PublicationState, PullRequestPreparation, RemoteGit};
@@ -56,8 +59,8 @@ impl From<sqlx::Error> for GitError {
         }
     }
 }
-/// No public transport/verifier injection or credential accessor. Production calls
-/// fail before networking until a separate reviewed live activation exists.
+/// No public transport/verifier injection or credential accessor. [`Self::open`] fails
+/// before networking; only a host-configured `open_live` has a client.
 /// Persisted acceptance metadata cannot be manufactured as a public capability.
 /// ```compile_fail
 /// let _ = serde_json::from_str::<
@@ -68,6 +71,8 @@ pub struct GitHubRemote {
     key: ControllerKey,
     clock: Arc<dyn Clock>,
     http: http::Api,
+    /// Host limits of a live client. Absent for the disabled and simulated remotes.
+    access: Option<GitHubAccess>,
     #[cfg(test)]
     hook: Box<dyn Fn(&str) + Send + Sync>,
 }
@@ -81,6 +86,7 @@ impl GitHubRemote {
                 .map_err(|_| GitError::KeyUnavailable)?,
             clock: Arc::new(SystemClock),
             http: http::Api::disabled(),
+            access: None,
             #[cfg(test)]
             hook: Box::new(|_| {}),
         })
