@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Unstable CI tests (2026-12-27; branch `codex/stable-browser-tests`, not merged)
+## Repository settings (2026-12-27; branch `ci/repository-settings`, not merged)
+
+The Owner asked for a clean, strict repository configuration. The [integration contract](../development/pull-request-integration.md) lists the result.
+
+- The routine merge controller is removed with its workflow, policy, receipt variables and tests. It merged only the smoke-test pull requests #7 and #10. Every run after 2026-10-26 failed, because each change below `.github/` invalidated its receipt. Its schedule also held a write token every 15 minutes.
+- Applied live: the `main` ruleset allows squash only and requires CodeQL results; a new `release-tags` ruleset blocks moving or deleting `v*` tags; Actions accepts only GitHub-owned actions pinned to a commit SHA; workflows of every external contributor need approval; Dependabot security updates, immutable releases, auto-merge and branch deletion after merge are on; Discussions is off. Dependabot alert #3 (`rsa`) is dismissed as not used, under the exception already recorded in [dependency advisories](../development/dependency-advisories.md).
+- `ci.py` checks the ruleset files instead of the controller policy. Dependabot also covers Cargo (patch releases) and npm (minor and patch releases), grouped monthly. CI runs on `main` are no longer cancelled by the next merge.
+- 75 remote branches of merged pull requests were deleted; the tip of each was the head commit of its pull request.
+- No product code or product test changes.
+
+## Unstable CI tests (2026-12-27; merged in PR #104 at `ca6a069`)
 
 The failed runs among recent CI history were checked for tests that fail without a product change. No assertion is removed or weakened, and no retry is added.
 

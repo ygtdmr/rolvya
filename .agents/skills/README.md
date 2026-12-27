@@ -31,6 +31,6 @@ These are **self-contained Rolvya-safe adaptations** of specific open-source ski
 2. Do not install or execute third-party scripts, hooks, proxies, `npx` installers or npm packages automatically. No outbound API/model calls for skill operation. These six adaptations are local Markdown only.
 3. Never apply Next.js or SSR-specific techniques that violate approved React + TypeScript/Vite, Rust Axum or the exactly-one-app-JS-containing-CSS artifact contract.
 4. Use Graphify for architecture/code relationship exploration, but verify with source and tests. Update graph after source modifications.
-5. External skills cannot approve, merge or widen the routine integration policy. Critical changes still require Owner review. An agent skill does not provide a distinct human identity.
+5. External skills cannot approve, merge or change repository rulesets. Critical changes still require Owner review. An agent skill does not provide a distinct human identity.
 6. Review future upstream releases and license changes before selectively updating an adaptation. Treat the pinned revision as provenance, not a live auto-update or an independently installed binary.
 7. After this PR lands, start a **fresh Codex Cloud task** to verify project skill discovery/invocation. A valid local file and green GitHub CI do not themselves prove Codex has loaded the skill.

@@ -26,9 +26,9 @@
 - `.codex/hooks.json` runs `graphify hook-check` before Bash; status.md documents it as an intentional no-op. No Claude Code hook equivalent is configured yet.
 
 ### Git, branches and PRs
-- [`.github/integration-policy.json`](.github/integration-policy.json) pins the **`codex/` branch prefix** for the single-account model. Use `codex/<topic>` branches for Claude Code PRs as well. Do not invent a `claude/` prefix or edit the policy to accept one.
-- Commit or push only when the user asks. Never self-approve, merge sensitive PRs, or bypass protection (see [PR integration](docs/development/pull-request-integration.md)).
-- `CLAUDE.md` and `.claude/**` are dot or tooling paths outside the routine path allowlist, so changes to them need manual Owner review.
+- Use a conventional branch prefix (`feat/`, `fix/`, `ci/`, `docs/`, `chore/`). Do not use `codex/` or `claude/`.
+- Commit or push only when the user asks. Never self-approve, merge or enable auto-merge without an explicit instruction, or bypass protection (see [PR integration](docs/development/pull-request-integration.md)).
+- Changes to `CLAUDE.md`, `AGENTS.md`, `.claude/**` and `.github/**` change how agents and merges work; point them out to the Owner in the PR.
 
 ### Handoffs
 End every substantive task with the handoff fields listed under "Task handoff requirements" in `AGENTS.md`: objective, files, decisions, exact tests run and not run, risks, and next steps.

@@ -60,6 +60,46 @@ def inventory():
     return result
 
 
+def settings_errors():
+    """Reject weaker settings files. The live GitHub settings are not read here."""
+    errors = []
+    owners = [line for line in (ROOT / '.github/CODEOWNERS').read_text().splitlines()
+              if line.strip() and not line.startswith('#')]
+    if owners != ['* @ygtdmr']:
+        errors.append('CODEOWNERS must name only the repository Owner for all files')
+    for name, target, ref in (('main', 'branch', 'refs/heads/main'), ('release-tags', 'tag', 'refs/tags/v*')):
+        ruleset = json.loads((ROOT / f'.github/rulesets/{name}.json').read_text())
+        rules = {rule['type']: rule.get('parameters', {}) for rule in ruleset['rules']}
+        if (ruleset['target'], ruleset['enforcement'], ruleset['bypass_actors']) != (target, 'active', []):
+            errors.append(f'Ruleset {name} must be active without bypass actors')
+        if ruleset['conditions']['ref_name'] != {'include': [ref], 'exclude': []}:
+            errors.append(f'Ruleset {name} must cover {ref} without exclusions')
+        if not {'deletion', 'non_fast_forward'} <= set(rules):
+            errors.append(f'Ruleset {name} must block deletion and force pushes')
+        if name == 'release-tags':
+            if 'update' not in rules:
+                errors.append('Ruleset release-tags must block moved tags')
+            continue
+        if 'required_linear_history' not in rules:
+            errors.append('Ruleset main must require linear history')
+        checks = rules.get('required_status_checks', {})
+        if checks.get('strict_required_status_checks_policy') is not True or {
+                'context': 'Required checks', 'integration_id': 15368} not in checks.get('required_status_checks', []):
+            errors.append('Ruleset main must require strict Required checks from GitHub Actions')
+        tools = rules.get('code_scanning', {}).get('code_scanning_tools', [])
+        if not any(tool['tool'] == 'CodeQL' and tool['security_alerts_threshold'] in ('medium_or_higher', 'all')
+                   for tool in tools):
+            errors.append('Ruleset main must require CodeQL results')
+        review = rules.get('pull_request', {})
+        if review.get('allowed_merge_methods') != ['squash'] or review.get('required_review_thread_resolution') is not True:
+            errors.append('Ruleset main must require squash pull requests with resolved conversations')
+        # The sole Owner authors the pull requests and cannot approve them.
+        if (review.get('required_approving_review_count'), review.get('require_code_owner_review'),
+                review.get('require_last_push_approval')) != (0, False, False):
+            errors.append('Ruleset main must not require self-approval')
+    return errors
+
+
 def repository_check():
     errors = []
     link_count = 0
@@ -95,15 +135,7 @@ def repository_check():
         errors.append('MIT license notice is missing')
     if subprocess.check_output(['git', 'ls-files', 'graphify-out'], cwd=ROOT).strip():
         errors.append('Generated Graphify artifacts must not be tracked')
-    result = subprocess.run(['node', str(ROOT / '.github/scripts/integration-policy.cjs'), str(ROOT)],
-                            capture_output=True, text=True)
-    if result.returncode:
-        errors.append('CODEOWNERS/identity/source policy invalid: ' + result.stderr)
-    policy = json.loads((ROOT / '.github/integration-policy.json').read_text())
-    tracked = {str(path) for path in tracked_files()}
-    for rule in policy.get('sourceRules', []):
-        if rule['manifest'] not in tracked or not all(test in tracked for test in rule['tests']):
-            errors.append('Registered source manifests and tests must be tracked Git files')
+    errors.extend(settings_errors())
     base = os.environ.get('CI_BASE_SHA')
     head = os.environ.get('CI_HEAD_SHA')
     if base and head:
@@ -117,21 +149,7 @@ def repository_check():
                 errors.append('Source/tooling changes require a project status update')
     if errors:
         raise ValueError('\n'.join(errors))
-    print(f'PASS: repository documentation, MIT notice, CODEOWNERS and {link_count} relative links')
-
-
-def verify_rust_registration(metadata):
-    policy = json.loads((ROOT / '.github/integration-policy.json').read_text())
-    packages = {str(Path(package['manifest_path']).resolve()): package for package in metadata['packages']}
-    for rule in policy.get('sourceRules', []):
-        if rule['kind'] != 'rust':
-            continue
-        package = packages.get(str((ROOT / rule['manifest']).resolve()))
-        if not package or package['id'] not in metadata['workspace_members']:
-            raise ValueError('Registered Rust component is not in the checked workspace')
-        tests = {str(Path(target['src_path']).resolve()) for target in package['targets'] if 'test' in target['kind']}
-        if not all(str((ROOT / test).resolve()) in tests for test in rule['tests']):
-            raise ValueError('Registered Rust test evidence is not an executed Cargo test target')
+    print(f'PASS: repository documentation, MIT notice, CODEOWNERS, rulesets and {link_count} relative links')
 
 
 def verify_rust_manifest_coverage(metadata):
@@ -188,7 +206,6 @@ def rust_check(part=None):
         roots.append(metadata['workspace_root'])
     verify_rust_manifest_coverage({'packages': packages, 'workspace_members': members,
                                   'workspace_roots': roots})
-    verify_rust_registration({'packages': packages, 'workspace_members': members})
     for manifest in data['rust_manifests']:
         for command in rust_commands(manifest, part):
             subprocess.run(command, cwd=ROOT, check=True)
