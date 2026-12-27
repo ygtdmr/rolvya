@@ -463,7 +463,11 @@ test("planning Owner drafts, reviews and activates the exact frozen plan", async
   await page
     .getByRole("button", { name: "Activate exact frozen plan" })
     .click();
-  // The authoritative snapshot of the activated plan replaces the review.
+  // The authoritative snapshot of the activated plan replaces the review. The review
+  // shows the same heading and plan name, so wait until it is gone.
+  await expect(
+    page.getByRole("region", { name: "Frozen plan under review" }),
+  ).toHaveCount(0);
   await expect(
     page.getByRole("heading", { name: "project-b", exact: true }),
   ).toBeVisible();
