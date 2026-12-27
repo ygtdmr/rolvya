@@ -601,6 +601,17 @@ impl<'a> Installation<'a> {
             .map_err(failed("database"))
     }
 }
+/// Closes the only connection itself. `Pool::close` alone can return while a connection
+/// that was just handed back is still open: it then sits idle in the closed pool. This
+/// process later reads the database files directly, which drops the POSIX locks of such a
+/// connection, and the next open here would reuse its outdated view of the log.
+async fn close(db: sqlx::SqlitePool) -> Outcome<()> {
+    let connection = db.acquire().await.map_err(failed("database"))?;
+    connection.close().await.map_err(failed("database"))?;
+    db.close().await;
+    ensure!(db.size() == 0, "database still open");
+    Ok(())
+}
 async fn wait(db: &sqlx::SqlitePool, sql: &'static str, expected: i64) -> Outcome<()> {
     let mut n = -1;
     for _ in 0..900 {
@@ -1152,7 +1163,7 @@ async fn journey(inputs: &Inputs<'_>, p: &mut Progress) -> Outcome<(u64, Drill)>
         .await
         .map_err(failed("query"))?;
     ensure!(recorded > 0, "no recorded checkpoint");
-    db.close().await;
+    close(db).await?;
     p.pass("activity-archived-signed-and-owner-readable")?;
     // Orderly stop, and no plaintext credential anywhere on the data disk.
     let peak = peak_rss_kib(service.0.id());
@@ -1300,7 +1311,7 @@ async fn rotate_and_restore(i: &Installation<'_>) -> Outcome<Kit> {
             .fetch_one(&db)
             .await
             .map_err(failed("query"));
-        db.close().await;
+        close(db).await?;
         n
     };
     let records = wrapped(1).await?;

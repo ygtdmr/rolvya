@@ -6,6 +6,7 @@ import {
   openAt,
   openSettings,
   ready,
+  sectionLoaded,
   watchCsp,
 } from "./support";
 
@@ -30,7 +31,7 @@ test("no CSP violations across all sections and dialogs", async ({ page }) => {
     .toBe(true);
   for (const section of SECTIONS) {
     await page.goto(`/p/${PROJECT}/${section}`);
-    await expect(page.locator("h1")).toBeVisible();
+    await sectionLoaded(page);
   }
   // Plan tab: React Flow graph and the accessible tree.
   await page.goto(`/p/${PROJECT}/projects?tab=plan`);
@@ -70,7 +71,7 @@ test("no CSP violations across all sections and dialogs", async ({ page }) => {
   // Account and workspace pages.
   for (const tab of ["profile", "security", "sessions"]) {
     await page.goto(`/account/${tab}`);
-    await expect(page.locator("h1")).toBeVisible();
+    await sectionLoaded(page);
   }
   await page.goto("/settings/workspace");
   await expect(

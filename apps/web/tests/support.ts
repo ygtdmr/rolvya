@@ -65,6 +65,20 @@ export const ready = async (page: Page) => {
   ).toBeVisible();
 };
 
+/**
+ * Waits for the content of an opened page, not only its heading: the heading
+ * belongs to the shell and shows first. Leaving while the section's script still
+ * loads cancels it, and the router answers a failed script with a reload of the
+ * old page, which interrupts the test's next navigation.
+ */
+export async function sectionLoaded(page: Page) {
+  // Inside the shell only: the session check shows a page with its own h1 and main.
+  await expect(
+    page.locator("#main main:not(:has(.motion-shimmer))"),
+  ).toBeVisible();
+  await expect(page.locator("h1")).toBeVisible();
+}
+
 /** Opens the shared display-settings popover and returns it. */
 export async function openSettings(page: Page) {
   const trigger = page
