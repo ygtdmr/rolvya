@@ -1,5 +1,5 @@
 ---
-status: Implemented lock remediation; two scoped, Owner-reviewed exceptions; CI runs cargo audit
+status: No active exception since 2026-12-27; CI runs cargo audit
 issue: https://github.com/ygtdmr/rolvya/issues/45
 ---
 
@@ -7,7 +7,22 @@ issue: https://github.com/ygtdmr/rolvya/issues/45
 
 This record covers the full Rust `Cargo.lock` and the frontend npm lock as of 2026-11-10. It replaces the earlier "Dependabot #1 inaccessible/unidentified" statement in [release candidate validation](release-candidate-validation.md#supply-chain). Exceptions are configured in [`.cargo/audit.toml`](../../.cargo/audit.toml); every entry there must be explained here, scoped, and removed when its removal condition is met.
 
-## Summary
+## Current state (2026-12-27)
+
+All direct dependencies were updated to their newest usable release, and both exceptions are removed:
+
+- **RUSTSEC-2023-0071** (`rsa`): SQLx 0.9.1 makes `rsa` an optional dependency of `sqlx-mysql`, so `rsa` is no longer in `Cargo.lock`.
+- **RUSTSEC-2026-0459** (bundled SQLite): SQLx 0.9.1 accepts `libsqlite3-sys < 0.41`. The lock has 0.40.0, which bundles SQLite 3.54.1; the first fixed version is 3.54.0.
+- `pin-utils` (RUSTSEC-2026-0441, informational) also left the lock.
+
+Kept back on purpose:
+
+- **TypeScript** stays at 6.0.3, because `typescript-eslint` 8.77.0 supports only `< 6.1.0`.
+- **rustls** keeps its *ring* provider, which rustls now marks deprecated for lacking post-quantum key exchange. The replacement, `aws-lc-rs`, adds a second native C library to the controller and needs its own decision.
+
+The sections below are the record of the earlier exceptions.
+
+## Summary (2026-11-10 to 2026-12-26)
 
 | Advisory | Crate | Status | Shipped controller affected? |
 | --- | --- | --- | --- |
@@ -42,7 +57,7 @@ The alert is identifiable (`GET /repos/ygtdmr/rolvya/dependabot/alerts/1`): GHSA
 
 No other package changes. The Dependabot alert closes automatically once the fixed lock reaches `main`.
 
-## `rsa` 0.9.10 — RUSTSEC-2023-0071 (reviewed exception)
+## `rsa` 0.9.10 — RUSTSEC-2023-0071 (exception removed 2026-12-27)
 
 `rsa` is locked only because SQLx 0.8.6 locks its optional `sqlx-mysql` backend. No workspace feature enables MySQL. Evidence, with the pinned 1.99.1 toolchain and the full workspace:
 
@@ -57,7 +72,7 @@ This covers every target and every feature combination of all workspace members 
 
 Removal condition: drop the ignore when `rsa` disappears from `Cargo.lock` or `rsa >= 0.10` is locked, or immediately if any `cargo tree` command above prints a path.
 
-## `libsqlite3-sys` 0.30.1 — RUSTSEC-2026-0459 (Owner-approved exception)
+## `libsqlite3-sys` 0.30.1 — RUSTSEC-2026-0459 (exception removed 2026-12-27)
 
 SQLite before 3.54.0 can return uninitialized page-cache memory when a database is opened together with a crafted sibling `-wal` file whose page size differs. The controller links `libsqlite3-sys` with the `bundled` feature (SQLite 3.46.0) through `sqlx-sqlite`.
 
@@ -82,7 +97,7 @@ RUSTSEC-2026-0441 marks `pin-utils` unmaintained. It is informational (no vulner
 
 ```sh
 cargo install cargo-audit --locked     # build host only; not a project dependency
-cargo audit                            # reads .cargo/audit.toml; expected: 0 vulnerabilities, 1 warning
+cargo audit                            # reads .cargo/audit.toml; expected: 0 vulnerabilities
 (cd apps/web && npm audit --audit-level=moderate)   # expected: 0 vulnerabilities
 ```
 

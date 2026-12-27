@@ -174,7 +174,7 @@ pub(super) fn operation_token(
     digest(&("rolvya/aws-run-task-operation/v1", i, a, v, b, d, w))
 }
 pub(super) fn digest(v: &impl Serialize) -> Result<String, E> {
-    Ok(format!("{:x}", Sha256::digest(encode(v)?.as_bytes())))
+    Ok(crate::hex(Sha256::digest(encode(v)?.as_bytes())))
 }
 pub(super) fn encode(v: &impl Serialize) -> Result<String, E> {
     let s = serde_json::to_string(v).map_err(|_| E::Integrity)?;

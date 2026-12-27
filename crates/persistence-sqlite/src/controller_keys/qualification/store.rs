@@ -1,7 +1,7 @@
 use super::*;
 use crate::BeginImmediate as _;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sqlx::{Row, SqliteConnection};
 use std::{
     borrow::Borrow,
@@ -79,7 +79,7 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
         let _ = label;
     }
     fn mac(&self, domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-        let mut h = <Hmac<Sha256> as Mac>::new_from_slice(&self.key.borrow().material[..])
+        let mut h = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.key.borrow().material[..])
             .expect("HMAC key length");
         for p in [b"rolvya/provider-qualification/v1".as_slice(), domain]
             .into_iter()

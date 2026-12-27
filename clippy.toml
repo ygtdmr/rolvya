@@ -1,4 +1,5 @@
-# A cancelled begin leaves the writer lock held on a pooled connection (SQLx 0.8.6).
+# A cancelled begin left the writer lock held on a pooled connection in SQLx 0.8.6. SQLx 0.9.1
+# rolls it back, but all writers keep one reviewed entry point.
 disallowed-methods = [
   { path = "sqlx::Pool::begin_with", reason = "not cancellation-safe; use BeginImmediate::begin_immediate" },
   { path = "sqlx::Pool::try_begin_with", reason = "not cancellation-safe; use BeginImmediate::begin_immediate" },

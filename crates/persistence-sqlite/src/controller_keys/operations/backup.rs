@@ -130,7 +130,7 @@ pub(super) fn seal(
         XChaCha20Poly1305::new_from_slice(&key.0[..]).map_err(|_| OperationError::Integrity)?;
     let encrypted = cipher
         .encrypt(
-            XNonce::from_slice(&nonce),
+            (&nonce).into(),
             Payload {
                 msg: plain,
                 aad: domain,
@@ -154,7 +154,7 @@ pub(super) fn unseal(
         XChaCha20Poly1305::new_from_slice(&key.0[..]).map_err(|_| OperationError::Integrity)?;
     cipher
         .decrypt(
-            XNonce::from_slice(&bytes[9..33]),
+            <&XNonce>::try_from(&bytes[9..33]).map_err(|_| OperationError::Integrity)?,
             Payload {
                 msg: &bytes[33..],
                 aad: domain,
@@ -424,7 +424,7 @@ async fn inventory_with(
         let mut count = 0u64;
         let mut after = i64::MIN;
         loop {
-            let rows=sqlx::query(&format!("SELECT rowid AS __inventory_rowid__,* FROM {identifier} WHERE rowid>? ORDER BY rowid LIMIT 1")).bind(after).fetch_all(&mut c).await?;
+            let rows=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT rowid AS __inventory_rowid__,* FROM {identifier} WHERE rowid>? ORDER BY rowid LIMIT 1"))).bind(after).fetch_all(&mut c).await?;
             if rows.is_empty() {
                 break;
             }

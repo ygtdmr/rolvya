@@ -561,7 +561,7 @@ async fn production_network_is_disabled_even_with_verified_existing_key() {
 async fn sqlite_abort_and_ignored_intent_writes_roll_back_before_remote_effect() {
     for ignore in [false, true] {
         let f = Fixture::new().await;
-        sqlx::query(&format!("CREATE TRIGGER injected_git BEFORE INSERT ON git_publications BEGIN SELECT RAISE({}); END",if ignore{"IGNORE"}else{"ABORT,'injected'"})).execute(&f.store.pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected_git BEFORE INSERT ON git_publications BEGIN SELECT RAISE({}); END",if ignore{"IGNORE"}else{"ABORT,'injected'"}))).execute(&f.store.pool).await.unwrap();
         assert!(f.prepare("task-a").await.is_err());
         assert_eq!(f.count("git_publications").await, 0);
         assert_eq!(f.count("git_publication_events").await, 0);
@@ -732,7 +732,7 @@ async fn publication_and_delivery_rows_are_immutable_and_foreign_keys_remain_val
         "git_publication_events",
     ] {
         assert!(
-            sqlx::query(&format!("DELETE FROM {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                 .execute(&f.store.pool)
                 .await
                 .is_err()
@@ -1072,9 +1072,9 @@ async fn operational_projection_rejects_tampered_acceptance_report_and_publicati
         let (_seed, f) = operational_browser_seed(false).await;
         assert!(f.owner.try_operational_snapshot().await.is_ok());
         let before = f.store.financial_snapshot(&f.project).await.unwrap();
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DROP TRIGGER {trigger}; UPDATE {table} SET {field}=zeroblob(32);"
-        ))
+        )))
         .execute(&f.store.pool)
         .await
         .unwrap();

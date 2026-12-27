@@ -26,8 +26,11 @@ pub(crate) struct Entry {
     pub sha256: String,
 }
 
+pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
 pub(crate) fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex(Sha256::digest(bytes))
 }
 
 pub(crate) fn canonical(path: &str) -> bool {
@@ -173,7 +176,7 @@ impl Tree {
                     path,
                     bytes: count,
                     mode: meta.mode() & 0o7777,
-                    sha256: format!("{:x}", hash.finalize()),
+                    sha256: hex(hash.finalize()),
                 })
             })
             .collect()

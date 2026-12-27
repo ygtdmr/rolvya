@@ -5,7 +5,7 @@ use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
 #[derive(Deserialize)]
@@ -223,7 +223,7 @@ pub(in crate::controller_keys) async fn verify_webhook(
     if !(32..=128).contains(&plain.0.len()) {
         return Err(E::Integrity);
     }
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&plain.0).map_err(|_| E::Integrity)?;
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(&plain.0).map_err(|_| E::Integrity)?;
     m.update(body);
     let _ = now;
     m.verify_slice(tag).map_err(|_| E::Denied)

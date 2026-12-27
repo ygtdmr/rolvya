@@ -191,7 +191,7 @@ fn fencing(lease: &LeaseRef, key: &str) -> FenceRequest {
 }
 async fn n(f: &Fixture, table: &str) -> i64 {
     let raw = f.raw().await;
-    let value = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+    let value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(&raw)
         .await
         .unwrap();
@@ -883,7 +883,7 @@ async fn transaction_faults_at_every_admission_write_leave_no_partial_authority(
             } else {
                 "RAISE(IGNORE)"
             };
-            sqlx::query(&format!("CREATE TRIGGER injected BEFORE {verb} ON {table} {condition} BEGIN SELECT {raise}; END")).execute(&raw).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected BEFORE {verb} ON {table} {condition} BEGIN SELECT {raise}; END"))).execute(&raw).await.unwrap();
             let result = f
                 .store
                 .admit(

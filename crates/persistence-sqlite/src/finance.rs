@@ -316,12 +316,12 @@ pub(crate) async fn snapshot(
     if version == 0 {
         return Err(StoreError::Integrity.into());
     }
-    let malformed: i64=sqlx::query_scalar(&format!("SELECT count(*) FROM liability_revisions WHERE event_sequence IN ({CURRENT}) AND (SELECT count(*) FROM financial_positions p WHERE p.event_sequence=liability_revisions.event_sequence)<>4"))
+    let malformed: i64=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM liability_revisions WHERE event_sequence IN ({CURRENT}) AND (SELECT count(*) FROM financial_positions p WHERE p.event_sequence=liability_revisions.event_sequence)<>4")))
         .bind(project.as_str()).fetch_one(&mut *c).await?;
     if malformed != 0 {
         return Err(StoreError::Integrity.into());
     }
-    let rows=sqlx::query(&format!("SELECT category,sum(settled_minor),sum(held_minor),sum(provisional_minor) FROM financial_positions WHERE event_sequence IN ({CURRENT}) GROUP BY category"))
+    let rows=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT category,sum(settled_minor),sum(held_minor),sum(provisional_minor) FROM financial_positions WHERE event_sequence IN ({CURRENT}) GROUP BY category")))
         .bind(project.as_str()).fetch_all(&mut *c).await?;
     let mut settled = [0; 4];
     let mut held = [0; 4];
@@ -335,7 +335,7 @@ pub(crate) async fn snapshot(
         held[idx] = r.get(2);
         provisional[idx] = r.get(3);
     }
-    let uncertain: i64=sqlx::query_scalar(&format!("SELECT count(*) FROM liability_revisions WHERE event_sequence IN ({CURRENT}) AND uncertain=1"))
+    let uncertain: i64=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM liability_revisions WHERE event_sequence IN ({CURRENT}) AND uncertain=1")))
         .bind(project.as_str()).fetch_one(&mut *c).await?;
     let settled = costs(settled, currency)?;
     let held = costs(held, currency)?;

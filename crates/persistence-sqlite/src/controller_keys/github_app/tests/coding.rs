@@ -884,7 +884,7 @@ async fn coding_sqlite_ignored_writes_and_aborts_roll_back_acceptance_together()
         let r = f.coding_result(l).await;
         f.coding_receive(l, &r).await;
         f.coding_verify(l, &r).await;
-        sqlx::raw_sql(&format!("CREATE TRIGGER coding_test_abort BEFORE INSERT ON task_acceptances BEGIN SELECT RAISE({action}); END;")).execute(&f.store.pool).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE TRIGGER coding_test_abort BEFORE INSERT ON task_acceptances BEGIN SELECT RAISE({action}); END;"))).execute(&f.store.pool).await.unwrap();
         assert!(
             f.co.accept_coding_result(l, &f.policy, f.clock.as_ref())
                 .await
@@ -1052,9 +1052,9 @@ async fn coding_source_and_verification_seals_detect_corruption_without_erasing_
         } else {
             format!("attempt_id='{}'", leases[0].attempt_id.as_str())
         };
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DROP TRIGGER {table}_update; UPDATE {table} SET seal=zeroblob(32) WHERE {predicate};"
-        ))
+        )))
         .execute(&f.store.pool)
         .await
         .unwrap();

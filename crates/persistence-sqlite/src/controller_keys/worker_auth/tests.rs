@@ -32,7 +32,7 @@ fn temporary() -> tempfile::TempDir {
 fn transport_evidence(id: &str) -> EvidenceRef {
     synthetic::e(&format!(
         "transport-{}",
-        &format!("{:x}", Sha256::digest(id.as_bytes()))[..40]
+        &crate::hex(Sha256::digest(id.as_bytes()))[..40]
     ))
 }
 struct SyntheticSetup;
@@ -565,7 +565,7 @@ impl Fixture {
         s
     }
     async fn rows(&self, table: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
             .fetch_one(&self.store.pool)
             .await
             .unwrap()
@@ -1080,7 +1080,7 @@ async fn coding_denied_message_cannot_pin_immutable_artifact_bytes() {
         99,
         WorkerBody::SubmitResult {
             outcome: ExecutionOutcome::Succeeded {
-                manifest_sha256: Digest::new(format!("{:x}", Sha256::digest(&raw))).unwrap(),
+                manifest_sha256: Digest::new(crate::hex(Sha256::digest(&raw))).unwrap(),
             },
         },
     );

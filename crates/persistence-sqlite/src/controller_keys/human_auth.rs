@@ -6,7 +6,7 @@ use crate::{
     PlanStore, RequestId,
     admission::{Clock, SystemClock},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use sqlx::{Row, Sqlite, Transaction, sqlite::SqliteRow};
 use std::{fmt, future::Future, net::IpAddr, pin::Pin, sync::Arc};
@@ -595,7 +595,7 @@ impl HumanAuth {
     }
     fn mac(&self, domain: &[u8], fields: &[&[u8]]) -> [u8; 32] {
         // Key material stays in the same restricted boundary; no signing oracle.
-        let mut h = <Hmac<Sha256> as Mac>::new_from_slice(&self.key.material[..])
+        let mut h = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.key.material[..])
             .expect("HMAC accepts every key length");
         h.update(b"rolvya/human-primary/v1\0");
         for f in [

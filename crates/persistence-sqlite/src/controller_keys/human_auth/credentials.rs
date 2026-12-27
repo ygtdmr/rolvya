@@ -1,9 +1,6 @@
 use super::*;
 use crate::BeginImmediate as _;
-use argon2::{
-    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
-    password_hash::SaltString,
-};
+use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
 use tokio::sync::Semaphore;
 /// Engineering defaults: OWASP minimum Argon2id profile (19 MiB, two passes,
 /// one lane). At most two simultaneous jobs, including canceled callers' jobs.
@@ -66,11 +63,10 @@ impl PasswordEngine {
         })
     }
     fn hash_sync(value: &[u8], profile: PasswordParameters) -> Result<String, AuthError> {
-        let salt =
-            SaltString::encode_b64(&random::<16>()?[..]).map_err(|_| AuthError::Randomness)?;
+        let salt = random::<16>()?;
         profile
             .hasher()?
-            .hash_password(value, &salt)
+            .hash_password_with_salt(value, &salt[..])
             .map(|h| h.to_string())
             .map_err(|_| AuthError::Unavailable)
     }
@@ -112,7 +108,7 @@ impl PasswordEngine {
                 .is_some_and(|t| (self.profile.passes.min(2)..=4).contains(&t))
             && p.get_decimal("p") == Some(1)
             && h.hash.is_some_and(|h| h.len() == 32)
-            && h.salt.is_some_and(|s| (22..=43).contains(&s.len()))
+            && h.salt.is_some_and(|s| (16..=32).contains(&s.len()))
     }
     pub(super) async fn verify(
         &self,

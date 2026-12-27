@@ -398,7 +398,7 @@ async fn duplicate_results_and_changed_payload_replay_never_duplicate_success() 
     for consistent_forgery in [false, true] {
         let mut result = message(&script, 5);
         let sha = if consistent_forgery {
-            Digest::new(format!("{:x}", <Sha256 as sha2::Digest>::digest(&corrupt))).unwrap()
+            Digest::new(crate::hex(<Sha256 as sha2::Digest>::digest(&corrupt))).unwrap()
         } else {
             script.artifact.as_ref().unwrap().sha256.clone()
         };

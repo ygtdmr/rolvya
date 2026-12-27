@@ -1693,10 +1693,11 @@ async fn coding_sigkill_work_delivery_and_authenticated_report_commit_reopen() {
             ("coding_verifier_reports", reports),
             ("coding_verifications", 1 + reports),
         ] {
-            let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-                .fetch_one(&store.pool)
-                .await
-                .unwrap();
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                    .fetch_one(&store.pool)
+                    .await
+                    .unwrap();
             assert_eq!(count, n, "{point}: {table}");
         }
         let boot = ControllerBootstrap::open(

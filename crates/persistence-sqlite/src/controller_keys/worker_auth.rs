@@ -8,7 +8,7 @@ use crate::{
     worker_control,
     worker_simulation::{PeerEvidence, WorkerAuthority, WorkerError, WorkerOperation},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rolvya_domain::worker::*;
 use rolvya_plan_validator::{AssignmentDenial, AssignmentPolicy};
 use serde::{Deserialize, Serialize};
@@ -646,7 +646,7 @@ pub(in crate::controller_keys) use tests::FixtureWorker;
 
 impl ControllerKey {
     pub(crate) fn worker_record_mac(&self, domain: &[u8], fields: &[&[u8]]) -> [u8; 32] {
-        let mut h = <Hmac<Sha256> as Mac>::new_from_slice(&self.material[..])
+        let mut h = <Hmac<Sha256> as KeyInit>::new_from_slice(&self.material[..])
             .expect("HMAC accepts every key length");
         h.update(b"rolvya/worker-authority/v1\0");
         for part in [

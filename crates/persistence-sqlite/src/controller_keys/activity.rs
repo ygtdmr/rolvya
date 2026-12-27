@@ -403,7 +403,7 @@ async fn rows(
         table = s.table
     );
     let limit = i64::try_from(limit).map_err(|_| ActivityError::ResourceLimit)?;
-    sqlx::query(&query)
+    sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(project)
         .bind(range.after)
         .bind(range.through)

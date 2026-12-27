@@ -3,7 +3,7 @@
 use super::super::{BootstrapChallengeId, BootstrapSecret, WorkerCredentialId};
 use super::{AwsIdentityError as E, ExpectedExecution, SecretArn};
 use crate::RequestId;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

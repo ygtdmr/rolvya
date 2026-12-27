@@ -27,9 +27,9 @@ async fn preparation_write_failures_leave_no_partial_enrollment_or_challenge() {
                 .financial_snapshot(&f.binding.task.plan.project_id)
                 .await
                 .unwrap();
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER fault BEFORE INSERT ON {table} BEGIN SELECT RAISE({behavior}); END"
-            ))
+            )))
             .execute(&f.store.pool)
             .await
             .unwrap();
@@ -71,7 +71,7 @@ async fn bootstrap_ignored_and_aborted_writes_preserve_the_unconsumed_challenge(
             let c = f.context("claim", WorkerOperation::Register);
             let e = synthetic::e("proof");
             f.grant(VerificationStage::Bootstrap, &c, &e, Some(&boot.id), None);
-            sqlx::query(&format!("CREATE TRIGGER fault BEFORE {operation} ON {table} BEGIN SELECT RAISE({behavior}); END")).execute(&f.store.pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER fault BEFORE {operation} ON {table} BEGIN SELECT RAISE({behavior}); END"))).execute(&f.store.pool).await.unwrap();
             assert!(
                 f.security
                     .claim_bootstrap(BootstrapClaim {
@@ -115,7 +115,7 @@ async fn message_write_failures_roll_back_receipt_lease_and_authenticated_reques
             let t = f.issued().await;
             f.executing(&t).await;
             f.clock.advance_to(synthetic::T + 30).unwrap();
-            sqlx::query(&format!("CREATE TRIGGER fault BEFORE {operation} ON {table} BEGIN SELECT RAISE({behavior}); END")).execute(&f.store.pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER fault BEFORE {operation} ON {table} BEGIN SELECT RAISE({behavior}); END"))).execute(&f.store.pool).await.unwrap();
             assert!(
                 f.send(&t, &f.message(4, WorkerBody::Heartbeat {}))
                     .await
@@ -152,7 +152,7 @@ async fn revoked_state_fence_and_audit_roll_back_on_ignored_or_aborted_revocatio
             let f = Fixture::new().await;
             let t = f.issued().await;
             f.executing(&t).await;
-            sqlx::query(&format!("CREATE TRIGGER fault BEFORE {operation} ON {table} BEGIN SELECT RAISE({behavior}); END")).execute(&f.store.pool).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER fault BEFORE {operation} ON {table} BEGIN SELECT RAISE({behavior}); END"))).execute(&f.store.pool).await.unwrap();
             assert!(
                 f.security
                     .revoke_worker(&f.revoke_request(&t, "revoke"))
@@ -231,11 +231,8 @@ async fn ignored_retirement_audit_rolls_back_trusted_acceptance_instead_of_parti
     let t = f.issued().await;
     f.executing(&t).await;
     let bytes = b"independently checked synthetic artifact";
-    let manifest = serde_json::json!({"artifact_sha256":format!("{:x}",Sha256::digest(bytes)),"binding":f.binding,"format":1});
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&manifest).unwrap())
-    );
+    let manifest = serde_json::json!({"artifact_sha256":crate::hex(Sha256::digest(bytes)),"binding":f.binding,"format":1});
+    let digest = crate::hex(Sha256::digest(serde_json::to_vec(&manifest).unwrap()));
     f.send(
         &t,
         &f.message(

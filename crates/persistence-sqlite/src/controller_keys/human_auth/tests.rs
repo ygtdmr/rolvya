@@ -574,7 +574,7 @@ impl Fixture {
             .unwrap()
     }
     pub(super) async fn count(&self, table: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
             .fetch_one(&self.store.pool)
             .await
             .unwrap()
@@ -836,6 +836,16 @@ async fn production_argon_profile_is_memory_hard_and_bounded() {
     ] {
         assert!(!engine.verify(&p, Some(h)).await.unwrap());
     }
+}
+#[tokio::test]
+async fn password_hash_of_argon2_0_5_3_still_verifies() {
+    // Written by argon2 0.5.3, the version used before 2026-12-27.
+    let stored = "$argon2id$v=19$m=19456,t=2,p=1$BwcHBwcHBwcHBwcHBwcHBw$eZ8SueF3EIJEgtgpg1rLafWpNVv3dMTwc0KCOxG5CSg";
+    let engine = PasswordEngine::new(PasswordParameters::default()).unwrap();
+    let p = Password::new(b"correct horse battery staple".to_vec()).unwrap();
+    assert!(engine.valid_phc(stored));
+    assert!(engine.verify(&p, Some(stored)).await.unwrap());
+    assert!(!engine.verify(&password(), Some(stored)).await.unwrap());
 }
 #[tokio::test]
 async fn password_change_version_and_security_epoch_are_atomic() {

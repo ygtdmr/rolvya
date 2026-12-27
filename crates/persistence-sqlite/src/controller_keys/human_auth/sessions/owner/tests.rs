@@ -1780,7 +1780,7 @@ async fn notification_and_proof_mutation_guards_prevent_history_rewriting() {
         "human_governance_events",
     ] {
         assert!(
-            sqlx::query(&format!("DELETE FROM {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                 .execute(&f.s.a.store.pool)
                 .await
                 .is_err()

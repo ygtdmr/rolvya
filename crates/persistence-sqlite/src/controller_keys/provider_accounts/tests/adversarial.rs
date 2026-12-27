@@ -164,7 +164,7 @@ async fn ignored_or_aborted_capacity_and_audit_writes_roll_back_real_finance_and
     ] {
         let f = Fixture::new().await;
         let r = f.seeded().await;
-        sqlx::query(&format!("CREATE TRIGGER fail_reservation BEFORE INSERT ON {table} {kind} BEGIN SELECT RAISE({action}); END")).execute(&f.store.pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER fail_reservation BEFORE INSERT ON {table} {kind} BEGIN SELECT RAISE({action}); END"))).execute(&f.store.pool).await.unwrap();
         denied(&f, &r).await;
         f.store.check_integrity().await.unwrap();
     }
@@ -184,7 +184,7 @@ async fn revoked_or_changed_credential_and_corrupt_ciphertext_fail_before_admiss
             // Storage corruption is injected only after removing its guard in a disposable fixture.
             let names:Vec<String>=sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='secret_versions'").fetch_all(&f.store.pool).await.unwrap();
             for n in names {
-                sqlx::query(&format!("DROP TRIGGER {n}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {n}")))
                     .execute(&f.store.pool)
                     .await
                     .unwrap();

@@ -117,7 +117,7 @@ async fn drive<R: RuntimeAuthority, C: RuntimeClock>(
     (reached, exit)
 }
 async fn scalar(store: &PlanStore, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .fetch_one(&store.pool)
         .await
         .unwrap()

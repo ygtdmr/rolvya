@@ -2,7 +2,7 @@
 //! Public construction cannot verify provider entitlement or consume credentials.
 use super::{ControllerBootstrap, ControllerKey};
 use crate::{admission::*, finance::EvidenceRef, *};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rolvya_domain::{ids::AttemptId, plan::*};
 use rolvya_plan_validator::AssignmentDenial;
 use serde::{Deserialize, Serialize};
@@ -571,7 +571,7 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 fn mac(key: &ControllerKey, domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&key.material[..])
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(&key.material[..])
         .expect("HMAC accepts every key length");
     for p in [
         b"rolvya/provider-registry/v1".as_slice(),

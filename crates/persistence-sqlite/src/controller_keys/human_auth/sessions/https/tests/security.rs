@@ -457,7 +457,7 @@ async fn logout_requires_actual_revocation_and_audit_even_when_sqlite_ignores_wr
         .await
         .unwrap();
     // A partial all-device update must roll back the already-updated families.
-    sqlx::query(&format!("CREATE TRIGGER browser_ignore_revocation BEFORE UPDATE ON human_sessions WHEN NEW.revoked_at IS NOT NULL AND OLD.session_id='{other}' BEGIN SELECT RAISE(IGNORE); END")).execute(&mut control).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER browser_ignore_revocation BEFORE UPDATE ON human_sessions WHEN NEW.revoked_at IS NOT NULL AND OLD.session_id='{other}' BEGIN SELECT RAISE(IGNORE); END"))).execute(&mut control).await.unwrap();
     assert_eq!(
         first
             .call(
@@ -1269,10 +1269,11 @@ async fn consent_ceremony(
         403
     );
     for (table, expected) in effects {
-        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(&r.seed.store.pool)
-            .await
-            .unwrap();
+        let n: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&r.seed.store.pool)
+                .await
+                .unwrap();
         assert_eq!(n, *expected, "{table}");
     }
 }

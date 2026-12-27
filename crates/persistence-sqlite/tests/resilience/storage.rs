@@ -6,10 +6,12 @@ use std::sync::{
 };
 async fn cap(store: &PlanStore, pages: i64) {
     for mut c in connections(store).await {
-        let n: i64 = sqlx::query_scalar(&format!("PRAGMA max_page_count={pages}"))
-            .fetch_one(&mut *c)
-            .await
-            .unwrap();
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "PRAGMA max_page_count={pages}"
+        )))
+        .fetch_one(&mut *c)
+        .await
+        .unwrap();
         assert_eq!(n, pages);
     }
 }
@@ -32,7 +34,7 @@ async fn pressure(store: &PlanStore, table: &str) {
         Some("13"),
         "expected actual SQLITE_FULL"
     );
-    sqlx::query(&format!("CREATE TRIGGER r10_pressure_gate BEFORE INSERT ON {table} BEGIN INSERT INTO r10_pressure VALUES(zeroblob(4194304)); END")).execute(&store.pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER r10_pressure_gate BEFORE INSERT ON {table} BEGIN INSERT INTO r10_pressure VALUES(zeroblob(4194304)); END"))).execute(&store.pool).await.unwrap();
 }
 async fn clear_pressure(store: &PlanStore) {
     cap(store, 1_000_000).await;

@@ -110,7 +110,7 @@ pub(super) async fn registered(i: &FargateIdentity, e: &ExpectedExecution) {
     i.record_execution(&af::registration(e)).await.unwrap();
 }
 async fn count(f: &Fixture<AwsAuthority>, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(&f.store.pool)
         .await
         .unwrap()
@@ -379,16 +379,18 @@ async fn inspection_tables_are_immutable_scoped_and_mac_verified() {
         "aws_task_inspections",
     ] {
         assert!(
-            sqlx::query(&format!("DELETE FROM {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                 .execute(&f.store.pool)
                 .await
                 .is_err()
         );
         assert!(
-            sqlx::query(&format!("UPDATE {table} SET record_mac=zeroblob(32)"))
-                .execute(&f.store.pool)
-                .await
-                .is_err()
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET record_mac=zeroblob(32)"
+            )))
+            .execute(&f.store.pool)
+            .await
+            .is_err()
         );
     }
     // Disposable damaged-copy simulation: remove one guard, corrupt only the MAC.

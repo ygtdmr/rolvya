@@ -1032,10 +1032,12 @@ async fn populated_v11_upgrade_and_v12_failure_preserve_all_prior_authority_with
             "provider_project_grants",
         ] {
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
-                    .fetch_one(&raw)
-                    .await
-                    .unwrap(),
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {table}"
+                )))
+                .fetch_one(&raw)
+                .await
+                .unwrap(),
                 0
             );
         }
@@ -1138,10 +1140,12 @@ async fn populated_v12_upgrade_and_v13_failure_preserve_prior_authority_without_
             "aws_task_inspections",
         ] {
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
-                    .fetch_one(&raw)
-                    .await
-                    .unwrap(),
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {table}"
+                )))
+                .fetch_one(&raw)
+                .await
+                .unwrap(),
                 0
             );
         }
@@ -1664,11 +1668,12 @@ async fn verifier_and_coding_share_the_execution_journal_with_separate_purpose_k
         "independent verifier must not overwrite coding execution"
     );
     for table in ["aws_execution_events", "aws_sdk_receipts"] {
-        let names: Vec<String> =
-            sqlx::query_scalar(&format!("SELECT name FROM pragma_table_info('{table}')"))
-                .fetch_all(&raw)
-                .await
-                .unwrap();
+        let names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM pragma_table_info('{table}')"
+        )))
+        .fetch_all(&raw)
+        .await
+        .unwrap();
         assert!(names.iter().any(|v| v == "purpose"));
     }
     f.store.check_integrity().await.unwrap();
@@ -1826,16 +1831,18 @@ async fn aws_journal_purpose_upgrade_preserves_exact_legacy_records_and_macs_on_
             ("aws_execution_events", event),
             ("aws_sdk_receipts", receipt),
         ] {
-            let row = sqlx::query(&format!("SELECT record,record_mac,purpose FROM {table}"))
-                .fetch_one(&raw)
-                .await
-                .unwrap();
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT record,record_mac,purpose FROM {table}"
+            )))
+            .fetch_one(&raw)
+            .await
+            .unwrap();
             use sqlx::Row;
             assert_eq!(row.get::<String, _>(0), text);
             assert_eq!(row.get::<Vec<u8>, _>(1), mac);
             assert_eq!(row.get::<String, _>(2), "coding");
             assert!(
-                sqlx::query(&format!("DELETE FROM {table}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                     .execute(&raw)
                     .await
                     .is_err()
@@ -1984,7 +1991,7 @@ async fn v20_project_survives_browser_migration_and_injected_failure_rolls_back(
                 ("human_governance_events", "panel_governance_revision"),
                 ("activation_events", "panel_activation_revision"),
             ] {
-                let rows:Vec<(i64,i64,i64,String)>=sqlx::query_as(&format!("EXPLAIN QUERY PLAN SELECT max(sequence) FROM {table} WHERE project_id='browser-upgrade'")).fetch_all(&raw).await.unwrap();
+                let rows:Vec<(i64,i64,i64,String)>=sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN SELECT max(sequence) FROM {table} WHERE project_id='browser-upgrade'"))).fetch_all(&raw).await.unwrap();
                 assert!(rows.iter().any(|r| r.3.contains(index)));
             }
             Migrator::new(scripts.path())
@@ -2077,7 +2084,7 @@ async fn v21_populated_upgrade_adds_bounded_operational_indexes_or_rolls_back() 
                 ("coding_rejections", "rowid", "panel_rejection_revision"),
                 ("aws_execution_events", "rowid", "panel_aws_revision"),
             ] {
-                let rows: Vec<(i64,i64,i64,String)> = sqlx::query_as(&format!("EXPLAIN QUERY PLAN SELECT max({field}) FROM {table} WHERE project_id='operational-upgrade'")).fetch_all(&raw).await.unwrap();
+                let rows: Vec<(i64,i64,i64,String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN SELECT max({field}) FROM {table} WHERE project_id='operational-upgrade'"))).fetch_all(&raw).await.unwrap();
                 assert!(
                     rows.iter().any(|r| r.3.contains(index)),
                     "{table}: {rows:?}"
@@ -2289,7 +2296,12 @@ async fn v26_kek_rotation_upgrade_preserves_host_records_and_rolls_back_failed_s
                 .unwrap()
                 .is_empty()
         );
-        let ok = async |sql: &str| sqlx::query(sql).execute(&raw).await.is_ok();
+        let ok = async |sql: &str| {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&raw)
+                .await
+                .is_ok()
+        };
         // The sequence continues, the new kinds exist, and every old guard still holds.
         assert!(ok("INSERT INTO controller_operation_events(request_id,kind,commitment,recorded_at) VALUES('next','key_rotation_started',zeroblob(32),1)").await);
         assert_eq!(
@@ -2629,7 +2641,12 @@ async fn v27_activity_storage_upgrade_preserves_checkpoints_and_rolls_back_faile
             .unwrap();
         let run = async || Migrator::new(scripts.path()).await.unwrap().run(&raw).await;
         run().await.unwrap();
-        let ok = async |sql: &str| sqlx::query(sql).execute(&raw).await.is_ok();
+        let ok = async |sql: &str| {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&raw)
+                .await
+                .is_ok()
+        };
         assert!(ok("INSERT INTO projects(project_id,owner_actor) VALUES('p','a')").await);
         assert!(
             ok("INSERT INTO activity_checkpoints VALUES('p',1,'initial',printf('%064d',1),'{}',5)")
@@ -2750,7 +2767,7 @@ async fn v29_challenges_survive_the_link_and_code_upgrade() {
         )
     };
     for (id, kind) in [("link", "magic_link"), ("code", "otp")] {
-        sqlx::query(&row(id, kind, &format!("request-{id}")))
+        sqlx::query(sqlx::AssertSqlSafe(row(id, kind, &format!("request-{id}"))))
             .execute(&raw)
             .await
             .unwrap();
@@ -2805,7 +2822,7 @@ async fn v29_challenges_survive_the_link_and_code_upgrade() {
         ),
     ] {
         assert_eq!(
-            sqlx::query(&sql).execute(&raw).await.is_ok(),
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&raw).await.is_ok(),
             accepted,
             "{sql}"
         );

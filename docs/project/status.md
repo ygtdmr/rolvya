@@ -2,7 +2,20 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Repository settings (2026-12-27; branch `ci/repository-settings`, not merged)
+## Dependency updates (2026-12-27; branch `chore/dependency-updates`, not merged)
+
+The Owner asked to update every dependency that has a newer release. Every direct Rust and npm dependency is at its newest usable release; [dependency advisories](../development/dependency-advisories.md) lists what stays back and why (TypeScript 6.0.3, the rustls *ring* provider). The Rust toolchain stays at 1.99.1.
+
+- SQLx 0.9.1 brings bundled SQLite 3.54.1 (from 3.46.0) and removes `rsa` from the lock. Both `cargo audit` exceptions are removed.
+- SQLx 0.9 accepts only static SQL or an explicit `AssertSqlSafe`. Each production use was read: the text comes from Rust constants, or from quoted table names of our own schema. No user input is part of SQL text.
+- Stored data stays readable. A database created by the old SQLx and SQLite with all 30 migrations opens unchanged, with equal migration checksums and a clean integrity check. New tests pin a password hash and a ciphertext written by the old libraries, and the RFC 6238 one-time codes.
+- The panel moves to React Flow 13, whose defaults changed. Canvas padding, the light color mode and the drawing order of selected edges are set explicitly to the previous behavior.
+- The first download of the panel is smaller: 221,380 B of gzip JavaScript instead of 302,497 B. The plan review screen imported the graph statically, so every visit loaded React Flow. The size check did not show it, because it measures the entry file and the old bundler kept the graph in a separate file. The new bundler merged the files and the check failed; the screen now loads on demand and the limit is unchanged.
+- One shell unit test waited at most one second for the lazy command palette and failed on a busy machine, with the old and the new versions alike (2 of 3 runs with the old ones). It now waits up to ten seconds; the assertions are unchanged.
+- CI tools: Node 24.24.0, npm 11.21.3, actionlint 1.7.12, gitleaks 8.30.1 (published checksums verified), `setup-node` 7.2.0 and the current CodeQL v4 commit.
+- No migration, API or budget change. Spend: none.
+
+## Repository settings (2026-12-27; merged in PR #105 at `94e6a39`)
 
 The Owner asked for a clean, strict repository configuration. The [integration contract](../development/pull-request-integration.md) lists the result.
 

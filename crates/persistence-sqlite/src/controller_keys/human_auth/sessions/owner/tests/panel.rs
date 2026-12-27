@@ -423,7 +423,7 @@ async fn panel_axum_transport_is_closed_even_with_cookie_and_worker_bearer() {
     let address = listener.local_addr().unwrap();
     let server =
         tokio::spawn(async move { axum::serve(listener, browser_panel_routes()).await.unwrap() });
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = crate::tls_provider().install_default();
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

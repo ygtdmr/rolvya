@@ -1,7 +1,7 @@
 //! Canonical AEAD envelopes. No public plaintext/key or envelope export capability.
 use super::super::{InstallationIdentity, KeyIdentifier, KeyMetadata};
 use super::*;
-use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, XNonce, aead::AeadInPlace};
+use chacha20poly1305::{KeyInit, Tag, XChaCha20Poly1305, aead::AeadInOut};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 #[derive(Clone)]
@@ -91,7 +91,7 @@ pub(in crate::controller_keys) fn encrypt(
     let cipher = XChaCha20Poly1305::new(key.into());
     let mut b = Zeroizing::new(plain.to_vec());
     let tag = cipher
-        .encrypt_in_place_detached(XNonce::from_slice(nonce), aad, b.as_mut_slice())
+        .encrypt_inout_detached(nonce.into(), aad, b.as_mut_slice().into())
         .map_err(|_| BrokerError::Integrity)?;
     b.extend_from_slice(&tag);
     Ok(std::mem::take(&mut *b))
@@ -106,9 +106,10 @@ pub(in crate::controller_keys) fn decrypt(
         return Err(BrokerError::Integrity);
     }
     let mut b = Zeroizing::new(ciphertext[..ciphertext.len() - 16].to_vec());
-    let tag = Tag::from_slice(&ciphertext[ciphertext.len() - 16..]);
+    let tag = <&Tag>::try_from(&ciphertext[ciphertext.len() - 16..])
+        .map_err(|_| BrokerError::Integrity)?;
     XChaCha20Poly1305::new(key.into())
-        .decrypt_in_place_detached(XNonce::from_slice(nonce), aad, b.as_mut_slice(), tag)
+        .decrypt_inout_detached(nonce.into(), aad, b.as_mut_slice().into(), tag)
         .map_err(|_| BrokerError::Integrity)?;
     Ok(b)
 }
@@ -233,7 +234,7 @@ pub(super) fn commitment(
     }
     a.push(u8::from(value.is_some()));
     // HMAC keys always have the fixed supported length, so initialization cannot fail.
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(k.material.as_ref())
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(k.material.as_ref())
         .unwrap_or_else(|_| unreachable!("fixed key length"));
     mac.update(&a);
     if let Some(v) = value {
@@ -292,7 +293,7 @@ pub(super) fn use_commitment(
         a.extend_from_slice(&b.task.plan.version.get().to_be_bytes());
         a.extend_from_slice(&b.epoch.to_be_bytes());
     }
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(k.material.as_ref())
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(k.material.as_ref())
         .map_err(|_| BrokerError::Integrity)?;
     mac.update(&a);
     Ok(mac.finalize().into_bytes().into())

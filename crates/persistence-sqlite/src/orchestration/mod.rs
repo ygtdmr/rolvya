@@ -89,7 +89,7 @@ impl fmt::Display for OrchestrationError {
 }
 impl std::error::Error for OrchestrationError {}
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex(Sha256::digest(bytes))
 }
 fn encode(v: &impl Serialize, max: usize) -> Result<Vec<u8>, OrchestrationError> {
     let b = serde_json::to_vec(v).map_err(|_| StoreError::Integrity)?;

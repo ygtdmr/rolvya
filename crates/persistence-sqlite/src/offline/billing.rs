@@ -40,7 +40,7 @@ impl Invoice {
         let bytes = serde_json::to_vec(&(&self.lease, &self.tasks, &self.amount)).ok()?;
         EvidenceRef::new(format!(
             "offline-invoice-{}",
-            &format!("{:x}", Sha256::digest(bytes))[..40]
+            &crate::hex(Sha256::digest(bytes))[..40]
         ))
         .ok()
     }

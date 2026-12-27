@@ -222,7 +222,7 @@ pub(super) fn context(w: &CodingWork, limit: usize) -> Result<String, AgentError
 }
 pub(crate) fn digest(b: &[u8]) -> rolvya_domain::worker::Digest {
     use sha2::Digest;
-    rolvya_domain::worker::Digest::new(format!("{:x}", sha2::Sha256::digest(b))).expect("SHA-256")
+    rolvya_domain::worker::Digest::new(crate::hex(sha2::Sha256::digest(b))).expect("SHA-256")
 }
 
 impl super::coding_worker::CodingWorker {

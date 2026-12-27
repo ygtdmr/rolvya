@@ -171,7 +171,7 @@ fn inspect(reader: &mut impl Read, expected: &[crate::files::Entry]) -> Result<(
             hash.update(&buffer[..n]);
             remaining -= n as u64;
         }
-        if format!("{:x}", hash.finalize()) != file.sha256 {
+        if crate::files::hex(hash.finalize()) != file.sha256 {
             return Err("archive content mismatch".into());
         }
         let pad = ((512 - bytes % 512) % 512) as usize;

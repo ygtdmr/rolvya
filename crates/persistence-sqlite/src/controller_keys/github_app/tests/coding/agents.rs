@@ -409,7 +409,7 @@ async fn coding_agent_journal_ignored_writes_roll_back_and_do_not_retry() {
         if stage == "observations" {
             s.step(s.start(1)).await.unwrap();
         }
-        sqlx::query(&format!("CREATE TRIGGER private_agent_ignore BEFORE INSERT ON coding_agent_{stage} BEGIN SELECT RAISE(IGNORE); END")).execute(&s.f.store.pool).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER private_agent_ignore BEFORE INSERT ON coding_agent_{stage} BEGIN SELECT RAISE(IGNORE); END"))).execute(&s.f.store.pool).await.unwrap();
         let answer = s
             .step(if stage == "calls" {
                 s.start(1)
@@ -431,7 +431,7 @@ async fn coding_agent_journal_ignored_writes_roll_back_and_do_not_retry() {
         }
         for table in ["coding_agent_calls", "coding_agent_observations"] {
             assert!(
-                sqlx::query(&format!("DELETE FROM {table}"))
+                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                     .execute(&s.f.store.pool)
                     .await
                     .is_err()
@@ -552,10 +552,12 @@ async fn coding_agent_sigkill_intent_and_observation_commits_preserve_holds() {
             ("task_acceptances", 1),
         ] {
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
-                    .fetch_one(&store.pool)
-                    .await
-                    .unwrap(),
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                    "SELECT count(*) FROM {table}"
+                )))
+                .fetch_one(&store.pool)
+                .await
+                .unwrap(),
                 n,
                 "{point}:{table}"
             );

@@ -21,7 +21,7 @@ import {
   type Edge,
   type EdgeProps,
   type Node,
-  type NodeChange,
+  type OnNodesChange,
   type NodeProps,
 } from "@xyflow/react";
 import {
@@ -355,7 +355,7 @@ export function Canvas(props: CanvasProps) {
     animateTo(layout.positions, 650, easeInOut);
     // Fit the destination, not the frame in between.
     if (visible())
-      void flow.fitBounds(layout.bounds, { duration: 650, padding: 0.16 });
+      void flow.fitBounds(layout.bounds, { duration: 650, padding: "6.9%" });
   }, [layout, flow, animateTo]);
 
   // The canvas can be hidden (phone tab) or resized (collapsed panel). Refit
@@ -385,7 +385,7 @@ export function Canvas(props: CanvasProps) {
       else
         void flow.fitBounds(layoutRef.current.bounds, {
           duration: 300,
-          padding: 0.18,
+          padding: "7.6%",
         });
     });
     observer.observe(el);
@@ -395,7 +395,7 @@ export function Canvas(props: CanvasProps) {
   // Keep the growing plan in view while it is being built.
   useEffect(() => {
     if (props.building && props.revealed > 0 && visible())
-      void flow.fitView({ duration: 350, padding: 0.22, maxZoom: 1 });
+      void flow.fitView({ duration: 350, padding: "9%", maxZoom: 1 });
   }, [props.building, props.revealed, flow]);
 
   // Focus requests from the narrative panel. Only a new request moves the view.
@@ -423,21 +423,19 @@ export function Canvas(props: CanvasProps) {
     wrapper.current?.querySelector<HTMLElement>(
       `.react-flow__node[data-id="${CSS.escape(id)}"] .wg-node`,
     );
-  const onNodesChange = useCallback((changes: NodeChange<TaskNodeType>[]) => {
-    const moved = changes.filter(
-      (c): c is Extract<NodeChange<TaskNodeType>, { type: "position" }> =>
-        c.type === "position" && c.position !== undefined,
-    );
+  const onNodesChange = useCallback<OnNodesChange<TaskNodeType>>((changes) => {
+    const moved = changes
+      .getByType("position")
+      .filter((c) => c.position !== undefined);
     if (moved.length)
       setPositions((m) => {
         const next = new Map(m);
         for (const c of moved) next.set(c.id, c.position!);
         return next;
       });
-    const sized = changes.filter(
-      (c): c is Extract<NodeChange<TaskNodeType>, { type: "dimensions" }> =>
-        c.type === "dimensions" && c.dimensions !== undefined,
-    );
+    const sized = changes
+      .getByType("dimensions")
+      .filter((c) => c.dimensions !== undefined);
     if (sized.length)
       setMeasured((m) => {
         const next = new Map(m);
@@ -517,8 +515,10 @@ export function Canvas(props: CanvasProps) {
             onPaneClick={() => props.onSelect(null)}
             nodesConnectable={false}
             elementsSelectable
+            elevateEdgesOnSelect={false}
+            forceColorMode="light"
             fitView
-            fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
+            fitViewOptions={{ padding: "9%", maxZoom: 1 }}
             onMoveStart={onMoveStart}
             onMoveEnd={onMoveEnd}
             minZoom={0.25}
@@ -766,7 +766,7 @@ function ZoomBar() {
       </button>
       <button
         aria-label={t("canvas.fit")}
-        onClick={() => void flow.fitView({ duration: 500, padding: 0.18 })}
+        onClick={() => void flow.fitView({ duration: 500, padding: "7.6%" })}
       >
         <Icon name="scan" />
       </button>

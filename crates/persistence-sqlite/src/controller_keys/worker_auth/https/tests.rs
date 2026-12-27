@@ -718,7 +718,7 @@ async fn real_tls_coding_upload_above_legacy_size_is_atomic_untrusted_evidence()
     assert!(raw.len() > 8192 && raw.len() < MAX_CODING_BYTES);
     let result = WorkerBody::SubmitResult {
         outcome: ExecutionOutcome::Succeeded {
-            manifest_sha256: Digest::new(format!("{:x}", Sha256::digest(&raw))).unwrap(),
+            manifest_sha256: Digest::new(crate::hex(Sha256::digest(&raw))).unwrap(),
         },
     };
     let mut m = WorkerMessage {

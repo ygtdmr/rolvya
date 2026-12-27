@@ -442,7 +442,7 @@ pub(crate) fn seal(root: &Path, dist: &Path) -> Result<String> {
     }
     let node = process::output(root, "node", &["--version"])?;
     let npm = process::output(root, "npm", &["--version"])?;
-    if !node.trim().starts_with("v24.") || npm.trim() != "11.9.0" {
+    if !node.trim().starts_with("v24.") || npm.trim() != "11.21.3" {
         return Err("unsupported Node/npm toolchain".into());
     }
     if process::clean(root)? != commit {

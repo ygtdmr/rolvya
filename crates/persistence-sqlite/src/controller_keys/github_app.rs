@@ -13,7 +13,7 @@ use crate::{
     PlanStore,
     admission::{Clock, SystemClock},
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 pub use model::*;
 pub use publication::{PublicationReceipt, PublicationState, PullRequestPreparation, RemoteGit};
 use serde::{Serialize, de::DeserializeOwned};
@@ -109,7 +109,7 @@ fn decode<T: DeserializeOwned>(s: &str) -> Result<T, GitError> {
     serde_json::from_str(s).map_err(|_| GitError::Integrity)
 }
 fn hash(v: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(v))
+    crate::hex(Sha256::digest(v))
 }
 fn hex(v: &[u8]) -> String {
     v.iter().map(|x| format!("{x:02x}")).collect()

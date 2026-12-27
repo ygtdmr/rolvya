@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -20,7 +22,6 @@ import { useFormat, useT, type MessageKey } from "../i18n/locale";
 import { useProjectData } from "./useProjectData";
 import { PanelProvider, type PanelValue } from "./panel";
 import { sectionPath } from "./route";
-import { PlanActivation } from "../features/plan-activation";
 import { AppShell } from "../shell/AppShell";
 import { CircleDashed, Lock, RotateCcw, X } from "lucide-react";
 import { Button } from "../components/ui/button";
@@ -28,6 +29,13 @@ import { EmptyState } from "../components/ui/empty-state";
 import { Skeleton } from "../components/ui/skeleton";
 import { cn } from "../lib/cn";
 import { LinkProvider, type AppLinkProps } from "../components/ui/link";
+// Only a project without an active plan needs this screen. Loading it on demand
+// keeps the plan graph (React Flow) out of the first download.
+const PlanActivation = lazy(() =>
+  import("../features/plan-activation").then((m) => ({
+    default: m.PlanActivation,
+  })),
+);
 const plainClick = (e: MouseEvent<HTMLAnchorElement>) =>
   !e.defaultPrevented &&
   e.button === 0 &&
@@ -154,15 +162,23 @@ export function Shell() {
                 <Skeleton label={t("shell.loading")} />
               </main>
             ) : !snapshot && data.planScope ? (
-              <PlanActivation
-                key={data.planScope}
-                project={data.planScope}
-                name={
-                  projects.find((p) => p.id === data.planScope)?.name ??
-                  data.planScope
+              <Suspense
+                fallback={
+                  <main>
+                    <Skeleton label={t("shell.loading")} />
+                  </main>
                 }
-                onActivated={data.refresh}
-              />
+              >
+                <PlanActivation
+                  key={data.planScope}
+                  project={data.planScope}
+                  name={
+                    projects.find((p) => p.id === data.planScope)?.name ??
+                    data.planScope
+                  }
+                  onActivated={data.refresh}
+                />
+              </Suspense>
             ) : !snapshot ? (
               <main>
                 <NoSnapshot

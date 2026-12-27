@@ -149,13 +149,11 @@ impl OperationalEmail {
     ) -> Result<Self, OperationError> {
         sessions::https::validated_operational_origin(origin)
             .map_err(|_| OperationError::InvalidConfiguration)?;
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| OperationError::Unavailable)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| OperationError::Unavailable)?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         let key = bootstrap
             .load_existing()
             .await

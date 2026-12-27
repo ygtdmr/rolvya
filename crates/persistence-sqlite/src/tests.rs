@@ -162,7 +162,7 @@ async fn all_four_connections_enforce_foreign_keys_durability_and_recursive_guar
             ("wal_autocheckpoint", 1000),
         ] {
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&format!("PRAGMA {pragma}"))
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("PRAGMA {pragma}")))
                     .fetch_one(&mut **connection)
                     .await
                     .unwrap(),
