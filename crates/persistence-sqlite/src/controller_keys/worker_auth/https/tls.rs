@@ -220,6 +220,23 @@ mod validity_tests {
         assert_eq!(valid_until(10, |_| true), None);
         assert_eq!(valid_until(u64::MAX - 1, |_| true), None);
     }
+    /// The chain letsencrypt.org served on 2026-12-27: a leaf, YE1, Root YE and Root X2,
+    /// the default for ECDSA certificates. It must verify against the shipped public roots.
+    #[test]
+    fn the_default_public_ecdsa_chain_verifies_against_the_shipped_roots() {
+        use rustls::pki_types::pem::PemObject;
+        let pem = include_bytes!("testdata/letsencrypt-ecdsa-chain.pem");
+        let chain: Vec<_> = CertificateDer::pem_slice_iter(pem)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(chain.len(), 4);
+        let captured = 1_798_329_600; // 2026-12-27 00:00:00 UTC
+        let leaf_expiry = 1_804_445_595; // 2027-03-07 18:53:15 UTC
+        let validity = |chain: &[_], name| public_validity_with(roots(), chain, name, captured);
+        assert_eq!(validity(&chain, "letsencrypt.org"), Ok(leaf_expiry));
+        assert!(validity(&chain, "control.example.org").is_err());
+        assert!(validity(&chain[..1], "letsencrypt.org").is_err());
+    }
     #[test]
     fn the_earliest_expiry_in_a_verified_chain_is_reported_to_the_second() {
         let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();

@@ -2,13 +2,24 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## PROD-04 live sandbox evidence (2026-12-27; branch `feat/github-live-evidence`, not merged)
+## PROD-01 public chain length (2026-12-27; branch `fix/public-tls-chain`, not merged)
+
+For [#54](https://github.com/ygtdmr/rolvya/issues/54). It changes how the controller reads its TLS certificates and needs the Owner's manual review.
+
+- Defect: the renewal hook accepted exactly two certificates, but Let's Encrypt's default ECDSA chain now has four. The first installation and every renewal would have failed. No host was affected, because none exists.
+- A `certificate_chain` file may now hold several DER certificates back to back, at most eight in total, so the chain length can change without a configuration change. Existing configurations stay valid. Incomplete or trailing data is refused.
+- The hook also handles a first installation: it needs no placeholder files, does not start the service, and removes the files if `check-tls` refuses them.
+- A test verifies the chain that letsencrypt.org served on 2026-12-27 against the shipped public roots. `scripts/rehearse-tls-renewal.sh` rehearses issuance, renewal, refusal and a chain-length change with the real certbot against a local ACME server. It uses a stand-in for `check-tls`, because the controller refuses private roots.
+- Still open: a host, a domain, a public certificate, renewal on that host and the storage report. No migration or dependency change. Spend: none.
+
+## PROD-04 live sandbox evidence (2026-12-27; merged in PR #111 at `1e9d2b3`)
 
 For [#57](https://github.com/ygtdmr/rolvya/issues/57). The production GitHub client ran against the Owner's private sandbox within the approved write limits. The accepted result was synthetic, so this is not installed-system evidence. It changes publication code and needs the Owner's manual review.
 
 - Published one isolated branch and one draft pull request. The ruleset refused the direct write to `main`, and a revoked token stopped working. The [permission matrix](../development/github-app-trusted-publication.md#live-sandbox-evidence-prod-04) lists every call.
 - Two defects found live and fixed: branch names were longer than GitHub allows, so publication could never have worked, and the receipt check rejected GitHub's trimmed commit message. The simulated remotes now enforce both behaviors.
-- Still open: a suspended installation, webhooks (after #54) and publication from an installed controller (#54, #58). No migration, dependency or configuration change. Spend: none.
+- After the merge the Owner suspended the installation: access was reported as revoked and no token was issued.
+- Still open: webhooks (after #54) and publication from an installed controller (#54, #58). No migration, dependency or configuration change. Spend: none.
 
 ## PROD-04 live GitHub client and host gate (2026-12-27; merged in PR #110 at `b2e069b`)
 

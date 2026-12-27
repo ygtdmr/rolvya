@@ -108,13 +108,9 @@ impl ControllerService {
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .ok_or(OperationError::InvalidConfiguration)?;
-        let root = operator
-            .config
-            .certificate_chain
-            .last()
+        let root = certificate_chain(&operator.config)?
+            .pop()
             .ok_or(OperationError::InvalidConfiguration)?;
-        let root =
-            rustls::pki_types::CertificateDer::from(files::private_file(root, 16384)?.to_vec());
         let git = std::sync::Arc::new(
             OfflineGit::open(
                 &operator.bootstrap,
@@ -451,6 +447,45 @@ fn tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationEr
     let (chain, key, host) = tls_files(config)?;
     ServerIdentity::from_der(chain, key, &host).map_err(|_| OperationError::Unauthorized)
 }
+/// The most certificates the controller serves, counted over all configured files.
+const MAX_CHAIN: usize = 8;
+/// Every configured certificate, leaf first. One file holds one or more DER certificates
+/// back to back, so a renewal may change the chain length without a configuration change.
+fn certificate_chain(
+    config: &DeploymentConfig,
+) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, OperationError> {
+    let mut chain = Vec::new();
+    for path in &config.certificate_chain {
+        let bytes = files::private_file(path, 16384)?;
+        let mut rest = &bytes[..];
+        // An empty file is an error, not an absent certificate.
+        loop {
+            let length = der_sequence(rest).ok_or(OperationError::InvalidConfiguration)?;
+            if chain.len() == MAX_CHAIN {
+                return Err(OperationError::InvalidConfiguration);
+            }
+            let (certificate, next) = rest.split_at(length);
+            chain.push(certificate.to_vec().into());
+            rest = next;
+            if rest.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(chain)
+}
+/// Length of the DER SEQUENCE at the start of `bytes`, header included, if it is complete.
+/// Only the split is decided here; chain verification parses the certificates themselves.
+fn der_sequence(bytes: &[u8]) -> Option<usize> {
+    let (header, content) = match *bytes {
+        [0x30, n @ 0..=0x7f, ..] => (2, usize::from(n)),
+        [0x30, 0x81, n, ..] => (3, usize::from(n)),
+        [0x30, 0x82, high, low, ..] => (4, usize::from(u16::from_be_bytes([high, low]))),
+        _ => return None,
+    };
+    let length = header + content;
+    (length <= bytes.len()).then_some(length)
+}
 /// The configured certificate chain, private key and canonical host name, as read by `serve`.
 pub(super) fn tls_files(
     config: &DeploymentConfig,
@@ -462,13 +497,8 @@ pub(super) fn tls_files(
     ),
     OperationError,
 > {
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let mut chain = Vec::new();
-    for path in &config.certificate_chain {
-        chain.push(CertificateDer::from(
-            files::private_file(path, 16384)?.to_vec(),
-        ));
-    }
+    use rustls::pki_types::PrivateKeyDer;
+    let chain = certificate_chain(config)?;
     let key_bytes = files::private_file(&config.tls_key, 16384)?;
     let key = PrivateKeyDer::try_from(&key_bytes[..])
         .map_err(|_| OperationError::InvalidConfiguration)?
@@ -483,13 +513,8 @@ pub(super) fn tls_files(
 }
 #[cfg(feature = "offline-validation")]
 fn offline_tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationError> {
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    let mut chain = Vec::new();
-    for path in &config.certificate_chain {
-        chain.push(CertificateDer::from(
-            files::private_file(path, 16384)?.to_vec(),
-        ));
-    }
+    use rustls::pki_types::PrivateKeyDer;
+    let chain = certificate_chain(config)?;
     let key_bytes = files::private_file(&config.tls_key, 16384)?;
     let key = PrivateKeyDer::try_from(&key_bytes[..])
         .map_err(|_| OperationError::InvalidConfiguration)?

@@ -14,7 +14,8 @@ PROD-01 ([#54](https://github.com/ygtdmr/rolvya/issues/54)) closes the release b
 | `serve` loads the DER chain and key once at startup and verifies host name, validity and the public WebPKI chain (`webpki-roots`). It refuses private roots. | Existing |
 | `check-tls CONFIG` verifies the configured files exactly as `serve` does, without opening the database or a listener. It also checks that the private key matches the leaf. It prints `valid_until` (the earliest expiry in the chain), `remaining_seconds` and `renewal_due` (30 days or less). Any failure exits non-zero. | New |
 | `qualify-storage CONFIG` probes the database, custody, scratch, backup destination and backup-key directories. It prints a JSON report and exits non-zero unless `qualified` is true. | New |
-| [`deploy/controller/renew-tls.sh`](../../deploy/controller/renew-tls.sh): a certbot deploy hook that installs renewed files, verifies them with `check-tls` and restarts only on success | New |
+| [`deploy/controller/renew-tls.sh`](../../deploy/controller/renew-tls.sh): a certbot deploy hook that installs renewed files, verifies them with `check-tls` and restarts only on success. It accepts any chain of two to eight certificates | New |
+| [`scripts/rehearse-tls-renewal.sh`](../../scripts/rehearse-tls-renewal.sh): a local rehearsal with the real certbot and hook against Pebble, Let's Encrypt's ACME test server. It needs Docker and contacts no public CA | New |
 | A real domain, public certificate, host and storage report | **Not done; the Owner provides them** |
 
 Renewal deliberately restarts the service. The controller does not reload certificates while running, as recorded on `ServerIdentity::from_der`. A restart takes a few seconds. Sessions, approvals and receipts are in SQLite and survive it.
@@ -38,11 +39,11 @@ Any ACME client that produces PEM files works. These steps use certbot from the 
    ```sh
    install -o root -g root -m 0755 deploy/controller/renew-tls.sh /etc/letsencrypt/renewal-hooks/deploy/rolvya.sh
    ```
-4. Run the hook once by hand, so that the files exist before the first start. The hook needs one existing `leaf.der`, `intermediate.der` and `private.der` to back up. Create them as empty service-owned files with mode 0600 on a new host:
+4. Provision the configuration and its directories, then run the hook once by hand so that the files exist before the first start. Skip this if `TLS_DIR` already holds the three files, because some certbot versions run the hook on first issuance too. With no files present, the hook installs them without starting the service, and removes them again if `check-tls` refuses them:
    ```sh
    RENEWED_LINEAGE=/etc/letsencrypt/live/control.<owner-domain> /etc/letsencrypt/renewal-hooks/deploy/rolvya.sh
    ```
-   The configuration's `certificate_chain` must be exactly `[".../leaf.der", ".../intermediate.der"]` and `tls_key` `.../private.der` in the hook's `TLS_DIR`. The hook refuses a chain that has any other number of certificates.
+   The configuration's `certificate_chain` must be exactly `[".../leaf.der", ".../intermediate.der"]` and `tls_key` `.../private.der` in the hook's `TLS_DIR`. `intermediate.der` holds every certificate after the leaf, as DER back to back in chain order. The CA decides the chain length and may change it: Let's Encrypt's [default ECDSA chain](https://letsencrypt.org/certificates/) had four certificates on 2026-12-27. The configuration stays the same. The hook refuses fewer than two or more than eight certificates.
 5. Confirm, then rehearse a renewal:
    ```sh
    runuser -u rolvya -- /opt/rolvya/bin/rolvya-controller check-tls /etc/rolvya/deployment.json
