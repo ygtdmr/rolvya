@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Release checks beside the tests (2026-12-27; branch `codex/ci-release-speed`, not merged)
+## Unstable CI tests (2026-12-27; branch `codex/stable-browser-tests`, not merged)
+
+The failed runs among recent CI history were checked for tests that fail without a product change. No assertion is removed or weakened, and no retry is added.
+
+- The offline installation journey failed twice on `main` (runs `47080010148` and `47660077984`) with `database disk image is malformed`. The cause is in the test harness, not in the controller: `Pool::close` of SQLx 0.8.6 can return while a connection that was just handed back is still open (56 of 3000 closes in a probe). The harness then reads the database files directly, which drops that connection's POSIX locks, and a later open in the same process uses an outdated view of the log. Leaving a connection open on purpose gives the same error at the same stage. The harness now closes the connection itself (0 of 3000 left open) and checks that none remains.
+- Panel fix: on a 375px phone the German Costs and approvals page scrolled sideways by 18px. The screen-reader-only table of each chart is now clipped by a wrapper, because a table grows to its content whatever its own width is. This changes the shipped panel files; nothing visible changes otherwise.
+- The overflow test now waits for that page's charts before it measures. Without the panel fix it fails in every run (6 of 6); before, it usually measured too early and passed.
+- The Content Security Policy, overflow and accessibility tests opened the next page as soon as a heading showed, which can be the heading of the brief sign-in check. The page's script was then cancelled, and TanStack Router answers a failed route script with a reload of the old page, which interrupts the next navigation. This was found by repeated local runs, not in the CI history. With delayed scripts the old wait failed in 4 of 16 runs and the new wait in none; the tests now measure the loaded page.
+- No dependency, migration or workflow change. Spend: none.
+
+## Release checks beside the tests (2026-12-27; merged in PR #103 at `60dd72a`)
 
 The Owner approved starting the release work before the tests finish and rebuilding on a separate runner. Workflow changes need the Owner's manual review.
 
@@ -10,7 +20,7 @@ The Owner approved starting the release work before the tests finish and rebuild
 - The acceptance binaries compile while the distribution is built, in their own target directory. The journey, its container and its checks are unchanged.
 - Browser test fix: the German and Japanese overflow test could measure the header of the collapsed, fully transparent plan panel, depending on load time. It failed the `main` run `52011015261` that way. It now measures visible elements only.
 - Browser test fix: the test that selecting a graph node keeps the scroll position could scroll before the router's own reset to the top of a newly opened page, and then blamed the selection (CI run `52019723512`). It now scrolls until the position holds, then selects; the assertion is unchanged.
-- Known defect, not fixed here: on a 375px phone the German Costs and approvals page scrolls sideways by 18px, because of a screen-reader-only table. The test usually measures before that table loads.
+- Known defect at the time: on a 375px phone the German Costs and approvals page scrolled sideways by 18px, because of a screen-reader-only table. Fixed in the section above.
 - No product code, dependency or release content changes. Spend: none.
 
 ## Faster pull request CI (2026-12-26; merged in PR #102 at `45f7495`)

@@ -8,6 +8,7 @@ import {
   openAt,
   openSettings,
   ready,
+  sectionLoaded,
 } from "./support";
 
 async function axe(page: Page) {
@@ -337,7 +338,11 @@ for (const [name, lang] of [
       await page.keyboard.press("Escape");
       for (const section of SECTIONS) {
         await page.goto(`/p/${PROJECT}/${section}`);
-        await expect(page.locator("h1")).toBeVisible();
+        await sectionLoaded(page);
+        // The heading shows before the charts, whose hidden tables once widened
+        // the page: measure this section only after they are in place.
+        if (section === "costs-approvals")
+          await expect(page.locator("main caption").first()).toBeAttached();
         await expect.poll(() => noOverflow(page)).toBe(true);
         const clipped = await page.evaluate(() =>
           [
@@ -382,7 +387,7 @@ for (const width of [1280, 375])
       );
       for (const section of SECTIONS) {
         await page.goto(`/p/${PROJECT}/${section}`);
-        await expect(page.locator("h1")).toBeVisible();
+        await sectionLoaded(page);
         // The projects section opens on the plan, which mounts after its data.
         if (section === "projects")
           await expect(page.getByRole("tree")).toBeVisible();
@@ -405,7 +410,7 @@ for (const width of [1280, 375])
         "/settings/workspace",
       ]) {
         await page.goto(path);
-        await expect(page.locator("h1")).toBeVisible();
+        await sectionLoaded(page);
         expect({ name, path, v: await axe(page) }).toEqual({
           name,
           path,
