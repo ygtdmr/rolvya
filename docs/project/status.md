@@ -15,7 +15,7 @@ The Owner asked to update every dependency that has a newer release. Every direc
 - CI tools: Node 24.24.0, npm 11.21.3, actionlint 1.7.12, gitleaks 8.30.1 (published checksums verified), `setup-node` 7.2.0 and the current CodeQL v4 commit.
 - No migration, API or budget change. Spend: none.
 
-## Repository settings (2026-12-27; branch `ci/repository-settings`, not merged)
+## Repository settings (2026-12-27; merged in PR #105 at `94e6a39`)
 
 The Owner asked for a clean, strict repository configuration. The [integration contract](../development/pull-request-integration.md) lists the result.
 
