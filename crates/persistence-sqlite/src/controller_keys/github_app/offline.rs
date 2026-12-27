@@ -269,7 +269,7 @@ impl Repository {
                     sha.as_str().into(),
                     Object {
                         kind: "commit",
-                        body: json!({"sha":sha,"tree":{"sha":tree},"parents":[{"sha":parent}],"message":message}),
+                        body: json!({"sha":sha,"tree":{"sha":tree},"parents":[{"sha":parent}],"message":message.trim_end()}),
                     },
                 );
                 Ok(json!({"sha":sha}))

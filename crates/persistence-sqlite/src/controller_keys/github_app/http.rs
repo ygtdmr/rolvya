@@ -13,6 +13,28 @@ pub(super) struct Api {
     /// RC-04 in-process simulator; the field does not exist in production.
     #[cfg(feature = "offline-validation")]
     offline: Option<std::sync::Arc<super::offline::OfflineGitHub>>,
+    #[cfg(test)]
+    pub trace: std::sync::Mutex<Trace>,
+}
+/// Test evidence: the calls really made, and the tokens to revoke afterwards.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Trace {
+    pub calls: Vec<Call>,
+    tokens: Vec<(Zeroizing<String>, String)>,
+}
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(super) struct Call {
+    /// Token purpose, or `app` for the App's own JWT. Never the credential.
+    pub credential: String,
+    pub method: Method,
+    pub path: String,
+    pub status: u16,
+    /// GitHub's own statement of the permission this endpoint needs.
+    pub accepted: Option<String>,
+    /// GitHub's explanation of a refusal.
+    pub message: Option<String>,
 }
 pub(super) struct Token {
     value: Zeroizing<String>,
@@ -26,6 +48,8 @@ impl Api {
             origin: "https://api.github.com".into(),
             #[cfg(feature = "offline-validation")]
             offline: None,
+            #[cfg(test)]
+            trace: Default::default(),
         }
     }
     /// Public PKI, the fixed GitHub origin and HTTPS only; no proxy or redirect.
@@ -82,7 +106,77 @@ impl Api {
             origin,
             #[cfg(feature = "offline-validation")]
             offline: None,
+            trace: Default::default(),
         }
+    }
+    #[cfg(test)]
+    fn observe(&self, method: Method, path: &str, bearer: &str, response: &reqwest::Response) {
+        let mut trace = self.trace.lock().unwrap();
+        let credential = trace
+            .tokens
+            .iter()
+            .find(|(value, _)| value.as_str() == bearer)
+            .map_or("app", |(_, purpose)| purpose)
+            .to_owned();
+        trace.calls.push(Call {
+            credential,
+            method,
+            path: path.into(),
+            status: response.status().as_u16(),
+            accepted: response
+                .headers()
+                .get("x-accepted-github-permissions")
+                .and_then(|v| v.to_str().ok())
+                .map(Into::into),
+            message: None,
+        });
+    }
+    /// A call production never makes. Returns the status and body even when refused.
+    #[cfg(test)]
+    pub async fn probe(&self, t: &Token, m: Method, p: &str, b: Option<Value>) -> (u16, Value) {
+        self.probe_with(&t.value, m, p, b).await
+    }
+    #[cfg(test)]
+    async fn probe_with(
+        &self,
+        bearer: &str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let mut r = self
+            .client
+            .as_ref()
+            .unwrap()
+            .request(method.clone(), format!("{}{path}", self.origin))
+            .bearer_auth(bearer)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", "2022-11-28")
+            .header("user-agent", "rolvya-trusted-remote-git");
+        if let Some(b) = body {
+            r = r
+                .body(b.to_string())
+                .header("content-type", "application/json");
+        }
+        let response = r.send().await.unwrap();
+        self.observe(method, path, bearer, &response);
+        let status = response.status().as_u16();
+        let body = response.bytes().await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+    /// Revokes every token this client received. Returns those still usable.
+    #[cfg(test)]
+    pub async fn revoke_tokens(&self) -> usize {
+        let tokens = self.trace.lock().unwrap().tokens.clone();
+        let mut usable = 0;
+        for (value, _) in &tokens {
+            let (status, _) = self
+                .probe_with(value, Method::DELETE, "/installation/token", None)
+                .await;
+            // 401 (403 in the simulation): already revoked.
+            usable += usize::from(![204, 401, 403].contains(&status));
+        }
+        usable
     }
     pub fn active(&self) -> Result<(), GitError> {
         #[cfg(feature = "offline-validation")]
@@ -117,6 +211,8 @@ impl Api {
         let mut auth = reqwest::header::HeaderValue::from_str(&format!("Bearer {bearer}"))
             .map_err(|_| GitError::Integrity)?;
         auth.set_sensitive(true);
+        #[cfg(test)]
+        let observed = method.clone();
         let mut r = self
             .client
             .as_ref()
@@ -132,12 +228,22 @@ impl Api {
                 .header("content-type", "application/json");
         }
         let mut response = r.send().await.map_err(|_| GitError::UnknownOutcome)?;
+        #[cfg(test)]
+        self.observe(observed, path, bearer, &response);
         let throttled = response.headers().contains_key("retry-after")
             || response
                 .headers()
                 .get("x-ratelimit-remaining")
                 .is_some_and(|h| h == "0");
         if let Some(e) = refused(response.status(), throttled) {
+            #[cfg(test)]
+            {
+                let body = response.bytes().await.unwrap_or_default();
+                let reply: Value = serde_json::from_slice(&body).unwrap_or_default();
+                if let Some(call) = self.trace.lock().unwrap().calls.last_mut() {
+                    call.message = Some(format!("{} {}", reply["message"], reply["errors"]));
+                }
+            }
             return Err(e);
         }
         if response
@@ -223,6 +329,12 @@ impl Api {
             repositories: Vec<Value>,
         }
         let reply: Reply<'_> = serde_json::from_slice(&raw).map_err(|_| GitError::Integrity)?;
+        #[cfg(test)]
+        self.trace
+            .lock()
+            .unwrap()
+            .tokens
+            .push((Zeroizing::new(reply.token.into()), purpose.into()));
         let expires = parse_time(reply.expires_at)?;
         let hour = now.checked_add(3600).ok_or(GitError::Integrity)?;
         if expires <= now

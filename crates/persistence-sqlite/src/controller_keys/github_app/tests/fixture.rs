@@ -15,7 +15,7 @@ use axum::{
     body::{Body, to_bytes},
     extract::{Request, State},
     http::StatusCode,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use base64::{
     Engine,
@@ -318,6 +318,10 @@ async fn handler(State(w): State<Arc<World>>, r: Request) -> Response {
     if w.revoked.load(Ordering::SeqCst) {
         return denied();
     }
+    if path == "/installation/token" && method == reqwest::Method::DELETE {
+        w.tokens.lock().unwrap().remove(&auth);
+        return StatusCode::NO_CONTENT.into_response();
+    }
     if path == "/repositories/99" {
         return ok(
             json!({"id":if w.wrong_repo.load(Ordering::SeqCst){100}else{99},"full_name":location}),
@@ -408,7 +412,7 @@ async fn handler(State(w): State<Arc<World>>, r: Request) -> Response {
             .fetch_one(&w.db)
             .await
             .unwrap();
-        let pr = json!({"number":number,"head":{"ref":head,"sha":sha,"repo":{"id":99}},"base":{"ref":body["base"],"repo":{"id":99}},"merged_at":null});
+        let pr = json!({"number":number,"draft":body["draft"],"head":{"ref":head,"sha":sha,"repo":{"id":99}},"base":{"ref":body["base"],"repo":{"id":99}},"merged_at":null});
         sqlx::query("INSERT INTO pulls VALUES(?,?)")
             .bind(number)
             .bind(pr.to_string())
@@ -421,6 +425,12 @@ async fn handler(State(w): State<Arc<World>>, r: Request) -> Response {
             return response(StatusCode::GATEWAY_TIMEOUT, json!({}));
         }
         return ok(pr);
+    }
+    if path == "/git/refs/heads/main" && method == reqwest::Method::PATCH {
+        return response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"message":"Repository rule violations found"}),
+        );
     }
     if permission["contents"] != "write" || method != reqwest::Method::POST {
         return denied();
@@ -471,7 +481,7 @@ async fn handler(State(w): State<Arc<World>>, r: Request) -> Response {
             w.object(
                 &sha,
                 "commit",
-                json!({"sha":sha,"tree":{"sha":tree},"parents":[{"sha":base}],"message":message}),
+                json!({"sha":sha,"tree":{"sha":tree},"parents":[{"sha":base}],"message":message.trim_end()}),
             )
             .await;
             ok(json!({"sha":sha}))
@@ -482,6 +492,12 @@ async fn handler(State(w): State<Arc<World>>, r: Request) -> Response {
                 target.starts_with("refs/heads/rolvya/"),
                 "fixture rejects protected branch writes"
             );
+            if target.len() > 255 {
+                return response(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({"message":"Sorry, refs longer than 255 bytes are not allowed."}),
+                );
+            }
             let result = sqlx::query("INSERT INTO refs VALUES(?,?)")
                 .bind(target)
                 .bind(body["sha"].as_str().unwrap())
@@ -519,7 +535,17 @@ impl Drop for Fixture {
         self.server.abort();
     }
 }
+/// The Owner's sandbox, read from a private folder outside the repository.
+pub struct Live {
+    pub access: GitHubAccess,
+    pub location: String,
+    pub signing: Vec<u8>,
+    pub webhook: Vec<u8>,
+}
 impl Fixture {
+    pub async fn new_live(live: Live) -> Self {
+        Self::new_with(false, false, false, "", Some(live)).await
+    }
     pub async fn new() -> Self {
         Self::new_kind(false, false, false, "").await
     }
@@ -539,6 +565,15 @@ impl Fixture {
         Self::new_kind(true, false, true, mode).await
     }
     async fn new_kind(coding: bool, overlap: bool, execution: bool, mode: &str) -> Self {
+        Self::new_with(coding, overlap, execution, mode, None).await
+    }
+    async fn new_with(
+        coding: bool,
+        overlap: bool,
+        execution: bool,
+        mode: &str,
+        live: Option<Live>,
+    ) -> Self {
         let root = tempfile::tempdir_in("/workspace/scratch")
             .or_else(|_| tempfile::tempdir())
             .unwrap();
@@ -798,23 +833,39 @@ impl Fixture {
             .await
             .unwrap();
         }
-        let signing = serde_json::to_vec(
-            &json!({"format":1,"app_id":123,"pkcs8":STANDARD.encode(&signing_key().0)}),
-        )
-        .unwrap();
-        let webhook = random().to_vec();
+        // GitHub needs real time; the synthetic work before this keeps its own clock.
+        let now = if live.is_some() {
+            SystemClock.now().unwrap()
+        } else {
+            NOW
+        };
+        let (access, location, signing, webhook) = match live {
+            Some(l) => (Some(l.access), l.location, l.signing, l.webhook),
+            None => (
+                None,
+                "synthetic/repository".into(),
+                serde_json::to_vec(
+                    &json!({"format":1,"app_id":123,"pkcs8":STANDARD.encode(&signing_key().0)}),
+                )
+                .unwrap(),
+                random().to_vec(),
+            ),
+        };
+        let (app, installation, repository) = access.as_ref().map_or((123, 7, 99), |a| {
+            (a.app_id, a.installation_id, a.repository_id)
+        });
         let reference = |record: &str| CredentialReference {
             connection: "github-app".into(),
-            account: "app-123".into(),
+            account: format!("app-{app}"),
             record: record.into(),
             version: 1,
         };
         let binding = RepositoryBinding {
             project: plan.key.project_id.clone(),
-            app: AppId::new(123).unwrap(),
-            installation: InstallationId::new(7).unwrap(),
-            repository: RepositoryId::new(99).unwrap(),
-            location: "synthetic/repository".into(),
+            app: AppId::new(app).unwrap(),
+            installation: InstallationId::new(installation).unwrap(),
+            repository: RepositoryId::new(repository).unwrap(),
+            location,
             source_branch: "main".into(),
             permissions: InstallationPermissions {
                 contents: Permission::Write,
@@ -830,7 +881,7 @@ impl Fixture {
             signing_key: reference("signing"),
             webhook_secret: reference("webhook"),
             expected_version: 0,
-            valid_until: NOW + 3600,
+            valid_until: now + 3600,
             enabled: true,
         };
         let owner = crate::controller_keys::human_auth::sessions::owner::git_consent_on_existing(
@@ -840,14 +891,19 @@ impl Fixture {
             &binding,
             &signing,
             &webhook,
-            NOW,
+            now,
         )
         .await;
         *world.controller.lock().unwrap() = Some(store.pool.clone());
         let (origin, server) = world.server().await;
-        let mut remote = GitHubRemote::open(&bootstrap).await.unwrap();
-        remote.clock = clock.clone();
-        remote.http = http::Api::fixture(origin);
+        let remote = if let Some(access) = &access {
+            GitHubRemote::open_live(&bootstrap, access).await.unwrap()
+        } else {
+            let mut remote = GitHubRemote::open(&bootstrap).await.unwrap();
+            remote.clock = clock.clone();
+            remote.http = http::Api::fixture(origin);
+            remote
+        };
         if coding {
             clock.advance_to(NOW).unwrap();
         }

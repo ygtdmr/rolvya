@@ -2,7 +2,15 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## PROD-04 live GitHub client and host gate (2026-12-27; branch `feat/github-live-client`, not merged)
+## PROD-04 live sandbox evidence (2026-12-27; branch `feat/github-live-evidence`, not merged)
+
+For [#57](https://github.com/ygtdmr/rolvya/issues/57). The production GitHub client ran against the Owner's private sandbox within the approved write limits. The accepted result was synthetic, so this is not installed-system evidence. It changes publication code and needs the Owner's manual review.
+
+- Published one isolated branch and one draft pull request. The ruleset refused the direct write to `main`, and a revoked token stopped working. The [permission matrix](../development/github-app-trusted-publication.md#live-sandbox-evidence-prod-04) lists every call.
+- Two defects found live and fixed: branch names were longer than GitHub allows, so publication could never have worked, and the receipt check rejected GitHub's trimmed commit message. The simulated remotes now enforce both behaviors.
+- Still open: a suspended installation, webhooks (after #54) and publication from an installed controller (#54, #58). No migration, dependency or configuration change. Spend: none.
+
+## PROD-04 live GitHub client and host gate (2026-12-27; merged in PR #110 at `b2e069b`)
 
 For [#57](https://github.com/ygtdmr/rolvya/issues/57). The HTTPS client exists, off by default. It touches GitHub authentication and needs the Owner's manual review.
 
