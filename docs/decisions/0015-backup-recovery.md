@@ -11,6 +11,10 @@ Rolvya's single authoritative SQLite database uses:
 - **Encrypted off-server remote storage** independent of the control host.
 - **Periodic restore tests**; the specific test cadence and recovery objectives are implementation parameters.
 
+**Amended by the Owner on 2026-12-27**, to use less disk space and energy on a small host:
+- A 15-minute backup is **skipped while nothing changed** since the newest backup, after that backup was read and verified again. The daily recovery point is always taken.
+- Frequent recovery points older than **24 hours** are thinned to the **newest one of each hour**, until they expire after 7 days. Going back one to seven days is therefore possible in steps of about an hour instead of 15 minutes. The last 24 hours are unchanged.
+
 These times are initial policy defaults approved by the owner, not proof that 15-minute data-loss bounds are always attainable. Failed backups must be monitored and surfaced.
 
 ## SQLite backup integrity

@@ -2,7 +2,16 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Low-memory backup for 512 MB hosts (2026-12-27; branch `feat/low-memory-backup`, not merged)
+## Fewer stored backups (2026-12-27; branch `feat/fewer-backups`, not merged)
+
+The Owner approved two changes to the backup policy, recorded in [ADR 0015](../decisions/0015-backup-recovery.md). For [#54](https://github.com/ygtdmr/rolvya/issues/54). It decides which backups exist and needs the Owner's manual review.
+
+- A scheduled 15-minute backup is skipped while nothing changed since the newest backup, which must still verify. A damaged or missing backup is replaced at the next 15-minute check, even without a change. Daily and explicit backups are never skipped.
+- Frequent backups older than 24 hours are thinned to the newest of each hour. A full schedule keeps at most about 270 copies instead of about 700.
+- Forward migration 0031 adds `controller_backup_check`, so that `readiness` accepts an unchanged backup as current. Run `migrate CONFIG` before `serve`.
+- No dependency or configuration change. Spend: none.
+
+## Low-memory backup for 512 MB hosts (2026-12-27; merged in PR #113 at `b3abdb4`)
 
 The Owner set 512 MB of RAM as the target for the controller host and approved a new backup file version. For [#54](https://github.com/ygtdmr/rolvya/issues/54). It changes backup encryption and restore and needs the Owner's manual review.
 
