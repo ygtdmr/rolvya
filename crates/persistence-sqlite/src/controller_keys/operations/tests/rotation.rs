@@ -782,7 +782,7 @@ async fn backups_restore_across_rotations_with_every_matching_kit_and_no_other()
     let mut versions = Vec::new();
     for id in [&b1, &staged, &b2, &b3] {
         versions.push(
-            backup::decode(&key, &source.get(id).await.unwrap())
+            backup::decode(&key, &backup::stored(&source, id).await)
                 .unwrap()
                 .0
                 .key_version,

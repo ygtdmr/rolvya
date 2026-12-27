@@ -3,6 +3,7 @@ mod activity;
 mod adversarial;
 mod crashes;
 mod driver;
+mod envelopes;
 mod github_intake;
 mod host_checks;
 mod migration;
@@ -19,7 +20,7 @@ async fn archived_point(f: &Fixture, class: BackupClass, days: i64) -> (String, 
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
     let (mut manifest, db) =
-        backup::decode(&key, &destination.get(&current.id).await.unwrap()).unwrap();
+        backup::decode(&key, &backup::stored(&destination, &current.id).await).unwrap();
     manifest.id = random_id().unwrap();
     manifest.created_at = now().unwrap() - days * 86400;
     let metadata = canonical(&manifest).unwrap();
@@ -27,8 +28,11 @@ async fn archived_point(f: &Fixture, class: BackupClass, days: i64) -> (String, 
     plain.extend((metadata.len() as u32).to_be_bytes());
     plain.extend(&metadata);
     plain.extend(&*db);
-    let envelope = backup::seal(&key, backup::BACKUP_DOMAIN, &plain).unwrap();
-    destination.put(&manifest.id, &envelope).await.unwrap();
+    let envelope = backup::seal(&key, envelope::BACKUP_DOMAIN_V1, &plain).unwrap();
+    destination
+        .put(&manifest.id, &mut &envelope[..])
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO controller_backup_points VALUES(?,?,?,?,?,?)")
         .bind(&manifest.id)
         .bind(class.name())

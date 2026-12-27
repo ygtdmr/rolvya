@@ -16,6 +16,9 @@ TimeoutStopSec=40s
 KillSignal=SIGTERM
 KillMode=control-group
 LimitCORE=0
+# Sized for a 512 MB host. A runaway process is stopped and restarted (Restart=on-failure)
+# before it can take the whole host down.
+MemoryMax=384M
 LimitNOFILE=1024
 NoNewPrivileges=yes
 CapabilityBoundingSet=

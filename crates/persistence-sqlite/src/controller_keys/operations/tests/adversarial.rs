@@ -228,7 +228,7 @@ async fn corrupt_backups_wrong_keys_and_incomplete_destinations_cannot_restore()
     f.initialize().await;
     let b = f.op.backup(BackupClass::Frequent).await.unwrap();
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
-    let bytes = destination.get(&b.id).await.unwrap();
+    let bytes = backup::stored(&destination, &b.id).await;
     assert!(decode(&BackupKey::from_bytes(&[0x31; 32]).unwrap(), &bytes).is_err());
     let key = BackupKey::load(&f.config.backup_key).unwrap();
     for n in [0, 32, bytes.len() - 1] {
@@ -307,7 +307,7 @@ async fn consistent_backup_survives_actual_writer_contention_and_concurrent_atte
     writer.commit().await.unwrap();
     let receipt = task.await.unwrap().unwrap();
     let d = FilesystemDestination::open(&f.config.backup_destination).unwrap();
-    let bytes = d.get(&receipt.id).await.unwrap();
+    let bytes = backup::stored(&d, &receipt.id).await;
     let (m, _) = decode(&BackupKey::load(&f.config.backup_key).unwrap(), &bytes).unwrap();
     assert!(
         m.tables

@@ -87,11 +87,30 @@ RC-07 adds forward migration 0028, optional further archive targets under `activ
 
 `generate-secret NEW_PRIVATE_PATH` publishes 32 OS-random bytes once, without printing them. Use distinct backup and emergency recovery secrets with separate custody. Normal startup never asks for the recovery secret.
 
-`backup CONFIG frequent` and `backup CONFIG daily` use the existing consistent SQLite snapshot, integrity/foreign-key/schema verification and complete bounded table inventory. The service checks scheduling every minute for 900-second frequent and 86400-second daily intervals; this is scheduling resolution, not an approved RPO guarantee. Snapshot/envelope size is capped at 256 MiB. A larger installation needs a separately reviewed streaming/storage extension, not truncation.
+`backup CONFIG frequent` and `backup CONFIG daily` use the existing consistent SQLite snapshot, integrity/foreign-key/schema verification and complete bounded table inventory. The service checks scheduling every minute for 900-second frequent and 86400-second daily intervals; this is scheduling resolution, not an approved RPO guarantee. The database is capped at 256 MiB. A larger installation needs a separately reviewed storage extension, not truncation. Backup, verification and restore work in chunks, so their memory use does not grow with the database; see [small hosts](#small-hosts).
 
-Backup envelopes use existing XChaCha20-Poly1305 with a distinct 256-bit backup key, random 192-bit nonce and version/domain-separated authenticated content. The encrypted payload contains the manifest and database. Destination readback, authenticated decryption and SHA-256 verification precede the durable successful receipt. The filesystem destination uses exclusive staged publication and fsync; this is not independently protected off-host storage. No external object provider or upload is claimed. Internal artifacts reside in SQLite; external Git/provider resources are represented by identity records, not backed-up remote content.
+Backup envelopes use existing XChaCha20-Poly1305 with a distinct 256-bit backup key, random 192-bit nonce and version/domain-separated authenticated content. The encrypted payload contains the manifest and database.
 
-`retention CONFIG` retains frequent points for seven days and daily points for thirty days, preserving at least one verified usable point in each class. It verifies the replacement before deleting an older point. Cleanup intent precedes unlink, final receipt follows directory fsync; restart may complete this exact recorded cleanup. Corruption blocks deletion. Filesystem publication and SQLite commit are separate boundaries, not a distributed atomic transaction.
+Since format version 2 (`ROLVYAOP2`) the payload is split into 256 KiB chunks with the STREAM construction: each chunk has its own authentication tag, and its nonce holds 19 random bytes, the chunk number and a mark for the last chunk. A reordered, repeated, missing, foreign or appended chunk and a truncated file are refused. A restore authenticates the whole envelope before its first write, then reads it again and requires the same SHA-256. Version 1 envelopes, one authenticated message, stay readable but need memory for the whole database while they are read. Earlier controllers cannot read version 2.
+
+Destination readback, authenticated decryption and SHA-256 verification precede the durable successful receipt. The filesystem destination uses exclusive staged publication and fsync; this is not independently protected off-host storage. No external object provider or upload is claimed. Internal artifacts reside in SQLite; external Git/provider resources are represented by identity records, not backed-up remote content.
+
+`retention CONFIG` (also run by `serve` every minute) reads stored points only when one is due for deletion. It retains frequent points for seven days and daily points for thirty days, preserving at least one verified usable point in each class. It verifies the replacement before deleting an older point. Cleanup intent precedes unlink, final receipt follows directory fsync; restart may complete this exact recorded cleanup. Corruption blocks deletion. Filesystem publication and SQLite commit are separate boundaries, not a distributed atomic transaction.
+
+## Small hosts
+
+The controller is meant to run on a host with 512 MB of memory. Agents run on remote workers, not on this host, and the distribution is built elsewhere: compiling Rust needs far more memory.
+
+| Measured 2026-12-27, x86-64 container | Peak resident memory |
+| --- | --- |
+| Packaged controller through the installed journey, small database (CI) | 91 MiB |
+| Backup of a 240 MB database, release build | 38 MiB (7.4 s) |
+| Restore of the same database, release build | 45 MiB (7.5 s) |
+| The same backup before format version 2, test build | 1021 MiB |
+
+Backup and restore ran in one process under a hard 200 MB limit without swap. No real host has been measured yet, and the operating system needs memory too. The [unit](../../deploy/controller/rolvya.service) limits the service to 384 MB (`MemoryMax`). On a 512 MB host, also provide a small swap file, for example 512 MB, for package updates and certbot. Restoring a version 1 backup needs memory for its whole database. A database near the 256 MiB limit needs free disk space for its snapshot in the scratch directory and for every retained backup.
+
+Work repeats at these intervals: a full backup every 15 minutes and every day, and a retention check every minute that reads no backup unless one is due for deletion.
 
 ## Separate emergency kit and isolated restore
 
