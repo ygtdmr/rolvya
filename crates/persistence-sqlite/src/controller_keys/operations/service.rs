@@ -385,12 +385,9 @@ async fn readiness(op: &HostOperator) -> Result<Readiness, OperationError> {
     let latest=sqlx::query("SELECT request_id,envelope_sha256 FROM controller_backup_points WHERE recorded_at>=? AND destination=? ORDER BY recorded_at DESC,request_id DESC LIMIT 1").bind(now()?.saturating_sub(900)).bind(FilesystemDestination::open(&op.config.backup_destination)?.identity()).fetch_optional(&op.store.pool).await?;
     let backup = if let Some(row) = latest {
         let destination = FilesystemDestination::open(&op.config.backup_destination)?;
-        match destination.get(row.try_get("request_id")?).await {
-            Ok(bytes) => {
-                hex(&Sha256::digest(&bytes)) == row.try_get::<String, _>("envelope_sha256")?
-                    && backup::decode(&backup::BackupKey::load(&op.config.backup_key)?, &bytes)
-                        .is_ok()
-            }
+        let key = backup::BackupKey::load(&op.config.backup_key)?;
+        match backup::verified(&destination, &key, row.try_get("request_id")?).await {
+            Ok(point) => point.digest == row.try_get::<String, _>("envelope_sha256")?,
             Err(_) => false,
         }
     } else {

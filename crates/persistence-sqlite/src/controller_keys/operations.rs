@@ -9,6 +9,7 @@ use std::{
 mod activity;
 mod backup;
 mod config;
+mod envelope;
 pub(crate) mod files;
 mod github_intake;
 mod host_checks;

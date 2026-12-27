@@ -22,7 +22,7 @@ Renewal deliberately restarts the service. The controller does not reload certif
 
 ## What the Owner provides
 
-1. **A remote Linux host** for the controller: a modest VPS per [ADR 0004](../decisions/0004-control-plane-language.md) and [ADR 0005](../decisions/0005-authoritative-database.md), with persistent ext4, XFS or Btrfs block storage. Never a personal computer. The host and its storage cost money, so choosing them is the Owner's decision.
+1. **A remote Linux host** for the controller: a modest VPS (512 MB of memory is enough, see [small hosts](controller-installation.md#small-hosts)) per [ADR 0004](../decisions/0004-control-plane-language.md) and [ADR 0005](../decisions/0005-authoritative-database.md), with persistent ext4, XFS or Btrfs block storage. Never a personal computer. The host and its storage cost money, so choosing them is the Owner's decision.
 2. **A domain name** whose DNS `A`/`AAAA` record points to the host, for example `control.<owner-domain>`.
 3. **Approval** to run the steps below on that host. These include requesting a certificate from Let's Encrypt: a public, rate-limited external service that records issued certificates in public Certificate Transparency logs.
 

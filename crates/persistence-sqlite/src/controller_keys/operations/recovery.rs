@@ -1,6 +1,7 @@
 use super::super::human_auth::HumanAuth;
 use super::super::{FILE_BYTES, WrappingKey, decode, decode_version, encode, encode_parts, verify};
 use super::backup::{BackupKey, BackupManifest, TableInventory, inventory, older_inventory};
+use super::envelope::Opened;
 use super::files::PrivateDirectory;
 use super::*;
 use crate::BeginImmediate as _;
@@ -241,8 +242,9 @@ impl HostOperator {
             return Err(OperationError::Conflict);
         }
         let key = BackupKey::load(&config.backup_key)?;
-        let envelope = source.get(id).await?;
-        let (manifest, bytes) = backup::decode(&key, &envelope)?;
+        // Authenticate the complete backup before the first write, then read it again.
+        let point = backup::verified(source, &key, id).await?;
+        let manifest = &point.manifest;
         if manifest.id != id {
             return Err(OperationError::Integrity);
         }
@@ -253,17 +255,18 @@ impl HostOperator {
             .version;
         // An older backup is verified and migrated forward in scratch first. The target
         // data and key directories stay empty until the migrated database is complete.
-        let (bytes, expected, upgraded_from) = match manifest.schema.cmp(&current) {
-            std::cmp::Ordering::Equal => (bytes, manifest.tables.clone(), None),
+        let staging = "restore.pending.sqlite";
+        let (expected, upgraded_from) = match manifest.schema.cmp(&current) {
+            std::cmp::Ordering::Equal => {
+                extract(source, &key, &point, &data, staging).await?;
+                (manifest.tables.clone(), None)
+            }
             std::cmp::Ordering::Less => {
-                let (migrated, tables) = upgrade(config, &manifest, bytes).await?;
-                (migrated, tables, Some(manifest.schema))
+                let tables = upgrade(config, source, &key, &point, &data, staging).await?;
+                (tables, Some(manifest.schema))
             }
             std::cmp::Ordering::Greater => return Err(OperationError::Integrity),
         };
-        let staging = "restore.pending.sqlite";
-        data.publish(staging, &bytes)?;
-        drop(bytes);
         checkpoint("restore-file");
         let staged = data.path.join(staging);
         let (schema, tables) = inventory(&staged).await?;
@@ -281,7 +284,7 @@ impl HostOperator {
             return Err(OperationError::Integrity);
         }
         let restore_id = random_id()?;
-        let manifest_digest = hex(&Sha256::digest(canonical(&manifest)?));
+        let manifest_digest = hex(&Sha256::digest(canonical(manifest)?));
         one(
             sqlx::query("INSERT INTO controller_restore_holds VALUES(?,?,?,?)")
                 .bind(&restore_id)
@@ -308,21 +311,20 @@ impl HostOperator {
             .await?;
         store.close().await;
         // Closing SQLite/checkpoint is not a filesystem transaction. Retain staging on interruption.
-        let paused = data.read(staging, files::MAX_BACKUP_BYTES)?;
-        data.publish(
+        data.publish_from(
             config
                 .database
                 .file_name()
                 .and_then(|x| x.to_str())
                 .ok_or(OperationError::UnsafeFilesystem)?,
-            &paused,
+            &mut data.open_file(staging, files::MAX_BACKUP_BYTES)?,
         )?;
         checkpoint("restore-published");
         data.remove(staging)?;
         Ok(RestoreReceipt {
             restore_id,
             backup_id: id.to_owned(),
-            installation: manifest.installation,
+            installation: manifest.installation.clone(),
             schema,
             upgraded_from,
             external_reconciliation_required: true,
@@ -458,30 +460,57 @@ impl HostOperator {
     }
 }
 const UPGRADE: &str = "restore.upgrade.sqlite";
+/// Writes the database of an already verified point to a new private file. The second read
+/// must be the same envelope, byte for byte.
+async fn extract(
+    source: &impl BackupDestination,
+    key: &BackupKey,
+    point: &Opened,
+    directory: &PrivateDirectory,
+    name: &str,
+) -> Result<(), OperationError> {
+    let envelope = source.get(point.manifest.id.as_str()).await?;
+    directory.publish_with(name, |file| {
+        if envelope::open(key, envelope, file)?.digest != point.digest {
+            return Err(OperationError::Integrity);
+        }
+        Ok(())
+    })
+}
 /// Brings an authenticated older backup forward to this build's schema inside the private
 /// scratch directory. Its inventory must match the manifest before any migration runs. Only
 /// the embedded, checksum-verified migrations are applied. Refusal or interruption leaves
 /// the restore target untouched; a leftover scratch copy is discarded on the next attempt.
 async fn upgrade(
     config: &DeploymentConfig,
-    manifest: &BackupManifest,
-    bytes: Zeroizing<Vec<u8>>,
-) -> Result<(Zeroizing<Vec<u8>>, Vec<TableInventory>), OperationError> {
+    source: &impl BackupDestination,
+    key: &BackupKey,
+    point: &Opened,
+    target: &PrivateDirectory,
+    staging: &str,
+) -> Result<Vec<TableInventory>, OperationError> {
     let scratch = PrivateDirectory::open(&config.scratch)?;
     let _lock = scratch.lock()?;
     discard_upgrade(&scratch)?;
-    scratch.publish(UPGRADE, &bytes)?;
-    drop(bytes);
-    let result = migrate_forward(&scratch, manifest).await;
-    let cleanup = discard_upgrade(&scratch);
-    let migrated = result?;
-    cleanup?;
-    Ok(migrated)
+    extract(source, key, point, &scratch, UPGRADE).await?;
+    let migrated = migrate_forward(&scratch, &point.manifest).await;
+    let result = migrated.and_then(|tables| {
+        let mut database = scratch.open_file(UPGRADE, files::MAX_BACKUP_BYTES)?;
+        target.publish_from(staging, &mut database)?;
+        Ok(tables)
+    });
+    if let Err(e) = discard_upgrade(&scratch) {
+        if result.is_ok() {
+            target.remove(staging)?;
+        }
+        return Err(result.err().unwrap_or(e));
+    }
+    result
 }
 async fn migrate_forward(
     scratch: &PrivateDirectory,
     manifest: &BackupManifest,
-) -> Result<(Zeroizing<Vec<u8>>, Vec<TableInventory>), OperationError> {
+) -> Result<Vec<TableInventory>, OperationError> {
     let path = scratch.path.join(UPGRADE);
     let (schema, tables) = older_inventory(&path).await?;
     if schema != manifest.schema || tables != manifest.tables {
@@ -503,7 +532,7 @@ async fn migrate_forward(
     settled?;
     checkpoint("restore-upgraded");
     let (_, tables) = inventory(&path).await?;
-    Ok((scratch.read(UPGRADE, files::MAX_BACKUP_BYTES)?, tables))
+    Ok(tables)
 }
 fn discard_upgrade(scratch: &PrivateDirectory) -> Result<(), OperationError> {
     for name in [

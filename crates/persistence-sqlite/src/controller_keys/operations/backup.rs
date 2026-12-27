@@ -6,7 +6,7 @@ use chacha20poly1305::{
     aead::{Aead, Payload},
 };
 use sqlx::{Column, ConnectOptions, Connection, TypeInfo, ValueRef};
-use std::{future::Future, pin::Pin};
+use std::{future::Future, io::Read, pin::Pin};
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -58,8 +58,14 @@ type DestinationFuture<'a, T> =
 /// Success is independently read back and authenticated before SQLite records verification.
 pub trait BackupDestination: Send + Sync {
     fn identity(&self) -> String;
-    fn put<'a>(&'a self, id: &'a str, bytes: &'a [u8]) -> DestinationFuture<'a, ()>;
-    fn get<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, Zeroizing<Vec<u8>>>;
+    /// Stores everything `content` yields under a new name. Nothing may remain under that
+    /// name if reading fails.
+    fn put<'a>(
+        &'a self,
+        id: &'a str,
+        content: &'a mut (dyn Read + Send),
+    ) -> DestinationFuture<'a, ()>;
+    fn get<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, Box<dyn Read + Send>>;
     fn delete<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, ()>;
     fn local_filesystem_only(&self) -> bool;
 }
@@ -85,13 +91,19 @@ impl BackupDestination for FilesystemDestination {
             self.directory.path.as_os_str().as_encoded_bytes(),
         ))
     }
-    fn put<'a>(&'a self, id: &'a str, bytes: &'a [u8]) -> DestinationFuture<'a, ()> {
-        Box::pin(async move { self.directory.publish(&filename(id)?, bytes) })
+    fn put<'a>(
+        &'a self,
+        id: &'a str,
+        content: &'a mut (dyn Read + Send),
+    ) -> DestinationFuture<'a, ()> {
+        Box::pin(async move { self.directory.publish_from(&filename(id)?, content) })
     }
-    fn get<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, Zeroizing<Vec<u8>>> {
+    fn get<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, Box<dyn Read + Send>> {
         Box::pin(async move {
-            self.directory
-                .read(&filename(id)?, MAX_BACKUP_BYTES + 131072)
+            let file = self
+                .directory
+                .open_file(&filename(id)?, envelope::MAX_ENVELOPE)?;
+            Ok(Box::new(file) as Box<dyn Read + Send>)
         })
     }
     fn delete<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, ()> {
@@ -114,7 +126,11 @@ impl BackupKey {
         key.copy_from_slice(bytes);
         Ok(Self(key))
     }
+    pub(super) fn material(&self) -> &[u8] {
+        &self.0[..]
+    }
 }
+// One small message, such as an emergency kit. Backups use `envelope`.
 // Fixed domain, random nonce, authenticated lengths/version. No configurable KDF/cipher.
 pub(super) fn seal(
     key: &BackupKey,
@@ -163,35 +179,29 @@ pub(super) fn unseal(
         .map(Zeroizing::new)
         .map_err(|_| OperationError::Integrity)
 }
-pub(super) const BACKUP_DOMAIN: &[u8] = b"rolvya/sqlite-backup/xchacha20poly1305/v1\0";
+/// Reads one stored point completely and authenticates it. Nothing is kept of the database.
+pub(super) async fn verified(
+    destination: &impl BackupDestination,
+    key: &BackupKey,
+    id: &str,
+) -> Result<envelope::Opened, OperationError> {
+    envelope::open(key, destination.get(id).await?, &mut std::io::sink())
+}
+#[cfg(test)]
+pub(super) async fn stored(destination: &impl BackupDestination, id: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut source = destination.get(id).await.unwrap();
+    source.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+#[cfg(test)]
 pub(super) fn decode(
     key: &BackupKey,
     bytes: &[u8],
 ) -> Result<(BackupManifest, Zeroizing<Vec<u8>>), OperationError> {
-    let plain = unseal(key, BACKUP_DOMAIN, bytes)?;
-    let n = u32::from_be_bytes(
-        plain
-            .get(..4)
-            .ok_or(OperationError::Integrity)?
-            .try_into()
-            .map_err(|_| OperationError::Integrity)?,
-    ) as usize;
-    if n > 131072 || n + 4 > plain.len() {
-        return Err(OperationError::Integrity);
-    }
-    let m: BackupManifest =
-        serde_json::from_slice(&plain[4..4 + n]).map_err(|_| OperationError::Integrity)?;
-    let db = Zeroizing::new(plain[4 + n..].to_vec());
-    if m.version != 1
-        || m.database_bytes != db.len() as u64
-        || db.len() > MAX_BACKUP_BYTES
-        || hex(&Sha256::digest(&db)) != m.database_sha256
-        || !config::digest(&m.id)
-        || m.external_artifact_bytes_included
-    {
-        return Err(OperationError::Integrity);
-    }
-    Ok((m, db))
+    let mut db = Zeroizing::new(Vec::new());
+    let opened = envelope::open(key, bytes, &mut *db)?;
+    Ok((opened.manifest, db))
 }
 impl HostOperator {
     pub async fn backup(&self, class: BackupClass) -> Result<BackupReceipt, OperationError> {
@@ -226,7 +236,8 @@ impl HostOperator {
         let path = self.config.scratch.join(&name);
         self.store.snapshot(&path).await?;
         let (schema, tables) = inventory(&path).await?;
-        let db = scratch.read(&name, MAX_BACKUP_BYTES)?;
+        let (database_sha256, database_bytes) =
+            envelope::file_digest(scratch.open_file(&name, MAX_BACKUP_BYTES)?)?;
         let manifest = BackupManifest {
             version: 1,
             id: id.clone(),
@@ -237,31 +248,28 @@ impl HostOperator {
             schema,
             created_at: t,
             class,
-            database_bytes: db.len() as u64,
-            database_sha256: hex(&Sha256::digest(&db)),
+            database_bytes,
+            database_sha256,
             tables,
             external_artifact_bytes_included: false,
         };
         let metadata = canonical(&manifest)?;
-        if metadata.len() > 131072 {
-            return Err(OperationError::ResourceLimit);
-        }
-        let mut plain = Zeroizing::new(Vec::with_capacity(4 + metadata.len() + db.len()));
-        plain.extend((metadata.len() as u32).to_be_bytes());
-        plain.extend(&metadata);
-        plain.extend(&*db);
-        let envelope = seal(&encryption, BACKUP_DOMAIN, &plain)?;
-        drop(plain);
-        drop(db);
+        let mut sealed = envelope::Sealed::new(
+            &encryption,
+            &metadata,
+            scratch.open_file(&name, MAX_BACKUP_BYTES)?,
+            database_bytes,
+        )?;
         checkpoint("backup-encrypted");
-        destination.put(&id, &envelope).await?;
+        destination.put(&id, &mut sealed).await?;
+        let digest = sealed.digest()?;
         checkpoint("backup-published");
-        let readback = destination.get(&id).await?;
-        let (actual, _) = decode(&encryption, &readback)?;
-        if actual != manifest || *readback != *envelope {
+        // The database digest in the manifest also covers the copy that was sealed.
+        let readback = verified(destination, &encryption, &id).await?;
+        if readback.manifest != manifest || readback.digest != digest {
             return Err(OperationError::Integrity);
         }
-        let digest = hex(&Sha256::digest(&readback));
+        let commitment = operator::hex_decode(&digest)?;
         let mut tx = self.store.pool.begin_immediate().await?;
         one(
             sqlx::query("INSERT INTO controller_backup_points VALUES(?,?,?,?,?,?)")
@@ -275,7 +283,7 @@ impl HostOperator {
                 .await?
                 .rows_affected(),
         )?;
-        operator::event(&mut tx, &id, "backup_verified", &Sha256::digest(&readback)).await?;
+        operator::event(&mut tx, &id, "backup_verified", &commitment).await?;
         checkpoint("backup-before-commit");
         tx.commit().await?;
         checkpoint("backup-after-commit");
@@ -298,27 +306,32 @@ impl HostOperator {
         for class in [BackupClass::Frequent, BackupClass::Daily] {
             let rows=sqlx::query("SELECT * FROM controller_backup_points b WHERE class=? AND destination=? AND NOT EXISTS(SELECT 1 FROM controller_operation_events e WHERE e.request_id=b.request_id AND e.kind='backup_retired') ORDER BY recorded_at DESC,request_id DESC LIMIT 4096").bind(class.name()).bind(d.identity()).fetch_all(&self.store.pool).await?;
             let Some(newest) = rows.first() else { continue };
-            let current_id: String = newest.try_get("request_id")?;
-            let current = d.get(&current_id).await?;
-            let (m, _) = decode(&key, &current)?;
-            if m.id != current_id
-                || m.class != class
-                || m.created_at != newest.try_get::<i64, _>("recorded_at")?
-                || hex(&Sha256::digest(&current))
-                    != newest.try_get::<String, _>("envelope_sha256")?
-            {
-                return Err(OperationError::Integrity);
-            }
             let age = match class {
                 BackupClass::Frequent => 7 * 86400,
                 BackupClass::Daily => 30 * 86400,
             };
             let cutoff = now()?.saturating_sub(age);
-            for row in rows
+            let expired: Vec<_> = rows
                 .iter()
                 .skip(1)
                 .filter(|r| r.get::<i64, _>("recorded_at") < cutoff)
+                .collect();
+            // This runs every minute. Read the newest point only when it is about to
+            // become the replacement for a deleted one.
+            if expired.is_empty() {
+                continue;
+            }
+            let current_id: String = newest.try_get("request_id")?;
+            let current = verified(&d, &key, &current_id).await?;
+            let m = current.manifest;
+            if m.id != current_id
+                || m.class != class
+                || m.created_at != newest.try_get::<i64, _>("recorded_at")?
+                || current.digest != newest.try_get::<String, _>("envelope_sha256")?
             {
+                return Err(OperationError::Integrity);
+            }
+            for row in expired {
                 let id: String = row.try_get("request_id")?;
                 let started:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM controller_operation_events WHERE request_id=? AND kind='backup_cleanup_started')").bind(&id).fetch_one(&self.store.pool).await?;
                 if started && !d.directory.present(&filename(&id)?)? {
@@ -332,26 +345,25 @@ impl HostOperator {
                     deleted += 1;
                     continue;
                 }
-                let bytes = d.get(&id).await?;
-                let (old, _) = decode(&key, &bytes)?;
+                let point = verified(&d, &key, &id).await?;
+                let old = point.manifest;
                 if old.id != id
                     || old.class != class
                     || old.created_at != row.try_get::<i64, _>("recorded_at")?
                     || old.installation != m.installation
-                    || hex(&Sha256::digest(&bytes))
-                        != row.try_get::<String, _>("envelope_sha256")?
+                    || point.digest != row.try_get::<String, _>("envelope_sha256")?
                 {
                     return Err(OperationError::Integrity);
                 }
                 // Record cleanup intent first. A failed unlink retains the file and never removes the newer point.
+                let commitment = operator::hex_decode(&point.digest)?;
                 if !started {
-                    self.event(&id, "backup_cleanup_started", &Sha256::digest(&bytes), None)
+                    self.event(&id, "backup_cleanup_started", &commitment, None)
                         .await?;
                 }
                 checkpoint("retention-intent");
                 d.delete(&id).await?;
-                self.event(&id, "backup_retired", &Sha256::digest(&bytes), None)
-                    .await?;
+                self.event(&id, "backup_retired", &commitment, None).await?;
                 deleted += 1;
             }
         }

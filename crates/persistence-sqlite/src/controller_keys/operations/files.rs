@@ -147,7 +147,54 @@ impl PrivateDirectory {
         self.validate()?;
         Ok(bytes)
     }
+    /// Opens a private file for streaming, with the same checks as [`Self::read`] before the
+    /// first byte. The caller must authenticate or verify what it reads.
+    pub(super) fn open_file(&self, name: &str, limit: usize) -> Result<File, OperationError> {
+        Self::name(name)?;
+        self.validate()?;
+        let fd = fs::openat(
+            &self.fd,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| OperationError::UnsafeFilesystem)?;
+        let held = fs::fstat(&fd).map_err(|_| OperationError::UnsafeFilesystem)?;
+        super::super::custody::check_key(&held, super::super::ServiceIdentity::current())
+            .map_err(|_| OperationError::UnsafeFilesystem)?;
+        let named = fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|_| OperationError::UnsafeFilesystem)?;
+        if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) {
+            return Err(OperationError::UnsafeFilesystem);
+        }
+        if held.st_size < 0 || held.st_size as u64 > limit as u64 {
+            return Err(OperationError::ResourceLimit);
+        }
+        Ok(File::from(fd))
+    }
     pub(super) fn publish(&self, name: &str, bytes: &[u8]) -> Result<(), OperationError> {
+        self.publish_with(name, |f| {
+            f.write_all(bytes).map_err(|_| OperationError::Storage)
+        })
+    }
+    pub(super) fn publish_from(
+        &self,
+        name: &str,
+        content: &mut dyn Read,
+    ) -> Result<(), OperationError> {
+        self.publish_with(name, |f| {
+            std::io::copy(content, f)
+                .map(|_| ())
+                .map_err(|_| OperationError::Storage)
+        })
+    }
+    /// Publishes what `write` produces, durably and only when it succeeds. The name never
+    /// refers to partial content, and a refused write leaves no temporary file.
+    pub(super) fn publish_with<T>(
+        &self,
+        name: &str,
+        write: impl FnOnce(&mut File) -> Result<T, OperationError>,
+    ) -> Result<T, OperationError> {
         Self::name(name)?;
         self.validate()?;
         let temporary = format!(".{name}.pending");
@@ -159,7 +206,13 @@ impl PrivateDirectory {
         )
         .map_err(|_| OperationError::Conflict)?;
         let mut file = File::from(fd);
-        file.write_all(bytes).map_err(|_| OperationError::Storage)?;
+        let written = match write(&mut file) {
+            Ok(written) => written,
+            Err(e) => {
+                let _ = fs::unlinkat(&self.fd, temporary.as_str(), AtFlags::empty());
+                return Err(e);
+            }
+        };
         file.sync_all().map_err(|_| OperationError::Storage)?;
         self.validate()?;
         let held = fs::fstat(&file).map_err(|_| OperationError::Storage)?;
@@ -177,11 +230,12 @@ impl PrivateDirectory {
         )
         .map_err(|_| OperationError::Conflict)?;
         fs::fsync(&self.fd).map_err(|_| OperationError::Storage)?;
-        self.validate()
+        self.validate()?;
+        Ok(written)
     }
     pub(super) fn remove(&self, name: &str) -> Result<(), OperationError> {
         Self::name(name)?;
-        self.read(name, MAX_BACKUP_BYTES + 65536)?;
+        self.open_file(name, super::envelope::MAX_ENVELOPE)?;
         fs::unlinkat(&self.fd, name, AtFlags::empty()).map_err(|_| OperationError::Storage)?;
         fs::fsync(&self.fd).map_err(|_| OperationError::Storage)?;
         self.validate()

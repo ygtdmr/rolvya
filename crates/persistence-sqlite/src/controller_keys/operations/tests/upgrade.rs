@@ -127,7 +127,7 @@ async fn older_backup(f: &Fixture, before_manifest: &str, after_manifest: &str) 
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
     let (mut manifest, db) =
-        backup::decode(&key, &destination.get(&point.id).await.unwrap()).unwrap();
+        backup::decode(&key, &backup::stored(&destination, &point.id).await).unwrap();
     let path = f.root.path().join("older.sqlite");
     write_private(&path, &db);
     downgrade(f, &path, before_manifest).await;
@@ -228,8 +228,11 @@ async fn seal_point(
     plain.extend((metadata.len() as u32).to_be_bytes());
     plain.extend(&metadata);
     plain.extend(db);
-    let envelope = backup::seal(key, backup::BACKUP_DOMAIN, &plain).unwrap();
-    destination.put(&manifest.id, &envelope).await.unwrap();
+    let envelope = backup::seal(key, envelope::BACKUP_DOMAIN_V1, &plain).unwrap();
+    destination
+        .put(&manifest.id, &mut &envelope[..])
+        .await
+        .unwrap();
 }
 async fn restore_point(
     f: &Fixture,
@@ -248,7 +251,7 @@ async fn an_older_schema_backup_is_migrated_forward_and_keeps_every_restore_guar
     let id = older_backup(&f, "", "").await;
     let source = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
-    let (older, _) = backup::decode(&key, &source.get(&id).await.unwrap()).unwrap();
+    let (older, _) = backup::decode(&key, &backup::stored(&source, &id).await).unwrap();
     let recovery = Zeroizing::new([0x61; 32]);
     let kit = f.root.path().join("kit/upgrade.rvkit");
     f.op.export_recovery_kit(&kit, &*recovery).await.unwrap();
@@ -322,7 +325,7 @@ async fn a_newer_schema_backup_is_refused_before_the_target_changes() {
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
     let (mut manifest, db) =
-        backup::decode(&key, &destination.get(&point.id).await.unwrap()).unwrap();
+        backup::decode(&key, &backup::stored(&destination, &point.id).await).unwrap();
     // A later controller recorded one more migration than this build knows.
     let path = f.root.path().join("newer.sqlite");
     write_private(&path, &db);
@@ -384,7 +387,7 @@ async fn a_failing_migration_is_refused_and_leaves_no_partial_target() {
     let point = f.op.backup(BackupClass::Daily).await.unwrap();
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
-    let (_, db) = backup::decode(&key, &destination.get(&point.id).await.unwrap()).unwrap();
+    let (_, db) = backup::decode(&key, &backup::stored(&destination, &point.id).await).unwrap();
     let probe = f.root.path().join("probe.sqlite");
     write_private(&probe, &db);
     let added = added_by_newest(&f, &probe).await;
@@ -484,7 +487,7 @@ async fn backups_need_the_exact_history_and_restores_accept_only_a_successful_pr
     let point = f.op.backup(BackupClass::Daily).await.unwrap();
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
-    let (_, db) = backup::decode(&key, &destination.get(&point.id).await.unwrap()).unwrap();
+    let (_, db) = backup::decode(&key, &backup::stored(&destination, &point.id).await).unwrap();
     let path = f.root.path().join("history.sqlite");
     write_private(&path, &db);
     downgrade(&f, &path, "").await;

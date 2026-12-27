@@ -2,7 +2,18 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## PROD-01 public chain length (2026-12-27; branch `fix/public-tls-chain`, not merged)
+## Low-memory backup for 512 MB hosts (2026-12-27; branch `feat/low-memory-backup`, not merged)
+
+The Owner set 512 MB of RAM as the target for the controller host and approved a new backup file version. For [#54](https://github.com/ygtdmr/rolvya/issues/54). It changes backup encryption and restore and needs the Owner's manual review.
+
+- Backup, verification, readiness, retention and restore held up to four copies of the database in memory: 1021 MiB for 240 MB. They now work in 256 KiB chunks. The same backup peaks at 38 MiB and the restore at 45 MiB (release build). [Small hosts](../operations/controller-installation.md#small-hosts) has the measurements.
+- Backup envelope version 2 uses the same key and XChaCha20-Poly1305 with the STREAM construction. Version 1 envelopes stay readable; earlier controllers cannot read version 2. The emergency kit format is unchanged.
+- A restore authenticates the complete envelope before its first write, as before, and then reads it a second time.
+- Retention decrypted the two newest backups every minute even with nothing to delete. It now reads stored points only when one is due. A damaged newest point is therefore reported by `readiness` and when a deletion depends on it, no longer every minute.
+- The systemd unit sets `MemoryMax=384M`. A test bounds the memory of backup and restore in its own process.
+- Not measured on a real host. No migration, dependency or configuration change. Spend: none.
+
+## PROD-01 public chain length (2026-12-27; merged in PR #112 at `9535f2d`)
 
 For [#54](https://github.com/ygtdmr/rolvya/issues/54). It changes how the controller reads its TLS certificates and needs the Owner's manual review.
 
