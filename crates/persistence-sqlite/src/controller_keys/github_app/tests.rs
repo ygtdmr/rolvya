@@ -565,6 +565,14 @@ fn access(f: &Fixture, mode: GitHubMode) -> GitHubAccess {
         mode,
     }
 }
+/// Coding tests move the clock by the real run time of their verifier process.
+#[tokio::test]
+async fn simulated_remote_accepts_an_app_token_signed_seconds_later() {
+    let mut f = Fixture::new().await;
+    f.remote.access = Some(access(&f, GitHubMode::ReadOnly));
+    f.clock.advance_to(NOW + 1).unwrap();
+    f.remote.inspect(&f.project).await.unwrap();
+}
 #[tokio::test]
 async fn host_read_only_access_inspects_but_signs_nothing_for_a_write() {
     let mut f = Fixture::new().await;
