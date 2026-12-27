@@ -11,18 +11,25 @@ mod migration;
 mod offline;
 mod plan;
 mod rotation;
+mod schedule;
 pub(in crate::controller_keys) use rotation::rotate_fixture;
 mod tls;
 mod upgrade;
 pub(in crate::controller_keys) use driver::operational_browser_driver;
 async fn archived_point(f: &Fixture, class: BackupClass, days: i64) -> (String, String) {
     let current = f.op.backup(class).await.unwrap();
+    let recorded_at = now().unwrap() - days * 86400;
+    let old = aged_point(f, class, &current.id, recorded_at).await;
+    (old, current.id)
+}
+/// Records a copy of the point `source` as if it had been taken at `recorded_at`.
+async fn aged_point(f: &Fixture, class: BackupClass, source: &str, recorded_at: i64) -> String {
     let destination = FilesystemDestination::open(&f.config.backup_destination).unwrap();
     let key = backup::BackupKey::load(&f.config.backup_key).unwrap();
     let (mut manifest, db) =
-        backup::decode(&key, &backup::stored(&destination, &current.id).await).unwrap();
+        backup::decode(&key, &backup::stored(&destination, source).await).unwrap();
     manifest.id = random_id().unwrap();
-    manifest.created_at = now().unwrap() - days * 86400;
+    manifest.created_at = recorded_at;
     let metadata = canonical(&manifest).unwrap();
     let mut plain = Zeroizing::new(Vec::new());
     plain.extend((metadata.len() as u32).to_be_bytes());
@@ -51,7 +58,7 @@ async fn archived_point(f: &Fixture, class: BackupClass, days: i64) -> (String, 
     )
     .await
     .unwrap();
-    (manifest.id, current.id)
+    manifest.id
 }
 fn config() -> DeploymentConfig {
     serde_json::from_value(serde_json::json!({

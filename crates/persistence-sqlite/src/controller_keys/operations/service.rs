@@ -272,21 +272,11 @@ impl ControllerService {
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             loop {
                 tokio::select! {_=stopped.changed()=>break,_=interval.tick()=>{}}
-                for (class, seconds) in [(BackupClass::Frequent, 900), (BackupClass::Daily, 86400)]
-                {
+                for class in [BackupClass::Frequent, BackupClass::Daily] {
                     if *stopped.borrow() {
                         return;
                     }
-                    let latest = sqlx::query_scalar::<_, Option<i64>>(
-                        "SELECT max(recorded_at) FROM controller_backup_points WHERE class=?",
-                    )
-                    .bind(class.name())
-                    .fetch_one(&backups.store.pool)
-                    .await;
-                    if let (Ok(t), Ok(last)) = (now(), latest)
-                        && last.is_none_or(|last| t.saturating_sub(last) >= seconds)
-                        && backups.backup(class).await.is_err()
-                    {
+                    if backups.scheduled_backup(class).await.is_err() {
                         eprintln!("controller backup verification unavailable");
                     }
                 }
@@ -382,17 +372,7 @@ async fn readiness(op: &HostOperator) -> Result<Readiness, OperationError> {
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM controller_restore_holds)")
             .fetch_one(&op.store.pool)
             .await?;
-    let latest=sqlx::query("SELECT request_id,envelope_sha256 FROM controller_backup_points WHERE recorded_at>=? AND destination=? ORDER BY recorded_at DESC,request_id DESC LIMIT 1").bind(now()?.saturating_sub(900)).bind(FilesystemDestination::open(&op.config.backup_destination)?.identity()).fetch_optional(&op.store.pool).await?;
-    let backup = if let Some(row) = latest {
-        let destination = FilesystemDestination::open(&op.config.backup_destination)?;
-        let key = backup::BackupKey::load(&op.config.backup_key)?;
-        match backup::verified(&destination, &key, row.try_get("request_id")?).await {
-            Ok(point) => point.digest == row.try_get::<String, _>("envelope_sha256")?,
-            Err(_) => false,
-        }
-    } else {
-        false
-    };
+    let backup = op.backup_current().await?;
     let restore_verified: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM controller_operation_events WHERE kind='key_recovered')",
     )

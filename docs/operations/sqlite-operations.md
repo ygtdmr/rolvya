@@ -49,7 +49,7 @@ Production code starts every writer transaction with `BeginImmediate::begin_imme
 6. Fence stale leases and revoke compromised worker credentials before resuming.
 7. Re-enable billable task admission **only** if the current approved ceiling and reservations remain consistent; a budget-paused project stays paused until explicit human approval.
 
-**ADR 0015 already approves 15-minute automated backups, daily recovery points and retention of 7-day frequent / 30-day daily points.** RPO/RTO, restore-test cadence, remote provider pricing and cryptographic key management remain to be finalized.
+**ADR 0015 already approves 15-minute automated backups, daily recovery points and retention of 7-day frequent / 30-day daily points.** Its 2026-12-27 amendment skips unchanged databases and thins frequent points older than 24 hours to one per hour. RPO/RTO, restore-test cadence, remote provider pricing and cryptographic key management remain to be finalized.
 
 ## Migration requirements
 

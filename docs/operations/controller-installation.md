@@ -87,7 +87,11 @@ RC-07 adds forward migration 0028, optional further archive targets under `activ
 
 `generate-secret NEW_PRIVATE_PATH` publishes 32 OS-random bytes once, without printing them. Use distinct backup and emergency recovery secrets with separate custody. Normal startup never asks for the recovery secret.
 
-`backup CONFIG frequent` and `backup CONFIG daily` use the existing consistent SQLite snapshot, integrity/foreign-key/schema verification and complete bounded table inventory. The service checks scheduling every minute for 900-second frequent and 86400-second daily intervals; this is scheduling resolution, not an approved RPO guarantee. The database is capped at 256 MiB. A larger installation needs a separately reviewed storage extension, not truncation. Backup, verification and restore work in chunks, so their memory use does not grow with the database; see [small hosts](#small-hosts).
+`backup CONFIG frequent` and `backup CONFIG daily` use the existing consistent SQLite snapshot, integrity/foreign-key/schema verification and complete bounded table inventory. The service checks scheduling every minute for 900-second frequent and 86400-second daily intervals; this is scheduling resolution, not an approved RPO guarantee.
+
+When a frequent backup is due, the service first compares every table of the database with the manifest of the newest backup of either class at the destination. If nothing changed and that backup still verifies, no new one is written; the time of the check is recorded (`controller_backup_check`, forward migration 0031, so run `migrate CONFIG` before `serve`) and `readiness` accepts the backup as current for another 15 minutes. The control loop's heartbeat and the records of backups themselves do not count as changes. Every sign-in does. Daily backups and an explicit `backup CONFIG …` are never skipped.
+
+The database is capped at 256 MiB. A larger installation needs a separately reviewed storage extension, not truncation. Backup, verification and restore work in chunks, so their memory use does not grow with the database; see [small hosts](#small-hosts).
 
 Backup envelopes use existing XChaCha20-Poly1305 with a distinct 256-bit backup key, random 192-bit nonce and version/domain-separated authenticated content. The encrypted payload contains the manifest and database.
 
@@ -95,7 +99,7 @@ Since format version 2 (`ROLVYAOP2`) the payload is split into 256 KiB chunks wi
 
 Destination readback, authenticated decryption and SHA-256 verification precede the durable successful receipt. The filesystem destination uses exclusive staged publication and fsync; this is not independently protected off-host storage. No external object provider or upload is claimed. Internal artifacts reside in SQLite; external Git/provider resources are represented by identity records, not backed-up remote content.
 
-`retention CONFIG` (also run by `serve` every minute) reads stored points only when one is due for deletion. It retains frequent points for seven days and daily points for thirty days, preserving at least one verified usable point in each class. It verifies the replacement before deleting an older point. Cleanup intent precedes unlink, final receipt follows directory fsync; restart may complete this exact recorded cleanup. Corruption blocks deletion. Filesystem publication and SQLite commit are separate boundaries, not a distributed atomic transaction.
+`retention CONFIG` (also run by `serve` every minute) reads stored points only when one is due for deletion. It retains every frequent point of the last 24 hours, then the newest one of each hour until seven days, and daily points for thirty days, preserving at least one verified usable point in each class. It verifies the replacement before deleting an older point. Cleanup intent precedes unlink, final receipt follows directory fsync; restart may complete this exact recorded cleanup. Corruption blocks deletion. Filesystem publication and SQLite commit are separate boundaries, not a distributed atomic transaction.
 
 ## Small hosts
 
@@ -108,9 +112,9 @@ The controller is meant to run on a host with 512 MB of memory. Agents run on re
 | Restore of the same database, release build | 45 MiB (7.5 s) |
 | The same backup before format version 2, test build | 1021 MiB |
 
-Backup and restore ran in one process under a hard 200 MB limit without swap. No real host has been measured yet, and the operating system needs memory too. The [unit](../../deploy/controller/rolvya.service) limits the service to 384 MB (`MemoryMax`). On a 512 MB host, also provide a small swap file, for example 512 MB, for package updates and certbot. Restoring a version 1 backup needs memory for its whole database. A database near the 256 MiB limit needs free disk space for its snapshot in the scratch directory and for every retained backup.
+Backup and restore ran in one process under a hard 200 MB limit without swap. No real host has been measured yet, and the operating system needs memory too. The [unit](../../deploy/controller/rolvya.service) limits the service to 384 MB (`MemoryMax`). On a 512 MB host, also provide a small swap file, for example 512 MB, for package updates and certbot. Restoring a version 1 backup needs memory for its whole database. A database near the 256 MiB limit needs free disk space for its snapshot in the scratch directory and for every retained backup: at most about 270 full copies (96 of the last day, 144 hourly, 30 daily), so about 5.4 GB for a 20 MB database. Quiet periods need less.
 
-Work repeats at these intervals: a full backup every 15 minutes and every day, and a retention check every minute that reads no backup unless one is due for deletion.
+Work repeats at these intervals: a comparison every 15 minutes, with a full backup only after a change, a full backup every day, and a retention check every minute that reads no backup unless one is due for deletion.
 
 ## Separate emergency kit and isolated restore
 

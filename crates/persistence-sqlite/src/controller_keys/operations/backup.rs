@@ -187,6 +187,46 @@ pub(super) async fn verified(
 ) -> Result<envelope::Opened, OperationError> {
     envelope::open(key, destination.get(id).await?, &mut std::io::sink())
 }
+pub(super) const FREQUENT_SECONDS: i64 = 900;
+const DAY_SECONDS: i64 = 86400;
+const HOUR_SECONDS: i64 = 3600;
+/// Tables that change without any change worth a new recovery point: the control loop's
+/// liveness and the record of the backups themselves. Operation events are compared by kind.
+const BACKUP_BOOKKEEPING: [&str; 4] = [
+    "controller_runtime_heartbeat",
+    "controller_backup_points",
+    "controller_backup_check",
+    "controller_operation_events",
+];
+/// The newest recorded point of any class at this destination.
+async fn newest_point(
+    store: &PlanStore,
+    destination: &impl BackupDestination,
+) -> Result<Option<sqlx::sqlite::SqliteRow>, OperationError> {
+    Ok(sqlx::query("SELECT * FROM controller_backup_points WHERE destination=? ORDER BY recorded_at DESC,request_id DESC LIMIT 1")
+        .bind(destination.identity())
+        .fetch_optional(&store.pool)
+        .await?)
+}
+/// Reads the point a row records and requires it to be exactly that point.
+async fn recorded_point(
+    destination: &FilesystemDestination,
+    key: &BackupKey,
+    class: BackupClass,
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<envelope::Opened, OperationError> {
+    let id: String = row.try_get("request_id")?;
+    let point = verified(destination, key, &id).await?;
+    let m = &point.manifest;
+    if m.id != id
+        || m.class != class
+        || m.created_at != row.try_get::<i64, _>("recorded_at")?
+        || point.digest != row.try_get::<String, _>("envelope_sha256")?
+    {
+        return Err(OperationError::Integrity);
+    }
+    Ok(point)
+}
 #[cfg(test)]
 pub(super) async fn stored(destination: &impl BackupDestination, id: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -207,6 +247,97 @@ impl HostOperator {
     pub async fn backup(&self, class: BackupClass) -> Result<BackupReceipt, OperationError> {
         let destination = FilesystemDestination::open(&self.config.backup_destination)?;
         self.backup_to(class, &destination).await
+    }
+    /// The scheduled backup of one class, when it is due. A frequent backup is skipped when
+    /// nothing changed since the newest verified point; a daily one is always taken.
+    pub(super) async fn scheduled_backup(&self, class: BackupClass) -> Result<(), OperationError> {
+        let (last, seconds) = match class {
+            BackupClass::Frequent => (
+                "SELECT max(t) FROM (SELECT recorded_at AS t FROM controller_backup_points WHERE class='frequent' UNION ALL SELECT checked_at FROM controller_backup_check)",
+                FREQUENT_SECONDS,
+            ),
+            BackupClass::Daily => (
+                "SELECT max(recorded_at) FROM controller_backup_points WHERE class='daily'",
+                DAY_SECONDS,
+            ),
+        };
+        let last: Option<i64> = sqlx::query_scalar(last).fetch_one(&self.store.pool).await?;
+        if last.is_some_and(|last| now().is_ok_and(|t| t.saturating_sub(last) < seconds)) {
+            return Ok(());
+        }
+        if class == BackupClass::Frequent && self.unchanged_since_backup().await? {
+            return Ok(());
+        }
+        self.backup(class).await.map(|_| ())
+    }
+    /// Whether the newest point still holds everything the database holds. The point must
+    /// be intact, so a damaged or missing one leads to a new backup. Records a positive
+    /// result with the time at which the comparison started.
+    pub(super) async fn unchanged_since_backup(&self) -> Result<bool, OperationError> {
+        self.config.validate_host()?;
+        let started = now()?;
+        let destination = FilesystemDestination::open(&self.config.backup_destination)?;
+        let Some(row) = newest_point(&self.store, &destination).await? else {
+            return Ok(false);
+        };
+        let id: String = row.try_get("request_id")?;
+        let manifest: BackupManifest = serde_json::from_str(row.try_get("manifest")?)
+            .map_err(|_| OperationError::Integrity)?;
+        let compared = |tables: Vec<TableInventory>| -> Vec<TableInventory> {
+            tables
+                .into_iter()
+                .filter(|t| !BACKUP_BOOKKEEPING.contains(&t.name.as_str()))
+                .collect()
+        };
+        let (_, tables) = inventory(&self.config.database).await?;
+        if compared(tables) != compared(manifest.tables) {
+            return Ok(false);
+        }
+        // Taking and retiring backups writes events too. Any other event is a change, also
+        // one between the start of that backup and its snapshot.
+        let other: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM controller_operation_events WHERE request_id=?1 AND kind='backup_prepared') OR EXISTS(SELECT 1 FROM controller_operation_events WHERE kind NOT IN ('backup_prepared','backup_verified','backup_cleanup_started','backup_retired') AND sequence>(SELECT sequence FROM controller_operation_events WHERE request_id=?1 AND kind='backup_prepared'))")
+            .bind(&id)
+            .fetch_one(&self.store.pool)
+            .await?;
+        if other {
+            return Ok(false);
+        }
+        let key = BackupKey::load(&self.config.backup_key)?;
+        match verified(&destination, &key, &id).await {
+            Ok(point) if point.digest == row.try_get::<String, _>("envelope_sha256")? => {}
+            _ => return Ok(false),
+        }
+        sqlx::query("INSERT INTO controller_backup_check VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET request_id=excluded.request_id,checked_at=excluded.checked_at")
+            .bind(&id)
+            .bind(started)
+            .execute(&self.store.pool)
+            .await?;
+        Ok(true)
+    }
+    /// Whether an intact point covers the last 15 minutes: taken in that time, or found to
+    /// hold the unchanged database in that time.
+    pub(super) async fn backup_current(&self) -> Result<bool, OperationError> {
+        let destination = FilesystemDestination::open(&self.config.backup_destination)?;
+        let Some(row) = newest_point(&self.store, &destination).await? else {
+            return Ok(false);
+        };
+        let id: String = row.try_get("request_id")?;
+        let checked: Option<i64> =
+            sqlx::query_scalar("SELECT checked_at FROM controller_backup_check WHERE request_id=?")
+                .bind(&id)
+                .fetch_optional(&self.store.pool)
+                .await?;
+        let covered = checked
+            .unwrap_or(0)
+            .max(row.try_get::<i64, _>("recorded_at")?);
+        if covered < now()?.saturating_sub(FREQUENT_SECONDS) {
+            return Ok(false);
+        }
+        let key = BackupKey::load(&self.config.backup_key)?;
+        Ok(match verified(&destination, &key, &id).await {
+            Ok(point) => point.digest == row.try_get::<String, _>("envelope_sha256")?,
+            Err(_) => false,
+        })
     }
     pub async fn backup_to(
         &self,
@@ -295,6 +426,8 @@ impl HostOperator {
             local_filesystem_only: destination.local_filesystem_only(),
         })
     }
+    /// Keeps every frequent point of the last 24 hours, then the newest one of each hour for
+    /// seven days, and daily points for thirty days. The newest point of a class always stays.
     /// Deletes only verified old points after verifying newer coverage of the same class.
     /// Metadata remains append-only. Unknown/partial objects are never selected for cleanup.
     pub async fn retain_backups(&self) -> Result<u64, OperationError> {
@@ -306,32 +439,43 @@ impl HostOperator {
         for class in [BackupClass::Frequent, BackupClass::Daily] {
             let rows=sqlx::query("SELECT * FROM controller_backup_points b WHERE class=? AND destination=? AND NOT EXISTS(SELECT 1 FROM controller_operation_events e WHERE e.request_id=b.request_id AND e.kind='backup_retired') ORDER BY recorded_at DESC,request_id DESC LIMIT 4096").bind(class.name()).bind(d.identity()).fetch_all(&self.store.pool).await?;
             let Some(newest) = rows.first() else { continue };
-            let age = match class {
-                BackupClass::Frequent => 7 * 86400,
-                BackupClass::Daily => 30 * 86400,
-            };
-            let cutoff = now()?.saturating_sub(age);
-            let expired: Vec<_> = rows
-                .iter()
-                .skip(1)
-                .filter(|r| r.get::<i64, _>("recorded_at") < cutoff)
-                .collect();
-            // This runs every minute. Read the newest point only when it is about to
-            // become the replacement for a deleted one.
-            if expired.is_empty() {
+            let t = now()?;
+            let cutoff = t.saturating_sub(match class {
+                BackupClass::Frequent => 7 * DAY_SECONDS,
+                BackupClass::Daily => 30 * DAY_SECONDS,
+            });
+            let recorded = |r: &sqlx::sqlite::SqliteRow| r.get::<i64, _>("recorded_at");
+            // Each point due for deletion, with the newer point that replaces it.
+            let mut due = Vec::new();
+            let mut kept = newest;
+            for row in rows.iter().skip(1) {
+                let at = recorded(row);
+                if at < cutoff {
+                    due.push((row, newest));
+                } else if class == BackupClass::Frequent
+                    && at < t.saturating_sub(DAY_SECONDS)
+                    && at.div_euclid(HOUR_SECONDS) == recorded(kept).div_euclid(HOUR_SECONDS)
+                {
+                    due.push((row, kept));
+                } else {
+                    kept = row;
+                }
+            }
+            // This runs every minute. Read stored points only when a deletion needs them.
+            if due.is_empty() {
                 continue;
             }
-            let current_id: String = newest.try_get("request_id")?;
-            let current = verified(&d, &key, &current_id).await?;
-            let m = current.manifest;
-            if m.id != current_id
-                || m.class != class
-                || m.created_at != newest.try_get::<i64, _>("recorded_at")?
-                || current.digest != newest.try_get::<String, _>("envelope_sha256")?
-            {
-                return Err(OperationError::Integrity);
-            }
-            for row in expired {
+            let installation = recorded_point(&d, &key, class, newest)
+                .await?
+                .manifest
+                .installation;
+            let mut checked: String = newest.try_get("request_id")?;
+            for (row, replacement) in due {
+                let replacing: String = replacement.try_get("request_id")?;
+                if replacing != checked {
+                    recorded_point(&d, &key, class, replacement).await?;
+                    checked = replacing;
+                }
                 let id: String = row.try_get("request_id")?;
                 let started:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM controller_operation_events WHERE request_id=? AND kind='backup_cleanup_started')").bind(&id).fetch_one(&self.store.pool).await?;
                 if started && !d.directory.present(&filename(&id)?)? {
@@ -345,14 +489,8 @@ impl HostOperator {
                     deleted += 1;
                     continue;
                 }
-                let point = verified(&d, &key, &id).await?;
-                let old = point.manifest;
-                if old.id != id
-                    || old.class != class
-                    || old.created_at != row.try_get::<i64, _>("recorded_at")?
-                    || old.installation != m.installation
-                    || point.digest != row.try_get::<String, _>("envelope_sha256")?
-                {
+                let point = recorded_point(&d, &key, class, row).await?;
+                if point.manifest.installation != installation {
                     return Err(OperationError::Integrity);
                 }
                 // Record cleanup intent first. A failed unlink retains the file and never removes the newer point.
