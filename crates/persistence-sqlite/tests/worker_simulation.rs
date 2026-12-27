@@ -262,7 +262,7 @@ async fn run(s: &mut Setup, behavior: FakeBehavior, seed: u64) -> (FakeScript, V
 }
 async fn count(f: &Fixture, table: &str) -> i64 {
     let raw = f.raw().await;
-    let value = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+    let value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(&raw)
         .await
         .unwrap();
@@ -317,7 +317,7 @@ async fn successful_fake_execution_links_real_reservation_but_never_self_accepts
     let artifact = script.artifact.unwrap();
     assert_eq!(
         artifact.sha256.as_str(),
-        format!("{:x}", Sha256::digest(&artifact.bytes))
+        common::hex(Sha256::digest(&artifact.bytes))
     );
     assert_eq!(
         s.controller.received_outcome(&s.binding).unwrap(),
@@ -1397,13 +1397,13 @@ async fn only_explicit_independent_validation_completes_work_and_failed_sibling_
     assert_eq!(parsed["seed"], 77);
     assert_eq!(
         artifact.sha256.as_str(),
-        format!("{:x}", Sha256::digest(&artifact.bytes))
+        common::hex(Sha256::digest(&artifact.bytes))
     );
     let mut altered = artifact.bytes.clone();
     altered.push(b'!');
     assert_ne!(
         artifact.sha256.as_str(),
-        format!("{:x}", Sha256::digest(&altered))
+        common::hex(Sha256::digest(&altered))
     );
     let validation = ValidationRequest {
         task: a.task.clone(),

@@ -178,9 +178,9 @@ async fn proxy_ignored_intent_or_observation_writes_cannot_claim_success() {
         let s = Session::open_proxy(Some(0), true).await;
         let (provider, count) = s.route().await;
         let before = s.f.store.financial_snapshot(&s.f.project).await.unwrap();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TRIGGER ignore_proxy BEFORE INSERT ON {table} BEGIN SELECT RAISE(IGNORE); END"
-        ))
+        )))
         .execute(&s.f.store.pool)
         .await
         .unwrap();

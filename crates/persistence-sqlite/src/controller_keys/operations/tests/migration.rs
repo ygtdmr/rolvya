@@ -218,7 +218,7 @@ impl Migrating {
         (last.state.clone(), last.reason.clone())
     }
     async fn scalar(&self, sql: &str) -> i64 {
-        sqlx::query_scalar(sql)
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .fetch_one(self.pool())
             .await
             .unwrap()

@@ -13,7 +13,7 @@ use crate::finance::{
     LiabilityId, ReconciliationState,
 };
 use crate::{PrincipalId, RequestId};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rolvya_domain::money::{CostBreakdown, Currency, Money};
 use std::collections::BTreeSet;
 
@@ -150,9 +150,9 @@ async fn target_version(c: &mut SqliteConnection, p: &ProjectId) -> Outcome<i64>
     .await?)
 }
 async fn open_migration(c: &mut SqliteConnection, p: &ProjectId) -> Outcome<Option<String>> {
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT migration_id FROM activity_migrations WHERE project_id=? AND state IN {OPEN}"
-    ))
+    )))
     .bind(p.as_str())
     .fetch_optional(c)
     .await?)
@@ -472,7 +472,7 @@ impl ActivityArchive {
                 event(c, p.as_str(), id, "migration_approved", None, None, now).await?;
             }
             (StorageRequest::Cancel { migration }, _) => {
-                let n = sqlx::query(&format!("UPDATE activity_migrations SET state='cancelled',reason='owner_cancelled',updated_at=? WHERE migration_id=? AND project_id=? AND state IN {OPEN}"))
+                let n = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE activity_migrations SET state='cancelled',reason='owner_cancelled',updated_at=? WHERE migration_id=? AND project_id=? AND state IN {OPEN}")))
                     .bind(now)
                     .bind(migration)
                     .bind(p.as_str())
@@ -648,7 +648,7 @@ impl ActivityArchive {
         if !super::super::operations::external_authority_available(&mut c).await? {
             return Err(ActivityError::Conflict);
         }
-        let ids: Vec<String> = sqlx::query_scalar(&format!("SELECT migration_id FROM activity_migrations WHERE state IN {OPEN} OR (state='cancelled' AND EXISTS(SELECT 1 FROM activity_migration_objects o WHERE o.migration_id=activity_migrations.migration_id AND o.inflight=1)) ORDER BY approved_at,rowid"))
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT migration_id FROM activity_migrations WHERE state IN {OPEN} OR (state='cancelled' AND EXISTS(SELECT 1 FROM activity_migration_objects o WHERE o.migration_id=activity_migrations.migration_id AND o.inflight=1)) ORDER BY approved_at,rowid")))
             .fetch_all(&mut *c)
             .await?;
         c.commit().await?;
@@ -786,7 +786,7 @@ impl ActivityArchive {
     }
     /// This run still owns the migration, and it is still unfinished.
     async fn fenced(c: &mut SqliteConnection, m: &Run) -> Step<()> {
-        let ok: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM activity_migrations WHERE migration_id=? AND generation=? AND state IN {OPEN} AND state<>'blocked')"))
+        let ok: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS(SELECT 1 FROM activity_migrations WHERE migration_id=? AND generation=? AND state IN {OPEN} AND state<>'blocked')")))
             .bind(&m.id)
             .bind(m.generation)
             .fetch_one(c)

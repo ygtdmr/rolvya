@@ -201,7 +201,7 @@ impl LaunchAuthorization {
     }
 }
 fn hash(s: &str) -> String {
-    format!("{:x}", Sha256::digest(s.as_bytes()))
+    crate::hex(Sha256::digest(s.as_bytes()))
 }
 fn json(v: &impl Serialize) -> Result<String, WorkerError> {
     let s = serde_json::to_string(v).map_err(|_| StoreError::Integrity)?;

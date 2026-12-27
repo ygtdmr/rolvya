@@ -89,7 +89,7 @@ impl VerifiedInfrastructureUse {
         } else {
             "aws_credential_uses"
         };
-        let old=sqlx::query(&format!("SELECT account_ref,consent_generation,connection_id,record_id,version FROM {table} WHERE project_id=? AND request_id=? AND operation=?")).bind(r.project.as_str()).bind(self.request.as_str()).bind(self.operation.name()).fetch_optional(&mut *c).await?;
+        let old=sqlx::query(sqlx::AssertSqlSafe(format!("SELECT account_ref,consent_generation,connection_id,record_id,version FROM {table} WHERE project_id=? AND request_id=? AND operation=?"))).bind(r.project.as_str()).bind(self.request.as_str()).bind(self.operation.name()).fetch_optional(&mut *c).await?;
         if let Some(old) = old {
             if old.try_get::<&str, _>("account_ref")? != r.account_ref.as_str()
                 || old.try_get::<i64, _>("consent_generation")? != v.generation
@@ -101,19 +101,21 @@ impl VerifiedInfrastructureUse {
             }
             return Ok(());
         }
-        let n = sqlx::query(&format!("INSERT INTO {table} VALUES(?,?,?,?,?,?,?,?,?)"))
-            .bind(r.project.as_str())
-            .bind(r.account_ref.as_str())
-            .bind(v.generation)
-            .bind(self.request.as_str())
-            .bind(&k.connection)
-            .bind(&k.record)
-            .bind(k.version)
-            .bind(self.operation.name())
-            .bind(now)
-            .execute(c)
-            .await?
-            .rows_affected();
+        let n = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table} VALUES(?,?,?,?,?,?,?,?,?)"
+        )))
+        .bind(r.project.as_str())
+        .bind(r.account_ref.as_str())
+        .bind(v.generation)
+        .bind(self.request.as_str())
+        .bind(&k.connection)
+        .bind(&k.record)
+        .bind(k.version)
+        .bind(self.operation.name())
+        .bind(now)
+        .execute(c)
+        .await?
+        .rows_affected();
         if n != 1 {
             return Err(E::Storage);
         }

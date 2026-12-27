@@ -69,7 +69,7 @@ async fn added_by_newest(f: &Fixture, db: &Path) -> Added {
     let reference = f.root.path().join("reference.sqlite");
     let mut r = connect(&reference, true).await;
     for m in crate::MIGRATOR.iter().filter(|m| m.version <= previous()) {
-        sqlx::raw_sql(&m.sql).execute(&mut r).await.unwrap();
+        sqlx::raw_sql(m.sql.clone()).execute(&mut r).await.unwrap();
     }
     let earlier = objects(&mut r).await;
     let mut c = connect(db, false).await;
@@ -135,7 +135,10 @@ async fn older_backup(f: &Fixture, before_manifest: &str, after_manifest: &str) 
     assert_eq!(schema, previous());
     if !after_manifest.is_empty() {
         let mut c = connect(&path, false).await;
-        sqlx::raw_sql(after_manifest).execute(&mut c).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(after_manifest))
+            .execute(&mut c)
+            .await
+            .unwrap();
         c.close().await.unwrap();
     }
     let db = std::fs::read(&path).unwrap();
@@ -157,32 +160,39 @@ async fn downgrade(f: &Fixture, path: &Path, before_manifest: &str) {
     for (kind, name) in added.objects.iter().rev() {
         let q = quoted(name);
         if kind == "table" {
-            let rows: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {q}"))
-                .fetch_one(&mut c)
-                .await
-                .unwrap();
+            let rows: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {q}")))
+                    .fetch_one(&mut c)
+                    .await
+                    .unwrap();
             assert_eq!(rows, 0, "{name} holds rows the earlier schema cannot keep");
         }
-        sqlx::raw_sql(&format!("DROP {} IF EXISTS {q}", kind.to_uppercase()))
-            .execute(&mut c)
-            .await
-            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "DROP {} IF EXISTS {q}",
+            kind.to_uppercase()
+        )))
+        .execute(&mut c)
+        .await
+        .unwrap();
     }
     for (table, column) in added.columns.iter().rev() {
         let (t, col) = (quoted(table), quoted(column));
-        let values: i64 =
-            sqlx::query_scalar(&format!("SELECT count(*) FROM {t} WHERE {col} IS NOT NULL"))
-                .fetch_one(&mut c)
-                .await
-                .unwrap();
+        let values: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {t} WHERE {col} IS NOT NULL"
+        )))
+        .fetch_one(&mut c)
+        .await
+        .unwrap();
         assert_eq!(
             values, 0,
             "{table}.{column} holds values the earlier schema cannot keep"
         );
-        sqlx::raw_sql(&format!("ALTER TABLE {t} DROP COLUMN {col}"))
-            .execute(&mut c)
-            .await
-            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {t} DROP COLUMN {col}"
+        )))
+        .execute(&mut c)
+        .await
+        .unwrap();
     }
     // The same objects with the same definitions; a backup may list them in another order.
     let (mut now, mut earlier) = (objects(&mut c).await, added.earlier);
@@ -201,7 +211,7 @@ async fn downgrade(f: &Fixture, path: &Path, before_manifest: &str) {
         .execute(&mut c)
         .await
         .unwrap();
-    sqlx::raw_sql(before_manifest)
+    sqlx::raw_sql(sqlx::AssertSqlSafe(before_manifest))
         .execute(&mut c)
         .await
         .unwrap();

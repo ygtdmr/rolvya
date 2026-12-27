@@ -114,17 +114,18 @@ async fn guards(bootstrap: &ControllerBootstrap, version: i64) -> u64 {
         if let Some(name) = name {
             step += &format!(",{name}={id}");
         }
-        let count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
+        let count: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
         if count == 0 {
             continue;
         }
         // A process with the older key cannot add a record under it.
-        let error = sqlx::query(&format!(
+        let error = sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {table} SELECT * FROM {table} ORDER BY rowid LIMIT 1"
-        ))
+        )))
         .execute(&mut *tx)
         .await
         .unwrap_err()
@@ -147,7 +148,7 @@ async fn guards(bootstrap: &ControllerBootstrap, version: i64) -> u64 {
                 "TEXT" => format!("coalesce({column},'')||'x'"),
                 _ => format!("randomblob(length({column}))"),
             };
-            let error = sqlx::query(&format!("{step},{column}={change}"))
+            let error = sqlx::query(sqlx::AssertSqlSafe(format!("{step},{column}={change}")))
                 .execute(&mut *tx)
                 .await
                 .unwrap_err()
@@ -166,12 +167,25 @@ async fn guards(bootstrap: &ControllerBootstrap, version: i64) -> u64 {
         }
         // The right number with another key identifier.
         if let Some(foreign) = foreign {
-            assert!(sqlx::query(&foreign).execute(&mut *tx).await.is_err());
+            assert!(
+                sqlx::query(sqlx::AssertSqlSafe(foreign.as_str()))
+                    .execute(&mut *tx)
+                    .await
+                    .is_err()
+            );
         }
         // The same move without the extra change is what a rotation does.
-        let done = sqlx::query(&step).execute(&mut *tx).await.unwrap();
+        let done = sqlx::query(sqlx::AssertSqlSafe(step.as_str()))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
         assert_eq!(done.rows_affected(), count as u64);
-        assert!(sqlx::query(&step).execute(&mut *tx).await.is_err());
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(step.as_str()))
+                .execute(&mut *tx)
+                .await
+                .is_err()
+        );
         moved += done.rows_affected();
     }
     tx.rollback().await.unwrap();
@@ -650,7 +664,13 @@ async fn database_guards_allow_one_forward_step_of_the_wrapping_columns_only() {
     let f = ready().await;
     let pool = &f.op.store.pool;
     let denied = async |sql: &str| {
-        assert!(sqlx::query(sql).execute(pool).await.is_err(), "{sql}");
+        assert!(
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(pool)
+                .await
+                .is_err(),
+            "{sql}"
+        );
     };
     let wrap = "wrap_key_version=2,wrap_key_id=(SELECT key_id FROM controller_kek_versions WHERE key_version=2),wrap_nonce=randomblob(24),wrapped_dek=randomblob(48)";
     denied("INSERT INTO controller_kek_versions(key_version,state) VALUES(3,'pending')").await;

@@ -87,7 +87,7 @@ async fn coding_sigkill_acceptance_intent_effect_and_receipt_reopen_without_dupl
             ("git_publications", intents),
         ] {
             assert_eq!(
-                sqlx::query_scalar::<_, i64>(&count(table))
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count(table)))
                     .fetch_one(&store.pool)
                     .await
                     .unwrap(),

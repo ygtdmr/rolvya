@@ -47,7 +47,7 @@ fn digest<T: Serialize>(domain: &str, v: &T) -> Result<String, E> {
     h.update(domain.as_bytes());
     h.update([0]);
     h.update(serde_json::to_vec(v).map_err(|_| E::InvalidInput)?);
-    Ok(format!("{:x}", h.finalize()))
+    Ok(crate::hex(h.finalize()))
 }
 fn hash(s: &str) -> bool {
     s.len() == 64

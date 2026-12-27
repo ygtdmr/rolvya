@@ -217,9 +217,9 @@ impl HumanAuth {
         }
         for table in ["task_dependencies", "tasks", "plan_versions"] {
             // Fixed Rust literals only, never browser input.
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "DELETE FROM {table} WHERE project_id=? AND plan_id=? AND version=?"
-            ))
+            )))
             .bind(p.as_str())
             .bind(plan.as_str())
             .bind(number)

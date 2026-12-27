@@ -2,7 +2,7 @@
 //! Only an explicit trusted local setup policy may initialize; loading never generates keys.
 use crate::BeginImmediate as _;
 use crate::{PlanStore, RequestId, StoreError};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use sqlx::Row;
 use std::{
@@ -138,7 +138,7 @@ impl ControllerKey {
     }
     // Fixed-domain internal integrity operation; no key bytes or general signer.
     pub(crate) fn coding_record_seal(&self, domain: &[u8], body: &[u8]) -> [u8; 32] {
-        use hmac::{Hmac, Mac};
+        use hmac::{Hmac, KeyInit, Mac};
         use sha2::Sha256;
         let mut m = Hmac::<Sha256>::new_from_slice(&self.material[..]).expect("HMAC key length");
         for p in [

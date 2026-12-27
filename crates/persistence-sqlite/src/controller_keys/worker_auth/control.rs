@@ -156,7 +156,7 @@ impl WorkerSecurity {
             .map_err(WorkerError::from)?
             .1;
         let canonical = encode_worker_message(message)?;
-        let digest = format!("{:x}", Sha256::digest(&canonical));
+        let digest = crate::hex(Sha256::digest(&canonical));
         let old=sqlx::query("SELECT digest,message_id,credential_id FROM worker_credential_requests WHERE enrollment_id=? AND request_id=?")
             .bind(record.id.as_str()).bind(context.request_id.as_str()).fetch_optional(&mut *tx).await?;
         if let Some(old) = &old
@@ -189,7 +189,7 @@ impl WorkerSecurity {
             until: current.metadata.expires_at,
         };
         if let Some(raw) = artifact {
-            if !matches!(&message.body,WorkerBody::SubmitResult{outcome:ExecutionOutcome::Succeeded{manifest_sha256}} if manifest_sha256.as_str()==format!("{:x}",Sha256::digest(raw)))
+            if !matches!(&message.body,WorkerBody::SubmitResult{outcome:ExecutionOutcome::Succeeded{manifest_sha256}} if manifest_sha256.as_str()==crate::hex(Sha256::digest(raw)))
             {
                 return Err(WorkerAuthError::Protocol);
             }

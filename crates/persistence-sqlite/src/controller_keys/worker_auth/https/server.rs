@@ -608,7 +608,7 @@ impl HttpsWorkerServer {
             .decode(&a.data)
             .map_err(|_| E::InvalidArtifact)?;
         if bytes.len() > crate::orchestration::coding::MAX_CODING_BYTES
-            || format!("{:x}", Sha256::digest(&bytes)) != a.sha256.as_str()
+            || crate::hex(Sha256::digest(&bytes)) != a.sha256.as_str()
         {
             return Err(E::InvalidArtifact);
         }

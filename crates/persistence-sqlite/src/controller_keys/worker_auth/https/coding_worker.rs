@@ -137,11 +137,8 @@ impl CodingWorker {
             )
             .map_err(|_| ClientError::Protocol)?;
         let raw = serde_json::to_vec(&r).map_err(|_| ClientError::Protocol)?;
-        let hash = Digest::new(format!(
-            "{:x}",
-            <sha2::Sha256 as sha2::Digest>::digest(&raw)
-        ))
-        .map_err(|_| ClientError::Protocol)?;
+        let hash = Digest::new(crate::hex(<sha2::Sha256 as sha2::Digest>::digest(&raw)))
+            .map_err(|_| ClientError::Protocol)?;
         self.send(
             WorkerBody::SubmitResult {
                 outcome: ExecutionOutcome::Succeeded {

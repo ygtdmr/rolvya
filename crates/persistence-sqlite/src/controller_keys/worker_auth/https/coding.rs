@@ -131,10 +131,9 @@ impl HttpsWorkerServer {
             )
             .await
             .map_err(auth_error)?;
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(op).map_err(|_| wire::ErrorCode::InvalidProtocol)?)
-        );
+        let digest = crate::hex(Sha256::digest(
+            serde_json::to_vec(op).map_err(|_| wire::ErrorCode::InvalidProtocol)?,
+        ));
         let answer = match op {
             wire::Operation::CodingAgent { operation } => wire::Response::CodingAgent {
                 version: 1,
@@ -164,7 +163,7 @@ impl HttpsWorkerServer {
         if body.len() > wire::MAX_RESPONSE_BODY {
             return Err(wire::ErrorCode::InvalidArtifact);
         }
-        let response = format!("{:x}", Sha256::digest(&body));
+        let response = crate::hex(Sha256::digest(&body));
         if !matches!(op, wire::Operation::CodingAgent { .. }) {
             let old=sqlx::query("SELECT digest,response_sha256 FROM coding_deliveries WHERE project_id=? AND attempt_id=? AND request_id=?").bind(e.scope.binding.task.plan.project_id.as_str()).bind(e.scope.binding.attempt_id.as_str()).bind(context.request_id.as_str()).fetch_optional(&mut *tx).await.map_err(|_|wire::ErrorCode::Unavailable)?;
             if let Some(old) = old {

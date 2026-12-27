@@ -7,7 +7,7 @@ use crate::controller_keys::{
     secret_broker::crypto::{decrypt, encrypt, rewrap_dek},
 };
 use sha2::Digest;
-use totp_rs::{Algorithm, TOTP};
+use totp_rs::{Algorithm, Builder};
 pub struct TotpCode(pub(super) Zeroizing<String>);
 impl TotpCode {
     pub fn parse(v: String) -> Result<Self, AuthError> {
@@ -854,12 +854,18 @@ pub(super) fn matching_step(
     now: i64,
     last: i64,
 ) -> Result<Option<i64>, AuthError> {
-    let engine =
-        TOTP::new(Algorithm::SHA1, 6, 0, 30, seed.to_vec()).map_err(|_| AuthError::Denied)?;
+    let engine = Builder::new()
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(0)
+        .with_step_duration(30)
+        .with_secret(seed.to_vec())
+        .build()
+        .map_err(|_| AuthError::Denied)?;
     let current = now / 30;
     let mut matched = None;
     for step in [current.saturating_sub(1), current, current + 1] {
-        let expected = Zeroizing::new(engine.generate((step * 30) as u64));
+        let expected = Zeroizing::new(engine.generate((step * 30) as u64).to_string());
         if constant_eq(expected.as_bytes(), code.0.as_bytes()) && step > last {
             matched = Some(step)
         }

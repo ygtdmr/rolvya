@@ -171,7 +171,7 @@ impl FakeWorker {
             content["inputs"] =
                 serde_json::to_value(&self.inputs).map_err(|_| ProtocolError::Malformed)?;
             let encoded = serde_json::to_vec(&self.inputs).map_err(|_| ProtocolError::Malformed)?;
-            content["input_digest"] = serde_json::json!(format!("{:x}", Sha256::digest(encoded)));
+            content["input_digest"] = serde_json::json!(crate::hex(Sha256::digest(encoded)));
         }
         if behavior == FakeBehavior::InvalidArtifact {
             content["seed"] = serde_json::json!(self.seed.wrapping_add(1));
@@ -186,7 +186,7 @@ impl FakeWorker {
             return Err(WorkerError::ResourceLimit);
         }
         let mut artifact = SyntheticArtifact {
-            sha256: Digest::new(format!("{:x}", Sha256::digest(&bytes)))?,
+            sha256: Digest::new(crate::hex(Sha256::digest(&bytes)))?,
             bytes,
         };
         if behavior == FakeBehavior::ForgedArtifactDigest {

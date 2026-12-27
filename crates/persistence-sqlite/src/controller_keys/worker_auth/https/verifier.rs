@@ -159,9 +159,8 @@ impl VerifierHttpClient {
                 _ => return Err(ClientError::Protocol),
             }
         }
-        let sha = rolvya_domain::worker::Digest::new(format!(
-            "{:x}",
-            <sha2::Sha256 as sha2::Digest>::digest(&raw)
+        let sha = rolvya_domain::worker::Digest::new(crate::hex(
+            <sha2::Sha256 as sha2::Digest>::digest(&raw),
         ))
         .map_err(|_| ClientError::Protocol)?;
         if sha != g.artifact {
@@ -454,9 +453,8 @@ impl VerifierHttpClient {
         verify_materialized_tree(root, &inputs.files)?;
         let output = VerificationOutput {
             identity: "bounded-command-output".into(),
-            sha256: rolvya_domain::worker::Digest::new(format!(
-                "{:x}",
-                <sha2::Sha256 as sha2::Digest>::digest(logs.as_bytes())
+            sha256: rolvya_domain::worker::Digest::new(crate::hex(
+                <sha2::Sha256 as sha2::Digest>::digest(logs.as_bytes()),
             ))
             .map_err(|_| ClientError::Protocol)?,
             content: logs,
@@ -504,8 +502,7 @@ pub(in crate::controller_keys) fn hash_file(
         }
         h.update(&buf[..n]);
     }
-    rolvya_domain::worker::Digest::new(format!("{:x}", h.finalize()))
-        .map_err(|_| ClientError::Protocol)
+    rolvya_domain::worker::Digest::new(crate::hex(h.finalize())).map_err(|_| ClientError::Protocol)
 }
 
 #[cfg(test)]
@@ -545,9 +542,8 @@ impl VerificationInputs {
         }
         let r: CodingResult =
             serde_json::from_slice(&self.artifact).map_err(|_| ClientError::Protocol)?;
-        let digest = rolvya_domain::worker::Digest::new(format!(
-            "{:x}",
-            <sha2::Sha256 as sha2::Digest>::digest(&self.artifact)
+        let digest = rolvya_domain::worker::Digest::new(crate::hex(
+            <sha2::Sha256 as sha2::Digest>::digest(&self.artifact),
         ))
         .map_err(|_| ClientError::Protocol)?;
         if r != self.candidate
@@ -635,9 +631,8 @@ fn verify_materialized_tree(
             let mode = if f.mode == "100755" { 0o700 } else { 0o600 };
             if m.permissions().mode() & 0o777 != mode
                 || hash_file(&p)?
-                    != rolvya_domain::worker::Digest::new(format!(
-                        "{:x}",
-                        <sha2::Sha256 as sha2::Digest>::digest(&f.bytes)
+                    != rolvya_domain::worker::Digest::new(crate::hex(
+                        <sha2::Sha256 as sha2::Digest>::digest(&f.bytes),
                     ))
                     .map_err(|_| ClientError::Protocol)?
             {

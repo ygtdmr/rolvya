@@ -96,12 +96,15 @@ impl Archived {
         .await
         .unwrap();
         for t in triggers {
-            sqlx::query(&format!("DROP TRIGGER {t}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER {t}")))
                 .execute(self.pool())
                 .await
                 .unwrap();
         }
-        sqlx::query(sql).execute(self.pool()).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(self.pool())
+            .await
+            .unwrap();
     }
 }
 

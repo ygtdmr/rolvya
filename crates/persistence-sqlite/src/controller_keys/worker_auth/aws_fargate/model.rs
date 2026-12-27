@@ -482,7 +482,7 @@ impl ExpectedExecution {
             &self.workload,
         ))
         .map_err(|_| E::InvalidInput)?;
-        Ok(format!("{:x}", sha2::Sha256::digest(bytes)))
+        Ok(crate::hex(sha2::Sha256::digest(bytes)))
     }
     pub fn started_by(&self) -> String {
         format!("rv-{}", self.operation_token.get(..32).unwrap_or(""))

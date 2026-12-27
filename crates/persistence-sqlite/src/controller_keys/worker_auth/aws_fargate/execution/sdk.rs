@@ -37,7 +37,7 @@ impl EcsSdk {
         #[cfg(any(test, feature = "offline-validation"))]
         let transport = http.unwrap_or(transport);
         let conf = aws_sdk_ecs::Config::builder()
-            .behavior_version(BehaviorVersion::v2026_01_12())
+            .behavior_version(BehaviorVersion::v2026_12_14())
             .region(Region::new(r.workload.cluster.region().to_owned()))
             .credentials_provider(credentials)
             .http_client(transport)

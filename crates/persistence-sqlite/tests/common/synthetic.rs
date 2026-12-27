@@ -238,7 +238,7 @@ pub async fn lease(f: &Fixture, id: &str) -> LeaseRef {
     }
 }
 pub async fn count(f: &Fixture, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(&f.raw().await)
         .await
         .unwrap()

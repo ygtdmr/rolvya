@@ -566,6 +566,26 @@ async fn empty_and_maximum_values_encrypt_and_validate_without_overflow() {
     );
 }
 #[test]
+fn ciphertext_of_chacha20poly1305_0_10_1_is_byte_identical_and_readable() {
+    // Written by chacha20poly1305 0.10.1, the version used before 2026-12-27.
+    let stored = "be095a99d316dc2ecf0c11f006391bf7a1bc85d1c321055ffef41178267343ff740ce782";
+    let bytes: Vec<u8> = (0..stored.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&stored[i..i + 2], 16).unwrap())
+        .collect();
+    let (key, nonce) = ([1; 32], [2; 24]);
+    let plain = b"rolvya compatibility";
+    assert_eq!(
+        crypto::encrypt(&key, &nonce, b"context", plain).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        crypto::decrypt(&key, &nonce, b"context", &bytes).unwrap()[..],
+        plain[..]
+    );
+    assert!(crypto::decrypt(&key, &nonce, b"other", &bytes).is_err());
+}
+#[test]
 fn invalid_identifiers_and_versions_are_rejected() {
     for s in ["", "../key", "a/b", "A", "a\n", "one two"] {
         assert!(ConnectionId::new(s).is_err());
@@ -603,10 +623,11 @@ async fn entropy_failure_at_every_draw_persists_no_partial_secret() {
             BrokerError::Randomness
         );
         for table in ["secret_records", "secret_versions", "secret_requests"] {
-            let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-                .fetch_one(&f.store.pool)
-                .await
-                .unwrap();
+            let n: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                    .fetch_one(&f.store.pool)
+                    .await
+                    .unwrap();
             assert_eq!(n, if table == "secret_requests" { 1 } else { 0 });
         }
     }
@@ -1008,10 +1029,12 @@ async fn corrupted_record_nonce_cipher_and_metadata_fail_without_panics() {
             .execute(&mut *c)
             .await
             .unwrap();
-        sqlx::query(&format!("UPDATE secret_versions SET {alteration}"))
-            .execute(&mut *c)
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE secret_versions SET {alteration}"
+        )))
+        .execute(&mut *c)
+        .await
+        .unwrap();
         drop(c);
         assert!(
             b.verify_integrity(&record("project-a"), SecretVersion(1), &admin("corrupted"))

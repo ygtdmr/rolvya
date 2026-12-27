@@ -270,7 +270,7 @@ fn account(provider: &str, cli: bool) -> AccountObservation {
             executable_sha256: "d".repeat(64),
             authentication: CliAuthentication::OfficialRemoteLogin,
             hosted_permission_sha256: "e".repeat(64),
-            account_home_sha256: format!("{:x}", sha2::Sha256::digest(provider.as_bytes())),
+            account_home_sha256: crate::hex(sha2::Sha256::digest(provider.as_bytes())),
             refresh_serialized: true,
         }),
     }

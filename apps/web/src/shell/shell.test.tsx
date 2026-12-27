@@ -67,9 +67,13 @@ describe("app shell", () => {
     const router = mount();
     await screen.findByRole("navigation", { name: "Sections" });
     await userEvent.keyboard("{Meta>}k{/Meta}");
-    const dialog = await screen.findByRole("dialog", {
-      name: "Command palette",
-    });
+    // The palette is a lazy chunk: on a busy machine its first render can take
+    // longer than the default second.
+    const dialog = await screen.findByRole(
+      "dialog",
+      { name: "Command palette" },
+      { timeout: 10_000 },
+    );
     await userEvent.type(within(dialog).getByRole("combobox"), "Execution");
     await userEvent.keyboard("{Enter}");
     await waitFor(() =>
@@ -78,7 +82,7 @@ describe("app shell", () => {
       ),
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
+  }, 20_000);
 
   it("workspace switcher lists the simulated workspaces with roles", async () => {
     mount();

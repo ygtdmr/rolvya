@@ -4,12 +4,13 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 pub(crate) trait BeginImmediate {
     /// `BEGIN IMMEDIATE` that a dropped caller cannot leave open.
     ///
-    /// SQLx 0.8.6 awaits once more after SQLite has started a custom `BEGIN` and
-    /// before a [`Transaction`] exists. A future dropped there (a disconnected
+    /// SQLx 0.8.6 awaited once more after SQLite has started a custom `BEGIN` and
+    /// before a [`Transaction`] existed. A future dropped there (a disconnected
     /// browser, a request timeout) would return its pooled connection with the
     /// writer lock held, and no rollback would ever be queued. The begin therefore
     /// runs in its own task: if the caller is gone, the finished transaction is
-    /// dropped, which rolls it back.
+    /// dropped, which rolls it back. SQLx 0.9.1 rolls back an unfinished begin
+    /// itself; the task stays as a guard that does not depend on that detail.
     async fn begin_immediate(&self) -> Result<Transaction<'static, Sqlite>, sqlx::Error>;
 }
 

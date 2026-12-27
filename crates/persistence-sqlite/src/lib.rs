@@ -18,6 +18,17 @@ use std::{collections::BTreeSet, fmt, fs::OpenOptions, path::Path, time::Duratio
 
 pub(crate) use begin::BeginImmediate;
 
+/// The only TLS provider. rustls deprecates it because *ring* has no post-quantum
+/// key exchange; its replacement, aws-lc-rs, adds a second native C library.
+#[allow(deprecated)]
+pub(crate) fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 const MAX_CANONICAL_BYTES: usize = 64 * 1024 * 1024;
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
@@ -354,7 +365,7 @@ impl PlanStore {
     }
     pub async fn close(&self) {
         self.pool.close().await;
-        // SQLx 0.8.6 can finish its final permit wait after a return-to-pool
+        // SQLx (seen with 0.8.6) can finish its final permit wait after a return-to-pool
         // future publishes a late idle connection. The pool is already closed,
         // so no new acquisitions can grow it; drain those finite returners and
         // await their graceful SQLite worker shutdown as well.

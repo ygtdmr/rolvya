@@ -324,11 +324,33 @@ impl Fixture {
 }
 pub(super) fn code(seed: &[u8], now: i64) -> TotpCode {
     TotpCode::parse(
-        totp_rs::TOTP::new(totp_rs::Algorithm::SHA1, 6, 0, 30, seed.to_vec())
+        totp_rs::Builder::new()
+            .with_algorithm(totp_rs::Algorithm::SHA1)
+            .with_digits(6)
+            .with_skew(0)
+            .with_step_duration(30)
+            .with_secret(seed.to_vec())
+            .build()
             .unwrap()
-            .generate(now as u64),
+            .generate(now as u64)
+            .to_string(),
     )
     .unwrap()
+}
+#[test]
+fn totp_codes_match_rfc_6238_and_the_previous_library() {
+    let seed = b"12345678901234567890";
+    for (now, expected) in [
+        (59, "287082"),
+        (1_111_111_109, "081804"),
+        (20_000_000_000, "353130"),
+    ] {
+        assert_eq!(code(seed, now).0.as_str(), expected);
+        assert_eq!(
+            factors::matching_step(seed, &TotpCode::parse(expected.into()).unwrap(), now, 0),
+            Ok(Some(now / 30))
+        );
+    }
 }
 #[tokio::test]
 async fn primary_proof_issues_one_persistent_session_and_no_other_authority() {
@@ -1125,7 +1147,7 @@ async fn factor_seed_tampering_and_metadata_scope_substitution_fail_authenticati
         let statement = format!(
             "UPDATE human_factors SET {column}=randomblob(length({column})) WHERE user_id=?"
         );
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(&f.user.0)
             .execute(&f.a.store.pool)
             .await

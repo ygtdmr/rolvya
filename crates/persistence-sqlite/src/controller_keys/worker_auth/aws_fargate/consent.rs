@@ -4,7 +4,7 @@ use crate::{
     controller_keys::{ControllerKey, secret_broker as broker},
     finance::EvidenceRef,
 };
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rolvya_domain::ids::ProjectId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

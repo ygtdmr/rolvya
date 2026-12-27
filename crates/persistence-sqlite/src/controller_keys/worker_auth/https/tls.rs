@@ -15,7 +15,7 @@ fn roots() -> RootCertStore {
     RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
 }
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(crate::tls_provider())
 }
 fn protocols() -> [&'static rustls::SupportedProtocolVersion; 2] {
     [&rustls::version::TLS13, &rustls::version::TLS12]

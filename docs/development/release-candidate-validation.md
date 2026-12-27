@@ -12,7 +12,7 @@ Email browser tests retrieve only an exact, new, independently delivered synthet
 
 ## Commands and provenance
 
-From clean reviewed source, with Rust 1.99.1, Node 24 and npm 11.9.0:
+From clean reviewed source, with Rust 1.99.1, Node 24 and npm 11.21.3:
 
 ```bash
 bash scripts/package-controller.sh /absolute/new/candidate
@@ -101,7 +101,7 @@ Limits: the environment of a CI job is the trust root, as for **Required checks*
 | Email delivery | Synthetic signed delivery fixtures and the offline journey's loopback receiver are not genuine operational delivery or an identity issuer. |
 | TLS/PKI | Production server requires public PKI and qualified persistent storage. Private CA constructors remain test-only; overlay/tmpfs is not certified controller storage. `check-tls`, `qualify-storage` and the certbot renewal hook exist ([runbook](../operations/public-tls-and-storage.md)); no real domain, certificate or host has been qualified. |
 | Off-host recovery | Local fixture destinations, including the journey's separated drill directories, do not prove independent off-host custody. |
-| Dependency advisories | Dependabot #1 (`aws-smithy-json`) is patched; `rsa` is a lock-only reviewed exception; bundled SQLite RUSTSEC-2026-0459 is an Owner-approved exception until an upstream SQLx release. CI runs `cargo audit` in **Dependency audit**. See [dependency advisories](dependency-advisories.md). |
+| Dependency advisories | Dependabot #1 (`aws-smithy-json`) is patched; the earlier `rsa` and bundled SQLite exceptions were removed on 2026-12-27 with SQLx 0.9.1. CI runs `cargo audit` in **Dependency audit**. See [dependency advisories](dependency-advisories.md). |
 | CI/CodeQL | Only exact-head completed analyses count; skipped/missing jobs do not pass. |
 | Artifact reproducibility | Independent clean-target rebuild and complete byte comparison are required, not two cache hits. |
 | Browser/accessibility | Four-file CSP/PWA/browser gates remain; final icons, physical devices and manual screen-reader certification are outstanding. The protocol is [device and screen-reader certification](device-and-screen-reader-certification.md); no run is recorded. |

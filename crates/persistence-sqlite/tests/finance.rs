@@ -150,7 +150,7 @@ async fn funded(amount: i64) -> Fixture {
 }
 async fn count(f: &Fixture, table: &str) -> i64 {
     let raw = f.raw().await;
-    let value = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+    let value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(&raw)
         .await
         .unwrap();
@@ -865,7 +865,10 @@ async fn ledger_history_is_append_only_including_sql_replace() {
             format!("INSERT OR REPLACE INTO {table} SELECT * FROM {table}"),
         ] {
             assert!(
-                sqlx::query(&statement).execute(&raw).await.is_err(),
+                sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                    .execute(&raw)
+                    .await
+                    .is_err(),
                 "{statement}"
             );
         }
@@ -882,7 +885,7 @@ async fn fault_at_each_financial_write_rolls_back_every_previous_write() {
     for target in ["financial_events", "budget_approvals", "financial_accounts"] {
         let f = Fixture::new().await;
         let raw = f.raw().await;
-        sqlx::query(&format!("CREATE TRIGGER injected BEFORE INSERT ON {target} BEGIN SELECT RAISE(ABORT,'synthetic failure'); END")).execute(&raw).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected BEFORE INSERT ON {target} BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"))).execute(&raw).await.unwrap();
         assert!(
             f.store
                 .apply_financial(&approval(&f, "approve", 0, 100), &Verified)
@@ -910,7 +913,7 @@ async fn fault_at_each_financial_write_rolls_back_every_previous_write() {
             } else {
                 ""
             };
-            sqlx::query(&format!("CREATE TRIGGER injected BEFORE INSERT ON {target} {condition} BEGIN SELECT {raise}; END")).execute(&raw).await.unwrap();
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected BEFORE INSERT ON {target} {condition} BEGIN SELECT {raise}; END"))).execute(&raw).await.unwrap();
             assert!(
                 f.store
                     .apply_financial(&reserve(&f, "hold", [10, 20, 30, 40]), &Verified)
@@ -1151,7 +1154,7 @@ async fn reconciliation_faults_preserve_all_old_balances() {
         } else {
             "RAISE(ABORT,'synthetic failure')"
         };
-        sqlx::query(&format!("CREATE TRIGGER injected BEFORE INSERT ON financial_positions WHEN NEW.category='storage' BEGIN SELECT {raise}; END")).execute(&raw).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected BEFORE INSERT ON financial_positions WHEN NEW.category='storage' BEGIN SELECT {raise}; END"))).execute(&raw).await.unwrap();
         assert!(
             f.store
                 .apply_financial(

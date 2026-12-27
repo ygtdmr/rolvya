@@ -362,7 +362,7 @@ fn fence(s: &Setup, id: &str) -> FenceRequest {
     }
 }
 async fn rows(f: &Fixture, table: &str) -> i64 {
-    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
         .fetch_one(&f.raw().await)
         .await
         .unwrap()
@@ -1192,7 +1192,7 @@ async fn sqlite_message_faults_roll_back_all_authority_relevant_writes() {
         } else {
             "INSERT"
         };
-        sqlx::query(&format!("CREATE TRIGGER injected BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'injected'); END")).execute(&raw).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'injected'); END"))).execute(&raw).await.unwrap();
         assert!(
             send(&s, &message(&s, 4, WorkerBody::Heartbeat {}))
                 .await
@@ -1219,7 +1219,7 @@ async fn outbox_claim_faults_rollback_claim_and_control_state_without_effect() {
     for table in ["dispatch_claims", "worker_events", "dispatch_operations"] {
         let (f, clock, lease) = admitted().await;
         let raw = f.raw().await;
-        sqlx::query(&format!("CREATE TRIGGER injected BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'injected'); END")).execute(&raw).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'injected'); END"))).execute(&raw).await.unwrap();
         assert!(
             OutboxDispatcher::new(f.store.clone())
                 .claim(
@@ -1577,7 +1577,7 @@ async fn deterministic_r07_fake_worker_runs_through_durable_boundaries() {
     use sha2::{Digest as _, Sha256};
     assert_eq!(
         artifact.sha256.as_str(),
-        format!("{:x}", Sha256::digest(&artifact.bytes))
+        common::hex(Sha256::digest(&artifact.bytes))
     );
 }
 struct RetentionPermit(bool);
@@ -1713,7 +1713,7 @@ async fn v3_upgrade_backfills_leases_preserves_claims_and_failed_v4_is_atomic() 
             "synthetic_jobs",
             "synthetic_validations",
         ] {
-            sqlx::query(&format!("DROP TABLE {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&raw)
                 .await
                 .unwrap();
@@ -1746,7 +1746,7 @@ async fn v3_upgrade_backfills_leases_preserves_claims_and_failed_v4_is_atomic() 
             "worker_leases",
             "worker_events",
         ] {
-            sqlx::query(&format!("DROP TABLE {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&raw)
                 .await
                 .unwrap();
@@ -2213,9 +2213,9 @@ async fn ignored_message_writes_are_detected_before_success_receipt() {
         } else {
             "INSERT"
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE TRIGGER ignored BEFORE {operation} ON {table} BEGIN SELECT RAISE(IGNORE); END"
-        ))
+        )))
         .execute(&raw)
         .await
         .unwrap();

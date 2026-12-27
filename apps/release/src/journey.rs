@@ -87,6 +87,11 @@ const EMAIL: &str = "owner@example.test";
 const PROJECT: &str = "project-o";
 const BASE: &str = "/api/control/v1/projects/project-o";
 const PROVIDER_KEY: &str = "offline-installed-provider-key";
+/// The TLS provider of the controller; deprecated only for lacking post-quantum key exchange.
+#[allow(deprecated)]
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
 const SMTP_SECRET: &str = "offline-synthetic-smtp-credential";
 const MAIL_PROVIDER: &str = "offline-smtp";
 
@@ -557,13 +562,11 @@ impl<'a> Installation<'a> {
         roots
             .add(self.root_certificate.clone())
             .map_err(failed("certificate"))?;
-        let tls = rustls::ClientConfig::builder_with_provider(
-            rustls::crypto::ring::default_provider().into(),
-        )
-        .with_safe_default_protocol_versions()
-        .map_err(failed("tls"))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let tls = rustls::ClientConfig::builder_with_provider(tls_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(failed("tls"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         let mut b = Browser {
             client: reqwest::Client::builder()
                 .no_proxy()
@@ -625,7 +628,7 @@ async fn wait(db: &sqlx::SqlitePool, sql: &'static str, expected: i64) -> Outcom
 }
 async fn now(db: &sqlx::SqlitePool, rows: &[(&'static str, i64)]) -> Outcome<()> {
     for (sql, expected) in rows {
-        let n: i64 = sqlx::query_scalar(sql)
+        let n: i64 = sqlx::query_scalar(*sql)
             .fetch_one(db)
             .await
             .map_err(failed("query"))?;
@@ -1567,17 +1570,15 @@ impl Mail {
         let listener = tokio::net::TcpListener::bind(self.listen)
             .await
             .map_err(failed("smtp listener"))?;
-        let server = rustls::ServerConfig::builder_with_provider(
-            rustls::crypto::ring::default_provider().into(),
-        )
-        .with_safe_default_protocol_versions()
-        .map_err(failed("smtp tls"))?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![self.certificate.clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(self.key.clone()).into(),
-        )
-        .map_err(failed("smtp tls"))?;
+        let server = rustls::ServerConfig::builder_with_provider(tls_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(failed("smtp tls"))?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![self.certificate.clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(self.key.clone()).into(),
+            )
+            .map_err(failed("smtp tls"))?;
         let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(server));
         Ok(tokio::spawn(async move {
             tokio::time::timeout(Duration::from_secs(30), receive(listener, acceptor))

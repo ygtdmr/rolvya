@@ -337,7 +337,7 @@ impl HumanAuth {
         let query = format!(
             "SELECT sequence,{event} AS event,strftime('%Y-%m-%dT%H:%M:%SZ',{at},'unixepoch') AS at FROM {table} WHERE project_id=? AND sequence<? AND NOT (sequence<=? AND coalesce({at}<?,0)) ORDER BY sequence DESC LIMIT ?"
         );
-        let rows = sqlx::query(&query)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(s.project.as_str())
             .bind(after)
             .bind(archived)

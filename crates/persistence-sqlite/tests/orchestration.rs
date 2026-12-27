@@ -772,9 +772,9 @@ async fn job_transaction_faults_recover_existing_dispatch_without_partial_script
             } else {
                 "RAISE(IGNORE)"
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER injected BEFORE INSERT ON {table} BEGIN SELECT {raise}; END"
-            ))
+            )))
             .execute(&raw)
             .await
             .unwrap();
@@ -818,7 +818,7 @@ async fn validation_storage_fault_never_marks_task_success() {
         } else {
             "RAISE(IGNORE)"
         };
-        sqlx::query(&format!("CREATE TRIGGER injected BEFORE INSERT ON synthetic_validations BEGIN SELECT {raise}; END")).execute(&raw).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TRIGGER injected BEFORE INSERT ON synthetic_validations BEGIN SELECT {raise}; END"))).execute(&raw).await.unwrap();
         assert!(
             co.validator()
                 .validate_leaf(&lease(&f, "task-a").await, &a, &clock)
@@ -1299,13 +1299,13 @@ async fn real_v4_worker_data_survives_v5_upgrade_and_failed_v5_rolls_back() {
             "synthetic_jobs",
             "synthetic_validations",
         ] {
-            sqlx::query(&format!("DROP TABLE {table}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&raw)
                 .await
                 .unwrap();
         }
         for index in ["orchestration_runtime_state", "orchestration_task_kind"] {
-            sqlx::query(&format!("DROP INDEX {index}"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
                 .execute(&raw)
                 .await
                 .unwrap();

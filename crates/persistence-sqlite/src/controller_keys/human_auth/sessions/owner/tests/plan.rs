@@ -48,7 +48,7 @@ fn activation(r: &PlanDraftReceipt) -> OwnerAction {
     .unwrap()
 }
 async fn scalar(f: &Fixture, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .fetch_one(&f.s.a.store.pool)
         .await
         .unwrap()
