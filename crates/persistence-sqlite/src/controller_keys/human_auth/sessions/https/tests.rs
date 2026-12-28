@@ -1182,3 +1182,65 @@ async fn only_the_configured_proxy_reaches_the_listener() {
     );
     r.close().await;
 }
+
+/// The session and the project are checked in two transactions. A revocation between them
+/// ends the login; it is not a refusal of the project (which would keep the panel open).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_revoked_between_its_check_and_the_project_check_is_unauthorized() {
+    let mut seed = browser_seed(false).await;
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let (release, released) = std::sync::mpsc::sync_channel(1);
+    let released = Mutex::new(released);
+    let (a, o) = (armed.clone(), reached.clone());
+    seed.auth.hook = Box::new(move |point| {
+        if point == Checkpoint::AfterSessionInspection && a.swap(false, Ordering::SeqCst) {
+            o.notify_one();
+            let released = released.lock().unwrap();
+            released
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|_| AuthError::Unavailable)?;
+        }
+        Ok(())
+    });
+    let r = Running::from_seed(seed, None).await;
+    let revoke = async || {
+        reached.notified().await;
+        sqlx::query("UPDATE human_users SET security_epoch=security_epoch+1 WHERE user_id=?")
+            .bind(r.seed.user.as_str())
+            .execute(&r.seed.store.pool)
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    };
+    let project = "/api/control/v1/projects/project-a";
+    for kind in ["snapshot", "events", "attempts"] {
+        let mut b = Browser::new(&r);
+        assert_eq!(b.login(&r, false).await.0, 200);
+        let path = format!("{project}/{kind}");
+        armed.store(true, Ordering::SeqCst);
+        let request = b.raw(reqwest::Method::GET, &path, None, None);
+        let (response, ()) = tokio::join!(request, revoke());
+        assert_eq!(response.status(), 401, "{kind}");
+    }
+    // The same revocation while an accepted stream is open.
+    let mut b = Browser::new(&r);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    let path = format!("{project}/events");
+    let stream = b.raw(reqwest::Method::GET, &path, None, None).await;
+    assert_eq!(stream.status(), 200);
+    armed.store(true, Ordering::SeqCst);
+    let (text, ()) = tokio::join!(stream.text(), revoke());
+    let text = text.unwrap();
+    assert!(text.contains("event: unauthorized"), "{text}");
+    assert!(!text.contains("event: forbidden"), "{text}");
+    // Without a revocation a foreign project is still refused as a project.
+    let mut b = Browser::new(&r);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    for kind in ["snapshot", "events"] {
+        let path = format!("/api/control/v1/projects/unknown/{kind}");
+        let response = b.raw(reqwest::Method::GET, &path, None, None).await;
+        assert_eq!(response.status(), 403, "{kind}");
+    }
+    r.close().await;
+}

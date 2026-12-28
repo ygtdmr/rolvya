@@ -59,12 +59,7 @@ impl HumanBrowserServer {
             .await
         {
             Ok((bound, _)) => bound,
-            Err(AuthError::Denied) => {
-                return Ok(json(
-                    StatusCode::FORBIDDEN,
-                    &serde_json::json!({"schema":1,"error":"project_access_denied"}),
-                ));
-            }
+            Err(AuthError::Denied) => return self.project_denied(h, &guard.context).await,
             Err(e) => return Err(e),
         };
         let permit = self
@@ -97,8 +92,15 @@ impl HumanBrowserServer {
                 }
                 let requested=after.clone();
                 let check=async {
-                    state.auth.inspect_session(&handle,&context).await.map_err(|e|if e==AuthError::Denied {StreamFailure::Session}else{StreamFailure::Unavailable})?;
-                    state.auth.scoped_panel_events(&handle,&project,Some(&requested),&context).await.map(|(_,events)|events).map_err(|e|match e {AuthError::Denied=>StreamFailure::Project,AuthError::Conflict=>StreamFailure::Gap,_=>StreamFailure::Unavailable})
+                    let session=async || state.auth.inspect_session(&handle,&context).await.map_err(|e|if e==AuthError::Denied {StreamFailure::Session}else{StreamFailure::Unavailable});
+                    session().await?;
+                    match state.auth.scoped_panel_events(&handle,&project,Some(&requested),&context).await {
+                        Ok((_,events))=>Ok(events),
+                        // The login may have ended since the check above; that is not a refused project.
+                        Err(AuthError::Denied)=>{session().await?;Err(StreamFailure::Project)}
+                        Err(AuthError::Conflict)=>Err(StreamFailure::Gap),
+                        Err(_)=>Err(StreamFailure::Unavailable),
+                    }
                 };
                 tokio::pin!(check);
                 let result=tokio::select! {

@@ -2,7 +2,16 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Trusted reverse proxy (2026-12-28; branch `feat/trusted-reverse-proxy`, not merged)
+## Revoked login during a project read (2026-12-28; branch `fix/revoked-session-stream`, not merged)
+
+Found through a red `main` run (`52318147025`, Firefox `open SSE revocation clears protected browser state`). The defect is older than the change that run tested.
+
+- Defect: the controller checks the login and the project in two transactions. A revocation between them was reported as a refused project. The panel then showed "Project access denied" and kept its signed-in frame instead of the sign-in page. No project data was shown.
+- After a refused project the controller now checks the login again and reports a lost login as such. This covers the event stream, the snapshot and the paged project lists.
+- A test revokes the login exactly between the two checks. The browser test is unchanged, without a retry or a longer timeout.
+- No migration or dependency change. Spend: none.
+
+## Trusted reverse proxy (2026-12-28; merged in PR #116 at `a633434`)
 
 The Owner approved [ADR 0052](../decisions/0052-trusted-reverse-proxy.md). For [#54](https://github.com/ygtdmr/rolvya/issues/54). It changes who may terminate TLS and which address the sign-in limits use, and needs the Owner's manual review.
 

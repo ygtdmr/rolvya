@@ -107,6 +107,19 @@ pub(super) async fn handle(
     }
 }
 impl HumanBrowserServer {
+    /// The answer when a project check refuses after a separate session check. The login
+    /// may have ended between the two; then this is a lost login, not a refused project.
+    pub(super) async fn project_denied(
+        &self,
+        h: &SessionHandle,
+        c: &BrowserContext,
+    ) -> Result<Response<Body>, AuthError> {
+        self.auth.inspect_session(h, c).await?;
+        Ok(json(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({"schema":1,"error":"project_access_denied"}),
+        ))
+    }
     fn flow(&self, cookies: &Cookies, now: i64) -> Result<([u8; 32], String), AuthError> {
         let value = cookies.get("__Host-rolvya-flow").ok_or(AuthError::Denied)?;
         let fields: Vec<_> = value.split('.').collect();
@@ -892,10 +905,7 @@ impl HumanBrowserServer {
                         .await
                     {
                         Ok(page) => Ok(json(StatusCode::OK, &page)),
-                        Err(AuthError::Denied) => Ok(json(
-                            StatusCode::FORBIDDEN,
-                            &serde_json::json!({"schema":1,"error":"project_access_denied"}),
-                        )),
+                        Err(AuthError::Denied) => self.project_denied(handle, context).await,
                         Err(e) => Err(e),
                     };
                 }
@@ -916,10 +926,7 @@ impl HumanBrowserServer {
                             &serde_json::to_value(snapshot).map_err(|_| AuthError::Storage)?,
                         )
                     }
-                    Err(AuthError::Denied) => json(
-                        StatusCode::FORBIDDEN,
-                        &serde_json::json!({"schema":1,"error":"project_access_denied"}),
-                    ),
+                    Err(AuthError::Denied) => self.project_denied(handle, context).await?,
                     Err(e) => return Err(e),
                 }
             }
