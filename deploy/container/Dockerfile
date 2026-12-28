@@ -1,7 +1,7 @@
 # Packs the sealed controller distribution. Nothing is compiled or downloaded
 # here: the build context is the distribution directory, see scripts/build-image.sh.
 # The installed acceptance journey runs in the same Debian release.
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS base
 
 # Root-owned and read-only, like the installation on a host. The systemd unit has
 # no use in a container.
