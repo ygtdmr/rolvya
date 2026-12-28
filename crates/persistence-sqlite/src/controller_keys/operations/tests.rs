@@ -77,6 +77,30 @@ fn unsafe_deployment_configuration_is_rejected_without_secret_diagnostics() {
     c.custody = c.assets.join("keys");
     assert_eq!(c.validate(), Err(OperationError::InvalidConfiguration));
 }
+#[test]
+fn a_reverse_proxy_is_named_by_exact_addresses() {
+    let with = |addresses: serde_json::Value| {
+        let mut c = serde_json::to_value(config()).unwrap();
+        c["reverse_proxy"] = serde_json::json!({"trusted_addresses":addresses});
+        serde_json::from_value::<DeploymentConfig>(c).is_ok_and(|c| c.validate().is_ok())
+    };
+    assert!(config().reverse_proxy.is_none());
+    assert!(with(serde_json::json!(["10.66.0.1"])));
+    assert!(with(serde_json::json!(["127.0.0.1", "fd00::1"])));
+    for wrong in [
+        serde_json::json!([]),
+        serde_json::json!(["0.0.0.0"]),
+        serde_json::json!(["::"]),
+        serde_json::json!(["10.66.0.0/24"]),
+        serde_json::json!(["255.255.255.255"]),
+        serde_json::json!(["224.0.0.1"]),
+        serde_json::json!(["::ffff:10.66.0.1"]),
+        serde_json::json!(["10.66.0.1", "10.66.0.1"]),
+        serde_json::json!(["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5"]),
+    ] {
+        assert!(!with(wrong.clone()), "{wrong}");
+    }
+}
 
 pub(in crate::controller_keys) fn checkpoint(stage: &str) {
     if std::env::var("ROLVYA_OPS_TEST_STOP").ok().as_deref() == Some(stage) {

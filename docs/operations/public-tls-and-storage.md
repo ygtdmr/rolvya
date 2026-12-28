@@ -30,7 +30,7 @@ Renewal deliberately restarts the service. The controller does not reload certif
 
 Any ACME client that produces PEM files works. These steps use certbot from the distribution's packages. It runs as root, outside the controller.
 
-1. Open TCP 80 for the HTTP-01 challenge only while certbot runs, or use a DNS-01 plugin instead. Open the controller's listener port, `8443` in the [example configuration](../../deploy/controller/deployment.example.json). The canonical origin must name the same port, for example `https://control.<owner-domain>:8443`.
+1. Open TCP 80 for the HTTP-01 challenge only while certbot runs, or use a DNS-01 plugin instead. Open the controller's listener port, `8443` in the [example configuration](../../deploy/controller/deployment.example.json). The canonical origin must name the port that browsers use, for example `https://control.<owner-domain>:8443`.
 2. Issue a certificate:
    ```sh
    certbot certonly --standalone -d control.<owner-domain> --key-type ecdsa
@@ -53,6 +53,64 @@ Any ACME client that produces PEM files works. These steps use certbot from the 
 6. Monitor `check-tls` daily. Alert when the command fails or when `remaining_seconds` falls below seven days: renewal should have happened long before. `renewal_due` only marks the last 30 days; with shorter certificate lifetimes it is true for most of a certificate's life, so do not alert on it alone.
 
 If a renewed certificate fails `check-tls`, for example because of a wrong name, a broken chain or a key mismatch, the hook restores the previous files, leaves the running service untouched and exits non-zero. Certbot then reports the failure. The old certificate keeps serving until it expires.
+
+## Behind a reverse proxy
+
+[ADR 0052](../decisions/0052-trusted-reverse-proxy.md) allows a proxy such as Caddy, nginx, Traefik or HAProxy to publish the panel on port 443. **The proxy host can then read passwords and sessions**, so use only a host you control. The public certificate belongs to the proxy; the steps above are not needed on the controller host.
+
+1. Connect both hosts over a private network or tunnel, and let the controller's firewall accept the listener port from the proxy only. The examples use `10.66.0.1` for the proxy and `10.66.0.2` for the controller.
+2. Create the certificate for the connection between them. `CA:FALSE` is required. The controller refuses a certificate that is valid for ten years or more:
+   ```sh
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1825 \
+     -subj /CN=control.<owner-domain> -addext subjectAltName=DNS:control.<owner-domain> \
+     -addext basicConstraints=critical,CA:FALSE -keyout private.pem -out rolvya.pem
+   openssl x509 -in rolvya.pem -outform DER -out leaf.der
+   openssl pkcs8 -topk8 -nocrypt -in private.pem -outform DER -out private.der
+   ```
+   Install both DER files for the service user with mode 0600 and delete `private.pem`. Copy only `rolvya.pem` to the proxy. Nothing renews this certificate: monitor `check-tls` and replace it on both hosts before it expires.
+3. Configure the controller. The origin is the address in the browser, without a port for 443:
+   ```json
+   "canonical_origin": "https://control.<owner-domain>",
+   "listen": "10.66.0.2:8443",
+   "certificate_chain": ["/etc/rolvya/tls/leaf.der"],
+   "reverse_proxy": { "trusted_addresses": ["10.66.0.1"] }
+   ```
+4. Configure the proxy. It must set `X-Forwarded-For` to the visitor's address alone, keep the original `Host`, verify the controller's certificate, and open a new connection for each request, because the controller closes idle ones after a few seconds.
+
+   Caddy:
+   ```
+   control.<owner-domain> {
+     reverse_proxy https://10.66.0.2:8443 {
+       header_up Host {http.request.hostport}
+       transport http {
+         tls_server_name control.<owner-domain>
+         tls_trust_pool file /etc/caddy/rolvya.pem
+         keepalive off
+       }
+     }
+   }
+   ```
+   nginx, inside the `server` block of the site. `$proxy_add_x_forwarded_for` does not work here, because it keeps what the visitor sent:
+   ```nginx
+   location / {
+     proxy_pass https://10.66.0.2:8443;
+     proxy_http_version 1.1;
+     proxy_buffering off;
+     proxy_ssl_verify on;
+     proxy_ssl_trusted_certificate /etc/nginx/rolvya.pem;
+     proxy_ssl_name control.<owner-domain>;
+     proxy_ssl_server_name on;
+     proxy_set_header Host $http_host;
+     proxy_set_header Connection "";
+     proxy_set_header X-Forwarded-For $remote_addr;
+     proxy_set_header X-Forwarded-Proto $scheme;
+   }
+   ```
+5. Check `https://control.<owner-domain>/health/live` through the proxy. The same request sent directly to the controller from another host must fail. A 401 through the proxy means that a forwarded header or `Host` is missing or wrong.
+
+If another proxy or CDN stands in front of this one, all visitors appear with its address and share their limits. That setup is not supported.
+
+Rehearsed on 2026-12-28 in containers with Caddy 2.11.9 and nginx 1.30.9. Traefik and HAProxy were not tried.
 
 ## Storage qualification
 

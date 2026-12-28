@@ -1,5 +1,6 @@
 //! Human-only HTTPS delivery. Trusted facts are minted by this TLS accept loop;
-//! no router, forwarded-header adapter or verifier override is publicly exposed.
+//! no router or verifier override is publicly exposed. Forwarded headers count only
+//! when the host configures a trusted reverse proxy (ADR 0052).
 use super::*;
 use axum::{
     body::Body,
@@ -15,6 +16,7 @@ mod events;
 mod infrastructure;
 mod plan;
 mod provider;
+mod proxy;
 mod repository;
 mod routes;
 mod server;

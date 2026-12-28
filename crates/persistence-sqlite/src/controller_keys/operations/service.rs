@@ -206,6 +206,10 @@ impl ControllerService {
         .await
         .map_err(|_| OperationError::Unavailable)?;
         let mut server = server;
+        if let Some(proxy) = &operator.config.reverse_proxy {
+            HumanBrowserServer::install_proxy(&mut server, proxy.trusted_addresses.clone())
+                .map_err(|_| OperationError::Unavailable)?;
+        }
         if let Some(archive) = operator.activity().await? {
             HumanBrowserServer::install_activity(&mut server, archive)
                 .map_err(|_| OperationError::Unavailable)?;
@@ -422,7 +426,12 @@ fn persistent_storage(config: &DeploymentConfig) -> Result<bool, OperationError>
 }
 fn tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationError> {
     let (chain, key, host) = tls_files(config)?;
-    ServerIdentity::from_der(chain, key, &host).map_err(|_| OperationError::Unauthorized)
+    if config.reverse_proxy.is_some() {
+        ServerIdentity::from_proxied_der(chain, key, &host)
+    } else {
+        ServerIdentity::from_der(chain, key, &host)
+    }
+    .map_err(|_| OperationError::Unauthorized)
 }
 /// The most certificates the controller serves, counted over all configured files.
 const MAX_CHAIN: usize = 8;

@@ -63,8 +63,12 @@ impl HostOperator {
         }
         let (chain, key, host) = service::tls_files(config)?;
         let chain_certificates = chain.len();
-        let until = ServerIdentity::public_validity(&chain, key, &host)
-            .map_err(|_| OperationError::Unauthorized)?;
+        let until = if config.reverse_proxy.is_some() {
+            ServerIdentity::proxied_validity(&chain, key, &host)
+        } else {
+            ServerIdentity::public_validity(&chain, key, &host)
+        }
+        .map_err(|_| OperationError::Unauthorized)?;
         let valid_until = i64::try_from(until).map_err(|_| OperationError::Integrity)?;
         let remaining_seconds = valid_until - now()?;
         Ok(TlsCheck {

@@ -85,9 +85,16 @@ fn challenge_kind(k: &str) -> Result<ChallengeKind, AuthError> {
 }
 pub(super) async fn handle(
     State(state): State<Arc<HumanBrowserServer>>,
-    Extension(channel): Extension<Channel>,
-    request: Request<Body>,
+    Extension(mut channel): Extension<Channel>,
+    mut request: Request<Body>,
 ) -> Response<Body> {
+    // A proxy may carry several visitors over one connection, so this is per request.
+    if let Some(proxy) = &state.proxy {
+        match proxy.visitor(request.headers_mut()) {
+            Ok(visitor) => channel.peer = visitor,
+            Err(e) => return failure(e),
+        }
+    }
     match tokio::time::timeout(
         std::time::Duration::from_secs(10),
         state.process(channel, request),
