@@ -195,7 +195,10 @@ test("installation bootstrap uses independently evidenced enrollment and exact h
     page.getByRole("heading", { name: "No project yet" }),
   ).toBeVisible();
   await expect(
-    page.getByText(/contact the instance administrator/),
+    page.getByText("Create your first project. You become its Owner."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "New project", exact: true }),
   ).toBeVisible();
   const status = await page.evaluate(async (approval) => {
     const session = await (
@@ -226,6 +229,21 @@ test("installation bootstrap uses independently evidenced enrollment and exact h
   await showHierarchy(page);
   await expect(
     page.getByText("Awaiting verification", { exact: true }).first(),
+  ).toBeVisible();
+  // The first human creates an empty project and lands in it (ADR 0054).
+  await page.getByRole("button", { name: /^Switch project/ }).click();
+  await page.getByRole("button", { name: "New project", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByLabel("Project name").fill("İlk proje");
+  expect(await axeViolations(page)).toEqual([]);
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(page).toHaveURL(/\/p\/prj-[a-f0-9]{32}\/projects$/);
+  await expect(
+    page.getByRole("button", { name: "Switch project: İlk proje" }),
+  ).toBeVisible();
+  await expect(page.getByText("Project access denied")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Request frozen plan" }),
   ).toBeVisible();
   await accountAction(page, "Sign out");
   await expect(
