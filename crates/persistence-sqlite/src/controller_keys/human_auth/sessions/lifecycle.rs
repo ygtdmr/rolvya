@@ -355,6 +355,7 @@ impl HumanAuth {
             (&f, now),
         )?;
         tx.commit().await?;
+        self.checkpoint(Checkpoint::AfterSessionInspection)?;
         Ok(m)
     }
     pub async fn renew_session(

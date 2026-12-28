@@ -2223,6 +2223,7 @@ async fn sigkill_at_seven_authoritative_boundaries_preserves_one_use_and_incompl
             }
             Checkpoint::BeforeSessionCommit
             | Checkpoint::AfterSessionCommit
+            | Checkpoint::AfterSessionInspection
             | Checkpoint::BeforeFactorCommit
             | Checkpoint::AfterFactorCommit
             | Checkpoint::BeforeOwnerCommit

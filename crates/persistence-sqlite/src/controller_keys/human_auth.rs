@@ -504,6 +504,7 @@ enum Checkpoint {
     AfterConsumptionCommit,
     BeforeSessionCommit,
     AfterSessionCommit,
+    AfterSessionInspection,
     BeforeFactorCommit,
     AfterFactorCommit,
     BeforeOwnerCommit,
