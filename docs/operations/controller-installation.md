@@ -16,6 +16,8 @@ Create private service-owned directories with mode 0700 for database, scratch, k
 
 Pin the complete audited browser build (the core shell files plus reviewed brand and locale files) with `rolvya-controller asset-digest /opt/rolvya/web`. Configure the canonical HTTPS origin and matching unprivileged listener port. Supply leaf/intermediate DER certificates and a matching DER private key. A `certificate_chain` file may hold several certificates back to back; at most eight are served in total. Production preparation verifies hostname, time validity and the public trust chain. No forwarded-header proxy trust is installed by default. Do not terminate TLS at an arbitrary proxy; the one supported way is a [trusted reverse proxy](public-tls-and-storage.md#behind-a-reverse-proxy) (ADR 0052). Issue and renew the public certificate, check renewed files with `check-tls` before a restart, and record storage evidence with `qualify-storage`, as described in [public TLS and qualified storage](public-tls-and-storage.md).
 
+The same distribution is also available as a [container image](container-image.md). On a small host prefer the package: it needs no Docker daemon.
+
 For a reviewed distribution, a host administrator installs the public executable/assets as root-owned read-only files, then provisions service-owned private state separately (replace the distribution path and complete account/configuration review first):
 
 ```sh

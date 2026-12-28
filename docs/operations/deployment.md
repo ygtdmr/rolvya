@@ -61,6 +61,8 @@ Control-plane idle/peak RAM and CPU, scheduler response time with large DAGs, co
 
 ## Open choices
 
-Cloud vendor, region, container or process model, networking/TLS ingress, single-node availability targets, deployment automation, schema migrations, backups, retention, rollout approval, monitoring stack and explicit disaster-recovery objectives.
+The process model is decided: one process from the package under systemd, or the same files as a [container image](container-image.md) ([ADR 0053](../decisions/0053-container-image.md)).
+
+Cloud vendor, region, networking/TLS ingress, single-node availability targets, deployment automation, schema migrations, backups, retention, rollout approval, monitoring stack and explicit disaster-recovery objectives.
 
 Related: [Rust + SQLite backend contract](../architecture/rust-sqlite-backend.md), [SQLite operations](sqlite-operations.md), [infrastructure alternatives](infrastructure-options.md), [workers](../architecture/workers.md), [data model](../architecture/data-model.md), [budget](../architecture/budget-costs.md), [security](../architecture/security.md).
