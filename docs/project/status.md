@@ -2,15 +2,24 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Project creation and first real installation (2026-12-28; branch `feat/project-creation`, not merged)
+## Backup copies outside the host (2026-12-28; branch `feat/offsite-backup`, not merged)
 
-[ADR 0054](../decisions/0054-project-creation.md) is proposed and needs the Owner's manual review: it adds a browser write that creates project ownership.
+First part of [#56](https://github.com/ygtdmr/rolvya/issues/56). [ADR 0055](../decisions/0055-offsite-backup-copies.md) is proposed and needs the Owner's manual review: it adds an outgoing connection and stored credentials.
+
+- With an `offsite_backup` section, `serve` copies the newest encrypted backups to one S3-compatible bucket, reads each back and records it (migration `0033_backup_copies.sql`). It never deletes or replaces an object. Without the section nothing changes.
+- New host commands: `offsite-copy`, `offsite-list` and `offsite-fetch`. The last two work on a new host without a database. `readiness` reports `offsite_backup`.
+- Tested against an in-process fixture, AWS's published signature example and, once by hand, a local S3-compatible server (Versity S3 Gateway 1.12.0). **No real provider was used yet.**
+- Still open in #56: a real bucket, the restore drill with measured times, custody of the keys outside the host, and the release of the restore hold after reconciliation. Spend: none.
+
+## Project creation and first real installation (2026-12-28; merged in PR #120 at `ef8a6cb`)
+
+[ADR 0054](../decisions/0054-project-creation.md) was approved by the Owner's merge. It adds a browser write that creates project ownership.
 
 - The installation's first human can create a project in the panel and becomes its Owner. Others are refused. The project starts without plan, budget, connections or workers.
 - Migration `0032_project_profiles.sql` stores the project name. The panel shows a creation form in the project switcher and on the empty start page, in all eight languages.
 - This closes the recorded finding that production cannot create a project. The production planner is still closed, so a new project cannot get a plan there yet.
 - Evidence for [#54](https://github.com/ygtdmr/rolvya/issues/54): the package of `06429ca` was installed on a real 512 MB host with the systemd unit. It is reached only through nginx on a second host over a private tunnel, with a CDN in front of nginx. Verified: package digest, `check-tls`, `qualify-storage`, an encrypted backup before and after enrollment, sign-in by the Owner, `401` without a login, refusal of requests that bypass the proxy, and a reboot after which the service returned by itself. The service used 22 MB, 35 MB at most.
-- Not verified there: a restore, an off-host backup, a public certificate in the controller (the proxy holds it), and the event stream through the proxy. No worker ran and nothing was billed.
+- Not verified there: a restore, an off-host backup, a public certificate in the controller (the proxy holds it), and the event stream through the proxy. The host now runs `ef8a6cb`, and the Owner created its first project in the panel. No worker ran and nothing was billed.
 
 ## Container image (2026-12-28; merged in PR #118 at `06429ca`)
 

@@ -1,6 +1,6 @@
 # ADR 0054 — Creating a project in the panel
 
-Status: **Proposed 2026-12-28; implemented on a branch; approved when the Owner merges it**
+Status: **Approved** by the Owner's merge of PR #120 (2026-12-28)
 Date: 2026-12-28
 Owner instruction: The Owner asked for project creation after the first installed controller had no way to create one. Who may create a project, and the details below, were chosen during implementation.
 

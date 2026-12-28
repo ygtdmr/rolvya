@@ -1,6 +1,6 @@
 # Controller installation and recovery
 
-G1-10 implements `apps/controller` and `controller_keys::operations`. This is a direct-TLS human-panel service, not a paid execution launcher. Real first-human evidence, public PKI, a qualified mail provider, independent off-host storage and external-effect reconciliation remain operational prerequisites. Private TLS/identity/mail fixtures do not qualify those prerequisites.
+G1-10 implements `apps/controller` and `controller_keys::operations`. This is a direct-TLS human-panel service, not a paid execution launcher. Real first-human evidence, public PKI, a qualified mail provider, independent off-host key custody and external-effect reconciliation remain operational prerequisites. Private TLS/identity/mail fixtures do not qualify those prerequisites.
 
 ## Build and install
 
@@ -33,7 +33,7 @@ Provision the completed configuration and referenced TLS/enrollment files with s
 
 Run host commands as the dedicated identity through protected administrative access. No setup HTTP route exists. `inspect CONFIG` opens/inspects the host installation; on genuinely empty database/custody directories the host tool may create the initial database. `serve` never creates or upgrades it. `prepare-setup CONFIG` records a ten-minute installation/UID/request-bound approval. Review its nonsecret payload and commitment; deliver the exact `{ "request": "…", "sha256": "…" }` via a restricted input descriptor to `initialize CONFIG`. No key is printed. Repeated, ambiguous or interrupted setup must be investigated; never delete evidence to force fresh eligibility.
 
-Normal `serve CONFIG` only loads the existing current schema and matching key. Missing keys are errors, not regeneration instructions. Before a reviewed upgrade, stop the service, verify backups and run explicit `migrate CONFIG`; unknown versions/checksums fail. The next schema is 0023; published 0001–0022 remain unchanged.
+Normal `serve CONFIG` only loads the existing current schema and matching key. Missing keys are errors, not regeneration instructions. Before a reviewed upgrade, stop the service, verify backups and run explicit `migrate CONFIG`; unknown versions/checksums fail. Published migrations never change; each upgrade only adds new ones.
 
 ## First human and initial project binding
 
@@ -101,9 +101,39 @@ Backup envelopes use existing XChaCha20-Poly1305 with a distinct 256-bit backup 
 
 Since format version 2 (`ROLVYAOP2`) the payload is split into 256 KiB chunks with the STREAM construction: each chunk has its own authentication tag, and its nonce holds 19 random bytes, the chunk number and a mark for the last chunk. A reordered, repeated, missing, foreign or appended chunk and a truncated file are refused. A restore authenticates the whole envelope before its first write, then reads it again and requires the same SHA-256. Version 1 envelopes, one authenticated message, stay readable but need memory for the whole database while they are read. Earlier controllers cannot read version 2.
 
-Destination readback, authenticated decryption and SHA-256 verification precede the durable successful receipt. The filesystem destination uses exclusive staged publication and fsync; this is not independently protected off-host storage. No external object provider or upload is claimed. Internal artifacts reside in SQLite; external Git/provider resources are represented by identity records, not backed-up remote content.
+Destination readback, authenticated decryption and SHA-256 verification precede the durable successful receipt. The filesystem destination uses exclusive staged publication and fsync; this is not independently protected off-host storage. A copy outside this host needs the [optional section below](#copies-outside-this-host). Internal artifacts reside in SQLite; external Git/provider resources are represented by identity records, not backed-up remote content.
 
 `retention CONFIG` (also run by `serve` every minute) reads stored points only when one is due for deletion. It retains every frequent point of the last 24 hours, then the newest one of each hour until seven days, and daily points for thirty days, preserving at least one verified usable point in each class. It verifies the replacement before deleting an older point. Cleanup intent precedes unlink, final receipt follows directory fsync; restart may complete this exact recorded cleanup. Corruption blocks deletion. Filesystem publication and SQLite commit are separate boundaries, not a distributed atomic transaction.
+
+## Copies outside this host
+
+Without the `offsite_backup` section every backup stays on this host, and losing its disk loses them all. The section names one bucket of an S3-compatible service ([ADR 0055](../decisions/0055-offsite-backup-copies.md)):
+
+```json
+"offsite_backup": { "endpoint": "https://ACCOUNT.r2.cloudflarestorage.com", "region": "auto", "bucket": "BUCKET", "credential_file": "/etc/rolvya/offsite.json" }
+```
+
+`credential_file` is owned by the service identity with mode 0600 and holds `{ "access_key_id": "…", "secret_access_key": "…" }`. Prepare the bucket first:
+
+- Keep it private. Give the credentials read and write access to this bucket only.
+- Add lifecycle rules: delete objects under `frequent/` after 8 days and under `daily/` after 31 days. The controller deletes nothing there, so without these rules the bucket grows forever.
+- Add a retention lock if the service has one: 7 days for `frequent/` and 30 days for `daily/`. Then stolen credentials cannot remove these copies.
+
+Then run `migrate CONFIG` (forward migration 0033), `offsite-copy CONFIG` for a first check, and start the service. `serve` looks every minute for new points. `readiness CONFIG` reports `offsite_backup` as `not_configured`, `never`, `recent` or `stale`; `stale` means that a point is older than 15 minutes and still has no copy. `Unauthorized` in the log means wrong credentials, missing permission or a wrong clock on this host.
+
+Every new point is uploaded once and downloaded once for the check. At most 97 points a day are created, so a 2 MB database moves up to about 200 MB a day in each direction and stores up to about 1.6 GB. Check the prices of the service, also for downloads and requests.
+
+The bucket never holds a key. Keep a copy of the **backup key**, the **recovery kit** and the **recovery secret** outside this host too, or the copies cannot be opened. Keep them apart from the bucket and its credentials.
+
+To restore on a new host, install the controller with the configuration, the backup key and bucket credentials, then:
+
+```sh
+rolvya-controller offsite-list CONFIG
+rolvya-controller offsite-fetch CONFIG BACKUP_ID NEW_PRIVATE_DIRECTORY
+rolvya-controller restore-db CONFIG NEW_PRIVATE_DIRECTORY BACKUP_ID
+```
+
+The first two need no database. `offsite-fetch` authenticates the whole download with the backup key and removes it when that fails. Continue with `recover-key` as described [below](#separate-emergency-kit-and-isolated-restore). For a restore drill, use credentials that can only read, or remove the section before the drill host runs `serve`: otherwise it uploads its own backups to the same bucket.
 
 ## Small hosts
 

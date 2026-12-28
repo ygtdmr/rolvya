@@ -76,6 +76,9 @@ pub struct DeploymentConfig {
     /// Absent: browsers connect directly and every forwarded header is refused.
     #[serde(default)]
     pub reverse_proxy: Option<ReverseProxy>,
+    /// ADR 0055. Absent: backups stay on this host only.
+    #[serde(default)]
+    pub offsite_backup: Option<OffsiteConfig>,
     /// RC-04 offline-validation marker. The field exists only in the offline
     /// build; the production parser rejects it as an unknown field.
     #[cfg(feature = "offline-validation")]
@@ -145,6 +148,7 @@ impl DeploymentConfig {
                 || self.support_url.is_some()
                 || self.github.is_some()
                 || self.reverse_proxy.is_some()
+                || self.offsite_backup.is_some()
             {
                 return Err(invalid);
             }
@@ -220,6 +224,12 @@ impl DeploymentConfig {
                 if !normalized(path) || dirs.iter().any(|d| path.starts_with(d)) {
                     return Err(invalid);
                 }
+            }
+        }
+        if let Some(offsite) = &self.offsite_backup {
+            offsite.validate()?;
+            if dirs.iter().any(|d| offsite.credential_file.starts_with(d)) {
+                return Err(invalid);
             }
         }
         #[cfg(feature = "offline-validation")]

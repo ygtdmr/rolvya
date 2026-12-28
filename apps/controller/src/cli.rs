@@ -183,6 +183,23 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             Err(OperationError::UnsafeFilesystem)
         };
     }
+    // ADR 0055: usable on a new host, before any controller database exists.
+    if command == "offsite-list" && args.len() == 2 {
+        println!(
+            "{}",
+            serde_json::to_string(&HostOperator::list_offsite(&config).await?)
+                .map_err(|_| OperationError::Integrity)?
+        );
+        return Ok(());
+    }
+    if command == "offsite-fetch" && args.len() == 4 {
+        let point = HostOperator::fetch_offsite(&config, &args[2], Path::new(&args[3])).await?;
+        println!(
+            "{}",
+            serde_json::to_string(&point).map_err(|_| OperationError::Integrity)?
+        );
+        return Ok(());
+    }
     let op = HostOperator::open(config).await?;
     let result = match (command, args.len()) {
         ("inspect", 2) => {
@@ -458,6 +475,15 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             } else {
                 Ok(())
             }
+        }
+        // ADR 0055: what `serve` does every minute, for the first check of a new bucket.
+        ("offsite-copy", 2) => {
+            println!(
+                "{}",
+                serde_json::to_string(&op.copy_offsite().await?)
+                    .map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
         }
         ("retention", 2) => {
             println!("{}", op.retain_backups().await?);

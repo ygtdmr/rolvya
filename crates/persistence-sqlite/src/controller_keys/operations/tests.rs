@@ -9,6 +9,7 @@ mod host_checks;
 mod migration;
 #[cfg(feature = "offline-validation")]
 mod offline;
+mod offsite;
 mod plan;
 mod rotation;
 mod schedule;

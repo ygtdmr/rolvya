@@ -32,6 +32,8 @@ pub struct Readiness {
     pub browser_https_ready: bool,
     pub email_delivery_available: bool,
     pub backup_verified: bool,
+    /// `not_configured`, `never`, `stale` or `recent`. Recorded copies, not a new check.
+    pub offsite_backup: &'static str,
     pub restore_last_verified: bool,
     pub external_reconciliation_required: bool,
     pub worker_infrastructure_qualified: bool,
@@ -272,6 +274,12 @@ impl ControllerService {
             .map(|fleet| tokio::spawn(fleet.run(stop.subscribe())));
         let operator = std::sync::Arc::new(self.operator);
         let backups = operator.clone();
+        // Separate from local backups, so that a slow or failing network cannot delay them.
+        let mut offsite = operator
+            .config
+            .offsite_backup
+            .is_some()
+            .then(|| tokio::spawn(copy_offsite(operator.clone(), stop.subscribe())));
         let background = tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(60));
             loop {
@@ -305,6 +313,15 @@ impl ControllerService {
         {
             fleet.abort();
             let _ = fleet.await;
+        }
+        // A copy is recorded only after its readback, so an aborted one is repeated later.
+        if let Some(offsite) = &mut offsite
+            && tokio::time::timeout(Duration::from_secs(5), &mut *offsite)
+                .await
+                .is_err()
+        {
+            offsite.abort();
+            let _ = offsite.await;
         }
         let mut background = background;
         if tokio::time::timeout(Duration::from_secs(15), &mut background)
@@ -359,6 +376,32 @@ impl ControllerService {
         .await
     }
 }
+/// Copies new recovery points off this host. After a failure it waits 1, 2, 4 and 8 minutes,
+/// then 15, the interval at which new points appear.
+async fn copy_offsite(
+    operator: std::sync::Arc<HostOperator>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut failures = 0u32;
+    loop {
+        let minutes = match failures {
+            0 | 1 => 1,
+            2..=4 => 1 << (failures - 1),
+            _ => 15,
+        };
+        tokio::select! {
+            _ = stopped.changed() => return,
+            _ = tokio::time::sleep(Duration::from_secs(60 * minutes)) => {}
+        }
+        match operator.copy_offsite().await {
+            Ok(_) => failures = 0,
+            Err(e) => {
+                failures += 1;
+                eprintln!("controller off-host backup copy failed: {e}");
+            }
+        }
+    }
+}
 impl HostOperator {
     pub async fn readiness(&self) -> Result<Readiness, OperationError> {
         self.config.validate_host()?;
@@ -393,6 +436,7 @@ async fn readiness(op: &HostOperator) -> Result<Readiness, OperationError> {
         browser_https_ready: false,
         email_delivery_available: false,
         backup_verified: backup,
+        offsite_backup: op.offsite_state().await?,
         restore_last_verified: restore_verified,
         external_reconciliation_required: restored,
         worker_infrastructure_qualified: false,

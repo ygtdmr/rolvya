@@ -82,6 +82,6 @@ Before declaring recovery successful, produce: incident ID, triggering symptoms,
 
 ## Open decisions
 
-Remaining deployment qualifications include authorized off-host storage, object-storage versioning, warm standby, approved RPO/RTO, restore test frequency, legal retention and secondary-region costs. G1-10 implements the bounded local snapshot/encryption/kit/restore foundation; no live recovery service is claimed.
+[ADR 0055](../decisions/0055-offsite-backup-copies.md) adds verified copies in an S3-compatible bucket. Remaining deployment qualifications include a qualified storage provider, object-storage versioning, warm standby, approved RPO/RTO, restore test frequency, legal retention and secondary-region costs. G1-10 implements the bounded local snapshot/encryption/kit/restore foundation; no live recovery service is claimed.
 
 Related: [deployment](deployment.md), [runbooks](runbooks.md), [data model](../architecture/data-model.md), [failure recovery](../architecture/failure-recovery.md), [budget](../architecture/budget-costs.md), [secrets](secrets.md).
