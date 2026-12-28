@@ -78,6 +78,10 @@ impl FilesystemDestination {
             directory: PrivateDirectory::open(path)?,
         })
     }
+    pub(super) fn file(&self, id: &str) -> Result<std::fs::File, OperationError> {
+        self.directory
+            .open_file(&filename(id)?, envelope::MAX_ENVELOPE)
+    }
 }
 fn filename(id: &str) -> Result<String, OperationError> {
     if !config::digest(id) {
@@ -99,12 +103,7 @@ impl BackupDestination for FilesystemDestination {
         Box::pin(async move { self.directory.publish_from(&filename(id)?, content) })
     }
     fn get<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, Box<dyn Read + Send>> {
-        Box::pin(async move {
-            let file = self
-                .directory
-                .open_file(&filename(id)?, envelope::MAX_ENVELOPE)?;
-            Ok(Box::new(file) as Box<dyn Read + Send>)
-        })
+        Box::pin(async move { Ok(Box::new(self.file(id)?) as Box<dyn Read + Send>) })
     }
     fn delete<'a>(&'a self, id: &'a str) -> DestinationFuture<'a, ()> {
         Box::pin(async move { self.directory.remove(&filename(id)?) })
@@ -192,10 +191,11 @@ const DAY_SECONDS: i64 = 86400;
 const HOUR_SECONDS: i64 = 3600;
 /// Tables that change without any change worth a new recovery point: the control loop's
 /// liveness and the record of the backups themselves. Operation events are compared by kind.
-const BACKUP_BOOKKEEPING: [&str; 4] = [
+const BACKUP_BOOKKEEPING: [&str; 5] = [
     "controller_runtime_heartbeat",
     "controller_backup_points",
     "controller_backup_check",
+    "controller_backup_copies",
     "controller_operation_events",
 ];
 /// The newest recorded point of any class at this destination.
@@ -208,8 +208,20 @@ async fn newest_point(
         .fetch_optional(&store.pool)
         .await?)
 }
+/// The newest point of one class that retention has not removed.
+pub(super) async fn newest_unretired(
+    store: &PlanStore,
+    destination: &impl BackupDestination,
+    class: BackupClass,
+) -> Result<Option<sqlx::sqlite::SqliteRow>, OperationError> {
+    Ok(sqlx::query("SELECT * FROM controller_backup_points b WHERE class=? AND destination=? AND NOT EXISTS(SELECT 1 FROM controller_operation_events e WHERE e.request_id=b.request_id AND e.kind='backup_retired') ORDER BY recorded_at DESC,request_id DESC LIMIT 1")
+        .bind(class.name())
+        .bind(destination.identity())
+        .fetch_optional(&store.pool)
+        .await?)
+}
 /// Reads the point a row records and requires it to be exactly that point.
-async fn recorded_point(
+pub(super) async fn recorded_point(
     destination: &FilesystemDestination,
     key: &BackupKey,
     class: BackupClass,

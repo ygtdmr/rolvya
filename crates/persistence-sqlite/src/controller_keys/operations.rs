@@ -15,6 +15,7 @@ mod github_intake;
 mod host_checks;
 #[cfg(feature = "offline-validation")]
 mod offline;
+mod offsite;
 pub(crate) mod operator;
 mod qualification;
 mod recovery;
@@ -29,6 +30,7 @@ pub use backup::{
 pub use config::{ActivityConfig, ActivityTarget, DeploymentConfig, ReverseProxy};
 pub use github_intake::{GitHubAppIntake, GitHubAppReferences, StoredVersions};
 pub use host_checks::{DirectoryCheck, SqliteCheck, StorageCheck, TlsCheck};
+pub use offsite::{OffsiteConfig, OffsitePoint, OffsiteReceipt};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};
 pub use recovery::RestoreReceipt;
 pub use rotation::{RotationReceipt, RotationStep};

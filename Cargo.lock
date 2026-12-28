@@ -1805,6 +1805,7 @@ dependencies = [
  "aws-sdk-ecs",
  "aws-sdk-secretsmanager",
  "aws-sdk-sts",
+ "aws-sigv4",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
  "axum",
