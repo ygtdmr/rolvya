@@ -1,6 +1,6 @@
 # ADR 0055 — Copies of backups outside the controller host
 
-Status: **Proposed** — approved when the Owner merges it
+Status: **Approved** by the Owner's merge of PR #121 (2026-12-29); point 8 was requested by the Owner on 2026-12-29
 Date: 2026-12-28
 
 ## Context
@@ -16,6 +16,7 @@ Date: 2026-12-28
 5. **The credentials are a private file on the host**, not a Secret Broker record: a new host needs them before it has a database.
 6. **The bucket receives ciphertext only.** The backup key, the controller key and the recovery kit are never uploaded.
 7. **Configuring a bucket is the administrator's authorization to use it.** Without the section there is no client. The controller cannot see the provider's prices, so it enforces no spending limit here; the operations guide states the expected volume.
+8. **The administrator chooses where backups are kept:** on this host only (no section), on both (default with a section), or outside only (`"keep_local": false`). In the last case a backup is still written here first and removed after its copy was read back and recorded. A point without a copy stays here for its normal period, so an outage loses nothing.
 
 `aws-sigv4`, already in the dependency tree through the AWS SDK, signs the requests. The full S3 SDK is not added: the adapter needs three request types.
 
@@ -23,6 +24,8 @@ Date: 2026-12-28
 
 - Without new daily points, the lifecycle rule eventually removes every remote copy. `readiness` reports `stale` when a point stays uncopied for longer than 15 minutes, but nothing sends an alert yet.
 - A provider must support `If-None-Match: *` on uploads and must verify `x-amz-content-sha256`. Otherwise uploads fail instead of overwriting.
+- With outside-only backups, recovery always needs the network, the bucket credentials and the provider. The check for changes then trusts the recorded copy and does not download it again.
+- Turning local copies off removes the local points that are already copied. Older points without a copy expire normally.
 - One bucket is supported. A second destination needs a further change.
 - The provider sees object names (class, time, random backup ID), sizes and access times.
 

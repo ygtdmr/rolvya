@@ -113,6 +113,16 @@ Without the `offsite_backup` section every backup stays on this host, and losing
 "offsite_backup": { "endpoint": "https://ACCOUNT.r2.cloudflarestorage.com", "region": "auto", "bucket": "BUCKET", "credential_file": "/etc/rolvya/offsite.json" }
 ```
 
+Choose where backups are kept:
+
+| Kept | Configuration |
+| --- | --- |
+| On this host only | no `offsite_backup` section |
+| On this host and in the bucket | the section as shown; recommended |
+| In the bucket only | the section with `"keep_local": false` |
+
+In the last case a backup is still written to `backup_destination` first and removed within about a minute after its copy was verified. While the bucket cannot be reached, backups stay here for their normal period. Recovery then always needs the network and the bucket, and `restore-db` needs `offsite-fetch` first.
+
 `credential_file` is owned by the service identity with mode 0600 and holds `{ "access_key_id": "…", "secret_access_key": "…" }`. Prepare the bucket first:
 
 - Keep it private. Give the credentials read and write access to this bucket only.

@@ -2,9 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Backup copies outside the host (2026-12-28; branch `feat/offsite-backup`, not merged)
+## Choice of backup location (2026-12-29; branch `feat/remote-only-backups`, not merged)
 
-First part of [#56](https://github.com/ygtdmr/rolvya/issues/56). [ADR 0055](../decisions/0055-offsite-backup-copies.md) is proposed and needs the Owner's manual review: it adds an outgoing connection and stored credentials.
+Requested by the Owner; second part of [#56](https://github.com/ygtdmr/rolvya/issues/56) and point 8 of [ADR 0055](../decisions/0055-offsite-backup-copies.md).
+
+- Backups can be kept on the host, in the bucket, or in both. `"keep_local": false` removes a local backup after its copy was verified and recorded. The default keeps both. There is no panel setting; it is host configuration.
+- Fix: a bucket with a retention lock may answer a repeated upload with `409` instead of `412` (documented by Cloudflare R2). The copy was then reported as failed although the object was stored. It is now read back and compared, as after `412`.
+- No migration. Not tested against a real provider. Spend: none.
+
+## Backup copies outside the host (2026-12-28; merged in PR #121 at `7e3bafb`)
+
+First part of [#56](https://github.com/ygtdmr/rolvya/issues/56). [ADR 0055](../decisions/0055-offsite-backup-copies.md) was approved by the Owner's merge. It adds an outgoing connection and stored credentials.
 
 - With an `offsite_backup` section, `serve` copies the newest encrypted backups to one S3-compatible bucket, reads each back and records it (migration `0033_backup_copies.sql`). It never deletes or replaces an object. Without the section nothing changes.
 - New host commands: `offsite-copy`, `offsite-list` and `offsite-fetch`. The last two work on a new host without a database. `readiness` reports `offsite_backup`.
