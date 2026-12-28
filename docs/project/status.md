@@ -2,6 +2,16 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## Trusted reverse proxy (2026-12-28; branch `feat/trusted-reverse-proxy`, not merged)
+
+The Owner approved [ADR 0052](../decisions/0052-trusted-reverse-proxy.md). For [#54](https://github.com/ygtdmr/rolvya/issues/54). It changes who may terminate TLS and which address the sign-in limits use, and needs the Owner's manual review.
+
+- `reverse_proxy.trusted_addresses` is off by default. While it is set, only those addresses reach the browser listener, and each request must name exactly one visitor.
+- The connection between proxy and controller stays TLS and may use a private certificate, which `check-tls` also checks.
+- The proxy host can read passwords and sessions. The Owner accepted this.
+- Rehearsed with Caddy 2.11.9 and nginx 1.30.9 in containers; not on a real host. A long-lived event stream through a proxy was not tested.
+- No migration or dependency change. Spend: none.
+
 ## Approval presses during a pause are answered (2026-12-27; branch `fix/paused-command-feedback`, not merged)
 
 For [#92](https://github.com/ygtdmr/rolvya/issues/92). It changes the browser side of the budget approval, not server authority.

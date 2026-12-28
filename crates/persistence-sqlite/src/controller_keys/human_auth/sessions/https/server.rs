@@ -15,6 +15,7 @@ pub struct HumanBrowserServer {
     pub(super) auth: Arc<HumanAuth>,
     pub(super) authority: Arc<RequestAuthority>,
     identity: ServerIdentity,
+    pub(super) proxy: Option<super::proxy::TrustedProxy>,
     pub(super) expected: String,
     pub(super) assets: BrowserAssets,
     pub(super) support_url: Option<String>,
@@ -79,6 +80,17 @@ impl HumanBrowserServer {
             .planning = planning;
         Ok(())
     }
+    /// ADR 0052: accepts connections from these proxy addresses only, and takes the
+    /// visitor's address from them. Without this call no forwarded header is accepted.
+    pub(in crate::controller_keys) fn install_proxy(
+        server: &mut Arc<Self>,
+        addresses: Vec<std::net::IpAddr>,
+    ) -> Result<(), AuthError> {
+        let server = Arc::get_mut(server).ok_or(AuthError::Unavailable)?;
+        let proxy = super::proxy::TrustedProxy::new(addresses, &server.expected)?;
+        server.proxy = Some(proxy);
+        Ok(())
+    }
     /// Read and verification side of the configured activity archive.
     pub(in crate::controller_keys) fn install_activity(
         server: &mut Arc<Self>,
@@ -127,6 +139,7 @@ impl HumanBrowserServer {
             auth: Arc::new(auth),
             authority,
             identity,
+            proxy: None,
             expected: canonical_origin.to_owned(),
             assets,
             support_url: None,
@@ -138,7 +151,7 @@ impl HumanBrowserServer {
         }))
     }
     /// Only accepted rustls connections reach the private Axum router. Forwarded
-    /// transport/identity headers are unsupported and rejected, not trusted.
+    /// transport/identity headers are rejected unless a trusted proxy is configured.
     pub async fn serve(
         self: Arc<Self>,
         listener: TcpListener,
@@ -155,6 +168,8 @@ impl HumanBrowserServer {
                 Some(_)=tasks.join_next(),if !tasks.is_empty()=>{},
                 incoming=listener.accept(),if tasks.len()<64=>{
                     let (socket,peer)=incoming.map_err(|_|AuthError::Unavailable)?;
+                    // Before TLS and without a connection slot: strangers cost nothing.
+                    if self.proxy.as_ref().is_some_and(|p| !p.trusts(peer.ip())) {continue}
                     let Ok(permit)=connections.clone().try_acquire_owned() else {continue};
                     let state=self.clone();let acceptor=acceptor.clone();let mut stopping=stopped.clone();
                     tasks.spawn(async move {

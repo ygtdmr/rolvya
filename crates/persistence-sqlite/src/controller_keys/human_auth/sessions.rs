@@ -235,7 +235,8 @@ enum Method {
     Post,
 }
 /// Facts must come from the controller's trusted TLS/HTTP adapter, not caller
-/// booleans or X-Forwarded-For. The private HTTPS accept loop establishes them.
+/// booleans. The private HTTPS accept loop establishes them; X-Forwarded-For counts only
+/// from the configured reverse proxy (ADR 0052).
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct BrowserFacts {
     secure: bool,

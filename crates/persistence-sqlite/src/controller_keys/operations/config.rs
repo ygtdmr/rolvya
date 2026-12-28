@@ -24,6 +24,29 @@ pub struct ActivityTarget {
 }
 /// More targets are not needed by any approved scenario.
 const MAX_ACTIVITY_TARGETS: usize = 8;
+/// ADR 0052: the only hosts that may connect to the browser listener, and whose
+/// `X-Forwarded-*` headers are believed. They terminate the visitor's TLS.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReverseProxy {
+    /// Exact addresses, as this host sees them. Ranges are not supported.
+    pub trusted_addresses: Vec<std::net::IpAddr>,
+}
+const MAX_TRUSTED_ADDRESSES: usize = 4;
+impl ReverseProxy {
+    fn valid(&self) -> bool {
+        let unique: std::collections::BTreeSet<_> = self.trusted_addresses.iter().collect();
+        (1..=MAX_TRUSTED_ADDRESSES).contains(&self.trusted_addresses.len())
+            && unique.len() == self.trusted_addresses.len()
+            && self.trusted_addresses.iter().all(|a| {
+                !a.is_unspecified()
+                    && !a.is_multicast()
+                    && *a != std::net::Ipv4Addr::BROADCAST
+                    // An IPv4-mapped IPv6 address must be written as IPv4.
+                    && a.to_canonical() == *a
+            })
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentConfig {
@@ -50,6 +73,9 @@ pub struct DeploymentConfig {
     /// Absent: this controller has no GitHub client.
     #[serde(default)]
     pub github: Option<crate::controller_keys::github_app::GitHubAccess>,
+    /// Absent: browsers connect directly and every forwarded header is refused.
+    #[serde(default)]
+    pub reverse_proxy: Option<ReverseProxy>,
     /// RC-04 offline-validation marker. The field exists only in the offline
     /// build; the production parser rejects it as an unknown field.
     #[cfg(feature = "offline-validation")]
@@ -118,9 +144,13 @@ impl DeploymentConfig {
                 || self.email.is_some()
                 || self.support_url.is_some()
                 || self.github.is_some()
+                || self.reverse_proxy.is_some()
             {
                 return Err(invalid);
             }
+        }
+        if self.reverse_proxy.as_ref().is_some_and(|p| !p.valid()) {
+            return Err(invalid);
         }
         if let Some(github) = &self.github {
             github.validate().map_err(|_| invalid)?;

@@ -14,6 +14,14 @@ pub struct ServerIdentity {
 fn roots() -> RootCertStore {
     RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
 }
+fn own_root(chain: &[CertificateDer<'static>]) -> Result<RootCertStore, ErrorCode> {
+    let mut roots = RootCertStore::empty();
+    let last = chain.last().ok_or(ErrorCode::InvalidProtocol)?;
+    roots
+        .add(last.clone())
+        .map_err(|_| ErrorCode::InvalidProtocol)?;
+    Ok(roots)
+}
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(crate::tls_provider())
 }
@@ -42,6 +50,26 @@ impl ServerIdentity {
         name: &str,
     ) -> Result<u64, ErrorCode> {
         checked_validity(roots(), chain, key, name, now()?)
+    }
+    /// ADR 0052: the identity shown only to a trusted reverse proxy, which is configured to
+    /// trust exactly this certificate. Browsers never see it, so it may come from the host
+    /// itself. Name, dates, chain and key are checked as for a public one, with the last
+    /// configured certificate as the root.
+    pub fn from_proxied_der(
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+        name: &str,
+    ) -> Result<Self, ErrorCode> {
+        public_validity_with(own_root(&chain)?, &chain, name, now()?)?;
+        Self::build(chain, key)
+    }
+    /// [`Self::public_validity`] for the chain of [`Self::from_proxied_der`].
+    pub fn proxied_validity(
+        chain: &[CertificateDer<'static>],
+        key: PrivateKeyDer<'static>,
+        name: &str,
+    ) -> Result<u64, ErrorCode> {
+        checked_validity(own_root(chain)?, chain, key, name, now()?)
     }
     fn build(
         chain: Vec<CertificateDer<'static>>,
@@ -236,6 +264,29 @@ mod validity_tests {
         assert_eq!(validity(&chain, "letsencrypt.org"), Ok(leaf_expiry));
         assert!(validity(&chain, "control.example.org").is_err());
         assert!(validity(&chain[..1], "letsencrypt.org").is_err());
+    }
+    #[test]
+    fn a_proxied_identity_may_be_private_but_not_wrong_or_expired() {
+        let issue = |name: &str, until: i32| {
+            let mut p = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+            p.not_before = rcgen::date_time_ymd(2020, 1, 1);
+            p.not_after = rcgen::date_time_ymd(until, 1, 1);
+            let key = rcgen::KeyPair::generate().unwrap();
+            let chain = vec![p.self_signed(&key).unwrap().der().clone()];
+            let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
+            (chain, PrivateKeyDer::from(key))
+        };
+        let name = "control.example.org";
+        let (chain, key) = issue(name, 2030);
+        assert!(ServerIdentity::from_der(chain.clone(), key.clone_key(), name).is_err());
+        assert!(ServerIdentity::from_proxied_der(chain.clone(), key.clone_key(), name).is_ok());
+        assert!(ServerIdentity::proxied_validity(&chain, key.clone_key(), name).is_ok());
+        assert!(ServerIdentity::from_proxied_der(chain.clone(), key, "other.example.org").is_err());
+        let (expired, expired_key) = issue(name, 2021);
+        assert!(ServerIdentity::from_proxied_der(expired, expired_key, name).is_err());
+        let (_, other_key) = issue(name, 2030);
+        assert!(ServerIdentity::from_proxied_der(chain, other_key.clone_key(), name).is_err());
+        assert!(ServerIdentity::from_proxied_der(vec![], other_key, name).is_err());
     }
     #[test]
     fn the_earliest_expiry_in_a_verified_chain_is_reported_to_the_second() {

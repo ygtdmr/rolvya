@@ -360,3 +360,33 @@ fn renewal_hook_installs_any_public_chain_length_and_restores_on_refusal() {
     }
     assert_eq!(hook.restarts(), 1);
 }
+
+#[tokio::test]
+async fn a_private_certificate_passes_only_behind_a_configured_proxy() {
+    let mut f = Fixture::new().await;
+    let tls = f.root.path().join("config");
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut own = rcgen::CertificateParams::new(vec!["control.example.org".to_owned()]).unwrap();
+    own.not_before = rcgen::date_time_ymd(2026, 1, 1);
+    own.not_after = rcgen::date_time_ymd(2031, 1, 1);
+    let own = own.self_signed(&key).unwrap();
+    f.config.certificate_chain = vec![tls.join("own.der")];
+    f.config.tls_key = tls.join("own-key.der");
+    write_private(&f.config.certificate_chain[0], own.der());
+    write_private(&f.config.tls_key, &key.serialize_der());
+    assert_eq!(
+        HostOperator::check_tls(&f.config).err(),
+        Some(OperationError::Unauthorized)
+    );
+    f.config.reverse_proxy = Some(ReverseProxy {
+        trusted_addresses: vec!["10.66.0.1".parse().unwrap()],
+    });
+    let check = HostOperator::check_tls(&f.config).unwrap();
+    assert_eq!(check.chain_certificates, 1);
+    f.config.canonical_origin = "https://other.example.org".into();
+    assert_eq!(
+        HostOperator::check_tls(&f.config).err(),
+        Some(OperationError::Unauthorized)
+    );
+    f.op.close().await;
+}

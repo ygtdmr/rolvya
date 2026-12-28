@@ -73,6 +73,8 @@ struct Browser {
     http: reqwest::Client,
     base: String,
     cookies: BTreeMap<String, String>,
+    /// Headers a reverse proxy adds.
+    forwarded: Vec<(&'static str, String)>,
 }
 impl Browser {
     fn new(r: &Running) -> Self {
@@ -80,6 +82,7 @@ impl Browser {
             http: r.http.clone(),
             base: r.base.clone(),
             cookies: BTreeMap::new(),
+            forwarded: Vec::new(),
         }
     }
     async fn raw(
@@ -94,6 +97,9 @@ impl Browser {
             .request(method, format!("{}{path}", self.base))
             .header("sec-fetch-site", "same-origin")
             .header("origin", &self.base);
+        for (name, value) in &self.forwarded {
+            req = req.header(*name, value);
+        }
         if !self.cookies.is_empty() {
             req = req.header(
                 "cookie",
@@ -397,6 +403,13 @@ impl Running {
         Self::from_seed(browser_seed(factor).await, None).await
     }
     async fn from_seed(seed: BrowserSeed, assets: Option<BrowserAssets>) -> Self {
+        Self::start(seed, assets, None).await
+    }
+    async fn start(
+        seed: BrowserSeed,
+        assets: Option<BrowserAssets>,
+        proxy: Option<Vec<std::net::IpAddr>>,
+    ) -> Self {
         let assets = match assets {
             Some(a) => a,
             None => fixture_assets(seed.root.path()).await,
@@ -412,7 +425,10 @@ impl Running {
             vec![der.clone()],
             PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()).into(),
         );
-        let server = HumanBrowserServer::fixture(seed.auth, identity, &base, assets);
+        let mut server = HumanBrowserServer::fixture(seed.auth, identity, &base, assets);
+        if let Some(addresses) = proxy {
+            HumanBrowserServer::install_proxy(&mut server, addresses).unwrap();
+        }
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -1068,4 +1084,101 @@ fn browser_bundle_accepts_entry_and_stylesheet_in_either_directory_order() {
         record_bundle(names[0], &mut app, &mut stylesheet).unwrap();
         assert!(record_bundle(names[1], &mut app, &mut stylesheet).is_err());
     }
+}
+
+#[tokio::test]
+async fn a_trusted_proxy_names_each_visitor_and_limits_stay_separate() {
+    let local = "127.0.0.1".parse().unwrap();
+    let r = Running::start(browser_seed(false).await, None, Some(vec![local])).await;
+    let port = r.base.rsplit(':').next().unwrap().to_owned();
+    let visitor = |ip: &str| {
+        let mut b = Browser::new(&r);
+        b.forwarded = vec![
+            ("x-forwarded-for", ip.to_owned()),
+            ("x-forwarded-proto", "https".to_owned()),
+            ("x-forwarded-host", format!("localhost:{port}")),
+        ];
+        b
+    };
+    // The fixture itself has already signed in once.
+    let clients = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(DISTINCT client_key) FROM human_attempts")
+            .fetch_one(&r.seed.store.pool)
+            .await
+            .unwrap()
+    };
+    let before = clients().await;
+    let mut owner = visitor("203.0.113.7");
+    assert_eq!(owner.login(&r, false).await.0, 200);
+    assert_eq!(owner.session().await.0, 200);
+    let mut viewer = visitor("2001:db8::7");
+    assert_eq!(viewer.login(&r, true).await.0, 200);
+    assert_eq!(clients().await, before + 2);
+    // One visitor uses up its request allowance; the other shares the proxy, not the limit.
+    let path = "/api/control/v1/auth/context";
+    let mut noisy = visitor("198.51.100.9");
+    let mut refused = false;
+    for _ in 0..121 {
+        refused = noisy
+            .raw(reqwest::Method::GET, path, None, None)
+            .await
+            .status()
+            != 200;
+    }
+    assert!(refused);
+    assert_eq!(owner.session().await.0, 200);
+    let mut fresh = visitor("198.51.100.10");
+    assert_eq!(
+        fresh
+            .raw(reqwest::Method::GET, path, None, None)
+            .await
+            .status(),
+        200
+    );
+    // Without the headers, or with two visitors named, nothing is served.
+    let mut bare = Browser::new(&r);
+    assert_eq!(
+        bare.raw(reqwest::Method::GET, "/health/live", None, None)
+            .await
+            .status(),
+        401
+    );
+    let mut spoofed = visitor("198.51.100.11");
+    spoofed
+        .forwarded
+        .push(("x-forwarded-for", "203.0.113.7".to_owned()));
+    assert_eq!(
+        spoofed
+            .raw(reqwest::Method::GET, path, None, None)
+            .await
+            .status(),
+        401
+    );
+    r.close().await;
+}
+#[tokio::test]
+async fn only_the_configured_proxy_reaches_the_listener() {
+    let elsewhere = "192.0.2.1".parse().unwrap();
+    let r = Running::start(browser_seed(false).await, None, Some(vec![elsewhere])).await;
+    let request = r
+        .http
+        .get(format!("{}/health/live", r.base))
+        .header("x-forwarded-for", "192.0.2.1")
+        .header("x-forwarded-proto", "https");
+    assert!(request.send().await.is_err());
+    r.close().await;
+    // Without a configured proxy the same headers are refused.
+    let r = Running::new(false).await;
+    let mut b = Browser::new(&r);
+    let path = "/health/live";
+    assert_eq!(
+        b.raw(reqwest::Method::GET, path, None, None).await.status(),
+        200
+    );
+    b.forwarded = vec![("x-forwarded-for", "203.0.113.7".to_owned())];
+    assert_eq!(
+        b.raw(reqwest::Method::GET, path, None, None).await.status(),
+        401
+    );
+    r.close().await;
 }
