@@ -850,5 +850,10 @@
   "demo.signin.emailCode": "E-Mail-Code",
   "demo.signin.openLink": "Link aus der E-Mail öffnen",
   "x.role.member.d": "Arbeitet in Projekten, denen er hinzugefügt wurde",
-  "x.role.admin.d": "Verwaltet Mitglieder, Projekte und Verbindungen"
+  "x.role.admin.d": "Verwaltet Mitglieder, Projekte und Verbindungen",
+  "np.first": "Erstellen Sie Ihr erstes Projekt. Sie werden sein Owner.",
+  "np.err.denied": "Dieses Konto kann keine Projekte erstellen.",
+  "np.err.limit": "Die Projektgrenze ist erreicht, oder diese Anfrage wurde bereits verwendet.",
+  "np.err.name": "Geben Sie einen einzeiligen Namen mit 1 bis 120 Zeichen ein.",
+  "np.err.unconfirmed": "Der Controller hat das nicht bestätigt. Drücken Sie die Schaltfläche erneut; es entsteht kein zweites Projekt."
 }

@@ -915,6 +915,13 @@ export const en = {
   "x.own.confirm": "Re-authenticate and become Owner",
   "x.audit.title": "Audit log",
   "x.audit.d": "Who changed what in this workspace.",
+  "np.first": "Create your first project. You become its Owner.",
+  "np.err.denied": "This account cannot create projects.",
+  "np.err.limit":
+    "The project limit is reached, or this request was already used.",
+  "np.err.name": "Enter a name of 1 to 120 characters on one line.",
+  "np.err.unconfirmed":
+    "The controller did not confirm this. Press the button again; a second project is not created.",
   "x.np.open": "New project",
   "x.np.title": "New project",
   "x.np.d":

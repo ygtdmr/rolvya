@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { Check, ChevronsUpDown, FolderGit2, Plus } from "lucide-react";
 import { useExtras } from "../app/extras";
+import {
+  CreateProjectDialog,
+  useCreatesProjects,
+} from "../features/create-project";
 import { NewProjectDialog } from "../features/x/NewProjectDialog";
 import { useT } from "../i18n/locale";
 import { cn } from "../lib/cn";
@@ -32,6 +36,7 @@ export function ProjectSwitcher({
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const x = useExtras();
+  const creates = useCreatesProjects();
   const current = data.projects.find((p) => p.id === project);
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -78,7 +83,7 @@ export function ProjectSwitcher({
             ))}
           </CommandList>
         </Command>
-        {x && (
+        {(x || creates) && (
           <div className="border-t border-line p-1.5">
             <button
               type="button"
@@ -94,11 +99,19 @@ export function ProjectSwitcher({
           </div>
         )}
       </PopoverContent>
-      <NewProjectDialog
-        open={creating}
-        onOpenChange={setCreating}
-        onCreated={(id) => setTimeout(() => onProject(id), 300)}
-      />
+      {x ? (
+        <NewProjectDialog
+          open={creating}
+          onOpenChange={setCreating}
+          onCreated={(id) => setTimeout(() => onProject(id), 300)}
+        />
+      ) : (
+        <CreateProjectDialog
+          open={creating}
+          onOpenChange={setCreating}
+          onCreated={onProject}
+        />
+      )}
     </Popover>
   );
 }

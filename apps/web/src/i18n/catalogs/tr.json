@@ -850,5 +850,10 @@
   "demo.signin.emailCode": "E-posta kodu",
   "demo.signin.openLink": "E-postadaki bağlantıyı aç",
   "x.role.member.d": "Eklendiği projelerde çalışır",
-  "x.role.admin.d": "Üyeleri, projeleri ve bağlantıları yönetir"
+  "x.role.admin.d": "Üyeleri, projeleri ve bağlantıları yönetir",
+  "np.first": "İlk projenizi oluşturun. Projenin Owner'ı siz olursunuz.",
+  "np.err.denied": "Bu hesap proje oluşturamaz.",
+  "np.err.limit": "Proje sınırına ulaşıldı veya bu istek daha önce kullanıldı.",
+  "np.err.name": "Tek satırda 1 ile 120 karakter arasında bir ad girin.",
+  "np.err.unconfirmed": "Denetleyici bunu onaylamadı. Düğmeye yeniden basın; ikinci bir proje oluşmaz."
 }

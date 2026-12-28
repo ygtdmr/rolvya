@@ -850,5 +850,10 @@
   "demo.signin.emailCode": "Código de correo",
   "demo.signin.openLink": "Abrir el enlace del correo",
   "x.role.member.d": "Trabaja en los proyectos a los que se le añade",
-  "x.role.admin.d": "Gestiona miembros, proyectos y conexiones"
+  "x.role.admin.d": "Gestiona miembros, proyectos y conexiones",
+  "np.first": "Cree su primer proyecto. Usted será su Owner.",
+  "np.err.denied": "Esta cuenta no puede crear proyectos.",
+  "np.err.limit": "Se alcanzó el límite de proyectos o esta solicitud ya se utilizó.",
+  "np.err.name": "Introduzca un nombre de 1 a 120 caracteres en una sola línea.",
+  "np.err.unconfirmed": "El controlador no lo confirmó. Pulse el botón de nuevo; no se crea un segundo proyecto."
 }

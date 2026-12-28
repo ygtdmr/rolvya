@@ -2,13 +2,23 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Container image (2026-12-28; branch `feat/container-image`, not merged)
+## Project creation and first real installation (2026-12-28; branch `feat/project-creation`, not merged)
+
+[ADR 0054](../decisions/0054-project-creation.md) is proposed and needs the Owner's manual review: it adds a browser write that creates project ownership.
+
+- The installation's first human can create a project in the panel and becomes its Owner. Others are refused. The project starts without plan, budget, connections or workers.
+- Migration `0032_project_profiles.sql` stores the project name. The panel shows a creation form in the project switcher and on the empty start page, in all eight languages.
+- This closes the recorded finding that production cannot create a project. The production planner is still closed, so a new project cannot get a plan there yet.
+- Evidence for [#54](https://github.com/ygtdmr/rolvya/issues/54): the package of `06429ca` was installed on a real 512 MB host with the systemd unit. It is reached only through nginx on a second host over a private tunnel, with a CDN in front of nginx. Verified: package digest, `check-tls`, `qualify-storage`, an encrypted backup before and after enrollment, sign-in by the Owner, `401` without a login, refusal of requests that bypass the proxy, and a reboot after which the service returned by itself. The service used 22 MB, 35 MB at most.
+- Not verified there: a restore, an off-host backup, a public certificate in the controller (the proxy holds it), and the event stream through the proxy. No worker ran and nothing was billed.
+
+## Container image (2026-12-28; merged in PR #118 at `06429ca`)
 
 The Owner asked for Docker support beside the existing package ([ADR 0053](../decisions/0053-container-image.md)). It adds a workflow job that may write packages, which needs the Owner's manual review.
 
 - One image holds the sealed distribution unchanged: `deploy/container/Dockerfile` compiles and downloads nothing. The package stays the reference and is unchanged.
 - `scripts/check-image.sh` installs the image on empty volumes, enrolls a throwaway first human, and serves the panel with the restrictions of the systemd unit, behind a stand-in for a trusted proxy. It is the first automated check that runs `serve` of the distributed binary; the installed journey uses the offline binary.
-- CI builds and checks the image on every pull request, and **Required checks** needs it. After a merge the checked image is published as `ghcr.io/ygtdmr/rolvya:sha-<commit>` and `:main`. Nothing has been published yet.
+- CI builds and checks the image on every pull request, and **Required checks** needs it. After a merge the checked image is published as `ghcr.io/ygtdmr/rolvya:sha-<commit>` and `:main`. The first image was published from `06429ca` and can be pulled without a login.
 - x86-64 only. It is a build candidate, not a qualified release. No migration or dependency change. Spend: none. Guide: [container image](../operations/container-image.md).
 
 ## Revoked login during a project read (2026-12-28; merged in PR #117 at `b0316da`)
@@ -384,7 +394,7 @@ Local verification in Docker (`rust:1.99.1-bookworm`, non-root uid 1000, ext4 vo
 
 Findings recorded, not fixed:
 - The production Broker intake authority is still `Unimplemented` (open P0, OQ-005).
-- There is no host command to create a project row.
+- There is no host command to create a project row. (Since [ADR 0054](../decisions/0054-project-creation.md) the panel creates projects.)
 - The initial budget ceiling still has no browser path.
 
 See [offline-validation profile](../development/offline-validation-profile.md).

@@ -82,10 +82,14 @@ export class SimSession {
         assurance,
         absoluteExpires: Math.floor(s.now / 1000) + 12 * 3600,
         lastHumanAt: Math.floor(s.now / 1000),
+        // The demo creates projects through its own simulated features.
+        createsProjects: false,
       },
     });
   }
 
+  /** The demo has its own form (`Extras.createProject`), so this is never offered. */
+  createProject = (): Promise<string> => Promise.reject(new BudgetFailure(403));
   start = async () => {
     this.#set({ phase: "checking", session: null });
     await latency(250);

@@ -1,6 +1,6 @@
 # ADR 0053 — Container image beside the package
 
-Status: **Approved 2026-12-28; implemented; not yet published or used on a real host**
+Status: **Approved 2026-12-28; implemented and published; not used on a real host**
 Date: 2026-12-28
 Owner instruction: The Owner asked for Docker support "as a single image", with the package kept, and does not install their own host with Docker. The registry, tags and details below were chosen during implementation and are reviewed with the pull request.
 

@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type MouseEvent,
 } from "react";
 import {
@@ -28,6 +29,10 @@ import { Button } from "../components/ui/button";
 import { EmptyState } from "../components/ui/empty-state";
 import { Skeleton } from "../components/ui/skeleton";
 import { cn } from "../lib/cn";
+import {
+  CreateProjectDialog,
+  useCreatesProjects,
+} from "../features/create-project";
 import { LinkProvider, type AppLinkProps } from "../components/ui/link";
 // Only a project without an active plan needs this screen. Loading it on demand
 // keeps the plan graph (React Flow) out of the first download.
@@ -186,6 +191,9 @@ export function Shell() {
                   noProjects={data.noProjects}
                   onChoose={() => void navigate({ to: "/", replace: true })}
                   onRetry={data.refresh}
+                  onCreated={(id) =>
+                    void navigate({ href: sectionPath("projects", id) })
+                  }
                 />
               </main>
             ) : (
@@ -279,8 +287,11 @@ function NoSnapshot(props: {
   noProjects: boolean;
   onChoose: () => void;
   onRetry: () => void;
+  onCreated: (project: string) => void;
 }) {
   const t = useT();
+  const creates = useCreatesProjects();
+  const [creating, setCreating] = useState(false);
   const kind =
     props.availability === "unauthorized"
       ? "unauthorized"
@@ -291,6 +302,27 @@ function NoSnapshot(props: {
           : props.noProjects
             ? "noProjects"
             : "unavailable";
+  if (kind === "noProjects" && creates)
+    return (
+      <>
+        <EmptyState
+          icon={CircleDashed}
+          title={t("shell.empty.noProjects")}
+          action={
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              {t("x.np.open")}
+            </Button>
+          }
+        >
+          {t("np.first")}
+        </EmptyState>
+        <CreateProjectDialog
+          open={creating}
+          onOpenChange={setCreating}
+          onCreated={props.onCreated}
+        />
+      </>
+    );
   return (
     <EmptyState
       icon={kind === "forbidden" ? Lock : CircleDashed}
