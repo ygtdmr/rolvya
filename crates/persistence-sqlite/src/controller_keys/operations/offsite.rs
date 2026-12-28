@@ -35,6 +35,13 @@ pub struct OffsiteConfig {
     pub bucket: String,
     /// Private JSON file with `access_key_id` and `secret_access_key`.
     pub credential_file: PathBuf,
+    /// Whether this host also keeps its backups. Off: a backup is still written here first,
+    /// and removed once its copy is verified and recorded.
+    #[serde(default = "kept")]
+    pub keep_local: bool,
+}
+fn kept() -> bool {
+    true
 }
 impl OffsiteConfig {
     pub(super) fn validate(&self) -> Result<(), OperationError> {
@@ -223,9 +230,10 @@ impl Bucket {
             .send(Method::PUT, &format!("/{key}"), Some((file, bytes, sha256)))
             .await?;
         match response.status() {
-            // Already stored, for example by an attempt whose answer was lost. The caller
-            // reads the object back either way.
-            StatusCode::PRECONDITION_FAILED => Ok(()),
+            // Already stored, for example by an attempt whose answer was lost. A bucket with a
+            // retention lock may answer 409 instead of 412. The caller reads the object back
+            // either way, so an answer with another cause is not taken as success.
+            StatusCode::PRECONDITION_FAILED | StatusCode::CONFLICT => Ok(()),
             status => accepted(status),
         }
     }
@@ -481,6 +489,13 @@ impl HostOperator {
             });
         }
         Ok(receipts)
+    }
+    /// Whether this host keeps no local copies and the point has a recorded one outside.
+    pub(super) async fn only_offsite(&self, id: &str) -> Result<bool, OperationError> {
+        match &self.config.offsite_backup {
+            Some(offsite) if !offsite.keep_local => self.copied(id, &offsite.identity()).await,
+            _ => Ok(false),
+        }
     }
     async fn copied(&self, id: &str, identity: &str) -> Result<bool, OperationError> {
         Ok(sqlx::query_scalar(

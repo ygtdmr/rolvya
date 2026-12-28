@@ -17,6 +17,8 @@ struct Remote {
     /// Answers that replace the real one, after its effect.
     answers: Vec<StatusCode>,
     page: usize,
+    /// Cloudflare R2 checks a retention lock before `If-None-Match` and answers 409.
+    locked: bool,
     requests: Vec<String>,
 }
 type Shared = Arc<Mutex<Remote>>;
@@ -31,6 +33,7 @@ async fn remote(State(remote): State<Shared>, request: Request) -> Response {
         "the signed digest covers the body"
     );
     let mut remote = remote.lock().unwrap();
+    let locked = remote.locked;
     let path = parts.uri.path().strip_prefix("/fixture-bucket").unwrap();
     let key = path.trim_start_matches('/').to_owned();
     remote.requests.push(format!("{} {key}", parts.method));
@@ -39,6 +42,7 @@ async fn remote(State(remote): State<Shared>, request: Request) -> Response {
             assert_eq!(header("if-none-match"), "*");
             assert_eq!(header("content-length"), bytes.len().to_string());
             match remote.objects.entry(key) {
+                Entry::Occupied(_) if locked => StatusCode::CONFLICT.into_response(),
                 Entry::Occupied(_) => StatusCode::PRECONDITION_FAILED.into_response(),
                 Entry::Vacant(entry) => {
                     entry.insert(bytes.to_vec());
@@ -109,6 +113,7 @@ impl Offsite {
                 region: "auto".into(),
                 bucket: "fixture-bucket".into(),
                 credential_file,
+                keep_local: true,
             },
         }
     }
@@ -256,6 +261,15 @@ async fn a_failed_or_altered_copy_is_never_recorded() {
         assert_eq!(copies(&f).await, 0);
         assert_eq!(offsite.remote.lock().unwrap().objects[&key], altered);
     }
+    // A conflict without a stored object is a failure, not a copy.
+    offsite.remote.lock().unwrap().objects.clear();
+    offsite.answer(&[StatusCode::CONFLICT, StatusCode::NOT_FOUND]);
+    assert_eq!(
+        offsite.copy(&f).await.unwrap_err(),
+        OperationError::Unavailable
+    );
+    assert_eq!(copies(&f).await, 0);
+    offsite.remote.lock().unwrap().locked = true;
     offsite.remote.lock().unwrap().objects.insert(key, stored);
     assert_eq!(offsite.copy(&f).await.unwrap().len(), 1);
     assert_eq!(copies(&f).await, 1);
@@ -265,6 +279,50 @@ async fn a_failed_or_altered_copy_is_never_recorded() {
     assert_eq!(f.op.offsite_state().await.unwrap(), "recent");
     aged(&f, 901).await;
     assert_eq!(f.op.offsite_state().await.unwrap(), "stale");
+    f.op.close().await;
+}
+#[tokio::test]
+async fn without_local_copies_a_point_leaves_this_host_only_after_its_copy() {
+    let (mut f, offsite) = initialized().await;
+    let files = |f: &Fixture| {
+        std::fs::read_dir(&f.config.backup_destination)
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_str().unwrap().ends_with(".rvbackup")
+            })
+            .count()
+    };
+    f.op.backup(BackupClass::Frequent).await.unwrap();
+    f.op.backup(BackupClass::Daily).await.unwrap();
+    offsite.copy(&f).await.unwrap();
+    // Local copies are kept unless the administrator says otherwise.
+    assert_eq!(f.op.retain_backups().await.unwrap(), 0);
+    assert_eq!(files(&f), 2);
+
+    f.op.config.offsite_backup.as_mut().unwrap().keep_local = false;
+    aged(&f, 60).await;
+    let waiting = f.op.backup(BackupClass::Frequent).await.unwrap();
+    assert_eq!(f.op.retain_backups().await.unwrap(), 2);
+    // The service is unreachable: the point without a copy stays here.
+    offsite.answer(&[StatusCode::SERVICE_UNAVAILABLE]);
+    assert!(offsite.copy(&f).await.is_err());
+    assert_eq!(f.op.retain_backups().await.unwrap(), 0);
+    assert_eq!(files(&f), 1);
+    assert_eq!(offsite.copy(&f).await.unwrap()[0].id, waiting.id);
+    assert_eq!(f.op.retain_backups().await.unwrap(), 1);
+    assert_eq!(files(&f), 0);
+    assert_eq!(f.op.retain_backups().await.unwrap(), 0);
+
+    // The recorded copy counts as the current backup and as the base of the comparison.
+    assert!(f.op.backup_current().await.unwrap());
+    assert!(f.op.unchanged_since_backup().await.unwrap());
+    assert_eq!(f.op.offsite_state().await.unwrap(), "recent");
+    assert!(offsite.copy(&f).await.unwrap().is_empty());
+    // Local copies again: the missing one no longer counts, so the next backup is due.
+    f.op.config.offsite_backup.as_mut().unwrap().keep_local = true;
+    assert!(!f.op.backup_current().await.unwrap());
+    assert!(!f.op.unchanged_since_backup().await.unwrap());
     f.op.close().await;
 }
 #[tokio::test]
@@ -369,6 +427,12 @@ fn the_bucket_is_named_exactly_and_only_over_https() {
         serde_json::from_value::<DeploymentConfig>(c).is_ok_and(|c| c.validate().is_ok())
     };
     assert!(config().offsite_backup.is_none());
+    let kept: OffsiteConfig = serde_json::from_value(serde_json::json!({
+        "endpoint":"https://account.storage.example","region":"auto",
+        "bucket":"rolvya-backups","credential_file":"/etc/rolvya/offsite.json"
+    }))
+    .unwrap();
+    assert!(kept.keep_local);
     assert!(with("", ""));
     assert!(with("endpoint", "https://storage.example:9000"));
     for (field, wrong) in [

@@ -314,10 +314,8 @@ impl HostOperator {
         if other {
             return Ok(false);
         }
-        let key = BackupKey::load(&self.config.backup_key)?;
-        match verified(&destination, &key, &id).await {
-            Ok(point) if point.digest == row.try_get::<String, _>("envelope_sha256")? => {}
-            _ => return Ok(false),
+        if !self.intact(&destination, &row).await? {
+            return Ok(false);
         }
         sqlx::query("INSERT INTO controller_backup_check VALUES(1,?,?) ON CONFLICT(singleton) DO UPDATE SET request_id=excluded.request_id,checked_at=excluded.checked_at")
             .bind(&id)
@@ -345,8 +343,21 @@ impl HostOperator {
         if covered < now()?.saturating_sub(FREQUENT_SECONDS) {
             return Ok(false);
         }
+        self.intact(&destination, &row).await
+    }
+    /// Whether a recorded point can be relied on: its local envelope authenticates, or this
+    /// host keeps no local copies and the point's copy outside was verified and recorded.
+    async fn intact(
+        &self,
+        destination: &FilesystemDestination,
+        row: &sqlx::sqlite::SqliteRow,
+    ) -> Result<bool, OperationError> {
+        let id: String = row.try_get("request_id")?;
+        if self.only_offsite(&id).await? {
+            return Ok(true);
+        }
         let key = BackupKey::load(&self.config.backup_key)?;
-        Ok(match verified(&destination, &key, &id).await {
+        Ok(match verified(destination, &key, &id).await {
             Ok(point) => point.digest == row.try_get::<String, _>("envelope_sha256")?,
             Err(_) => false,
         })
@@ -438,10 +449,15 @@ impl HostOperator {
             local_filesystem_only: destination.local_filesystem_only(),
         })
     }
+    async fn cleanup_started(&self, id: &str) -> Result<bool, OperationError> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM controller_operation_events WHERE request_id=? AND kind='backup_cleanup_started')").bind(id).fetch_one(&self.store.pool).await?)
+    }
     /// Keeps every frequent point of the last 24 hours, then the newest one of each hour for
     /// seven days, and daily points for thirty days. The newest point of a class always stays.
     /// Deletes only verified old points after verifying newer coverage of the same class.
     /// Metadata remains append-only. Unknown/partial objects are never selected for cleanup.
+    /// With `offsite_backup.keep_local` off, a point also goes as soon as its copy outside this
+    /// host is recorded. Points without a copy keep the periods above.
     pub async fn retain_backups(&self) -> Result<u64, OperationError> {
         self.config.validate_host()?;
         let d = FilesystemDestination::open(&self.config.backup_destination)?;
@@ -450,6 +466,26 @@ impl HostOperator {
         let mut deleted = 0;
         for class in [BackupClass::Frequent, BackupClass::Daily] {
             let rows=sqlx::query("SELECT * FROM controller_backup_points b WHERE class=? AND destination=? AND NOT EXISTS(SELECT 1 FROM controller_operation_events e WHERE e.request_id=b.request_id AND e.kind='backup_retired') ORDER BY recorded_at DESC,request_id DESC LIMIT 4096").bind(class.name()).bind(d.identity()).fetch_all(&self.store.pool).await?;
+            let mut kept_here = Vec::new();
+            for row in rows {
+                let id: String = row.try_get("request_id")?;
+                if !self.only_offsite(&id).await? {
+                    kept_here.push(row);
+                    continue;
+                }
+                let commitment = operator::hex_decode(row.try_get("envelope_sha256")?)?;
+                if !self.cleanup_started(&id).await? {
+                    self.event(&id, "backup_cleanup_started", &commitment, None)
+                        .await?;
+                }
+                checkpoint("retention-intent");
+                if d.directory.present(&filename(&id)?)? {
+                    d.delete(&id).await?;
+                }
+                self.event(&id, "backup_retired", &commitment, None).await?;
+                deleted += 1;
+            }
+            let rows = kept_here;
             let Some(newest) = rows.first() else { continue };
             let t = now()?;
             let cutoff = t.saturating_sub(match class {
@@ -489,7 +525,7 @@ impl HostOperator {
                     checked = replacing;
                 }
                 let id: String = row.try_get("request_id")?;
-                let started:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM controller_operation_events WHERE request_id=? AND kind='backup_cleanup_started')").bind(&id).fetch_one(&self.store.pool).await?;
+                let started = self.cleanup_started(&id).await?;
                 if started && !d.directory.present(&filename(&id)?)? {
                     self.event(
                         &id,
