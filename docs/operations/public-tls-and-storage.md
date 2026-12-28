@@ -108,7 +108,7 @@ If a renewed certificate fails `check-tls`, for example because of a wrong name,
    ```
 5. Check `https://control.<owner-domain>/health/live` through the proxy. The same request sent directly to the controller from another host must fail. A 401 through the proxy means that a forwarded header or `Host` is missing or wrong.
 
-If another proxy or CDN stands in front of this one, all visitors appear with its address and share their limits. That setup is not supported.
+If another proxy or CDN stands in front of this one, all visitors appear with its address and share their limits. Use it only if this proxy restores the visitor address from the CDN's header, trusts that header from the CDN's published address ranges alone, and a firewall admits only those ranges. One installation runs this way. The CDN then also sees passwords and sessions, and must not change the pages: the panel's content security policy blocks scripts that a CDN adds.
 
 Rehearsed on 2026-12-28 in containers with Caddy 2.11.9 and nginx 1.30.9. Traefik and HAProxy were not tried.
 

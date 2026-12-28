@@ -1,4 +1,4 @@
-use super::super::owner::PanelActionKind;
+use super::super::owner::{PanelActionKind, ProjectCreation};
 use super::*;
 use axum::{Extension, body::to_bytes, extract::State};
 use serde::Deserialize;
@@ -28,6 +28,13 @@ struct ConfirmInput {
     secret: String,
     kind: String,
     confirm: bool,
+}
+/// ADR 0054. `request` makes a repeated delivery harmless.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectInput {
+    name: String,
+    request: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -236,7 +243,10 @@ impl HumanBrowserServer {
                     | "activity/publication"
             )
         });
-        if query.is_some() && path != "/api/control/v1/projects" && !paged {
+        if query.is_some()
+            && (path != "/api/control/v1/projects" || method != axum::http::Method::GET)
+            && !paged
+        {
             return Err(AuthError::InvalidInput);
         }
         if method == axum::http::Method::POST
@@ -406,6 +416,7 @@ impl HumanBrowserServer {
             | "/api/control/v1/auth/activity"
             | "/api/control/v1/auth/interaction" => Operation::Write,
             "/api/control/v1/auth/project-binding" => Operation::Write,
+            "/api/control/v1/projects" if method == axum::http::Method::POST => Operation::Write,
             _ if budget_command.is_some()
                 || plan_draft.is_some()
                 || conversation_archive.is_some()
@@ -639,6 +650,10 @@ impl HumanBrowserServer {
                     return Err(AuthError::Denied);
                 }
                 let m = metadata(&row)?;
+                let creates = self
+                    .auth
+                    .may_create_projects(&mut tx, m.user.as_str())
+                    .await?;
                 let token_expires: i64 = sqlx::query_scalar(
                     "SELECT expires_at FROM human_session_tokens WHERE lookup=?",
                 )
@@ -655,7 +670,7 @@ impl HumanBrowserServer {
                 tx.commit().await?;
                 json(
                     StatusCode::OK,
-                    &serde_json::json!({"schema":1,"state":"authenticated","user":m.user.as_str(),"session":m.id.as_str(),"generation":m.generation,"assurance":m.assurance.name(),"csrf":csrf.as_str(),"absoluteExpires":m.absolute_expires,"lastHumanAt":m.last_human_at,"tokenExpiresAt":token_expires,"serverNow":now}),
+                    &serde_json::json!({"schema":1,"state":"authenticated","user":m.user.as_str(),"session":m.id.as_str(),"generation":m.generation,"assurance":m.assurance.name(),"csrf":csrf.as_str(),"absoluteExpires":m.absolute_expires,"lastHumanAt":m.last_human_at,"tokenExpiresAt":token_expires,"serverNow":now,"createsProjects":creates}),
                 )
             }
             "/api/control/v1/auth/activity" => {
@@ -716,6 +731,32 @@ impl HumanBrowserServer {
                     r.headers_mut().append(header::SET_COOKIE, c);
                 }
                 r
+            }
+            "/api/control/v1/projects" if op == Operation::Write => {
+                let input: ProjectInput = decode(&body)?;
+                let handle = h.as_ref().ok_or(AuthError::Denied)?;
+                let (status, value) = match self
+                    .auth
+                    .create_human_project(handle, &input.request, &input.name, context)
+                    .await?
+                {
+                    ProjectCreation::Created(id) => {
+                        (StatusCode::OK, serde_json::json!({"schema":1,"project":id}))
+                    }
+                    ProjectCreation::Denied => (
+                        StatusCode::FORBIDDEN,
+                        serde_json::json!({"schema":1,"error":"project_creation_denied"}),
+                    ),
+                    ProjectCreation::Conflict => (
+                        StatusCode::CONFLICT,
+                        serde_json::json!({"schema":1,"error":"request_reused"}),
+                    ),
+                    ProjectCreation::LimitReached => (
+                        StatusCode::CONFLICT,
+                        serde_json::json!({"schema":1,"error":"project_limit"}),
+                    ),
+                };
+                json(status, &value)
             }
             "/api/control/v1/projects" => {
                 let mut after = None;

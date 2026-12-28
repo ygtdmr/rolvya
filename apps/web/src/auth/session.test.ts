@@ -204,3 +204,32 @@ it("a lost approval acknowledgement is never retried automatically", async () =>
   ).rejects.toThrow();
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+it("creates a project with its request key and reports a refusal without signing out", async () => {
+  const key = "e".repeat(32);
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response({ ...session(), createsProjects: true }))
+    .mockResolvedValueOnce(response({ schema: 1, project: `prj-${key}` }))
+    .mockResolvedValueOnce(response({ schema: 1, project: "prj-other" }))
+    .mockResolvedValueOnce(response({ schema: 1 }, 403));
+  vi.stubGlobal("fetch", fetch);
+  const c = client();
+  await c.start();
+  expect(c.getSnapshot().session?.createsProjects).toBe(true);
+  expect(await c.createProject("First", key)).toBe(`prj-${key}`);
+  const [path, init] = fetch.mock.calls[1] as [string, RequestInit];
+  expect(path).toBe("/api/control/v1/projects");
+  expect(init.method).toBe("POST");
+  expect(new Headers(init.headers).get("x-rolvya-csrf")).toBe("c".repeat(64));
+  expect(JSON.parse(String(init.body))).toEqual({
+    name: "First",
+    request: key,
+  });
+  await expect(c.createProject("First", key)).rejects.toMatchObject({
+    status: 503,
+  });
+  await expect(c.createProject("First", key)).rejects.toMatchObject({
+    status: 403,
+  });
+  expect(c.getSnapshot().phase).toBe("authenticated");
+});

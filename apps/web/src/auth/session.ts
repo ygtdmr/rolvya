@@ -48,6 +48,8 @@ export interface HumanSession {
   assurance: "primary" | "totp" | "recovery";
   absoluteExpires: number;
   lastHumanAt: number;
+  /** Only the installation's first account may create projects (ADR 0054). */
+  createsProjects: boolean;
 }
 export interface AuthState {
   phase: AuthPhase;
@@ -180,6 +182,7 @@ export class BrowserSession {
   async #request(
     endpoint:
       | Endpoint
+      | { create: "projects" }
       | { project: string; resource: ProjectResource; status?: string },
     body?: Record<string, unknown>,
     csrf?: string,
@@ -194,7 +197,9 @@ export class BrowserSession {
       const path =
         typeof endpoint === "string"
           ? `/api/control/v1/auth/${endpoint}`
-          : `/api/control/v1/projects/${endpoint.project}/${endpoint.resource}${endpoint.status ? `/${endpoint.status}` : ""}`;
+          : "create" in endpoint
+            ? "/api/control/v1/projects"
+            : `/api/control/v1/projects/${endpoint.project}/${endpoint.resource}${endpoint.status ? `/${endpoint.status}` : ""}`;
       const response = await fetch(path, {
         method: body ? "POST" : "GET",
         credentials: "same-origin",
@@ -252,6 +257,33 @@ export class BrowserSession {
       this.#abort.signal.removeEventListener("abort", abort);
     }
   }
+  /**
+   * Creates an empty project owned by this account and returns its id. `request`
+   * is a random key: sending the same one again never creates a second project.
+   */
+  createProject = async (name: string, request: string): Promise<string> => {
+    if (
+      this.#state.phase !== "authenticated" ||
+      !this.#csrf ||
+      !hex(request, 32)
+    )
+      throw new BudgetFailure(401);
+    const epoch = this.#epoch;
+    try {
+      const value = await this.#request(
+        { create: "projects" },
+        { name, request },
+        this.#csrf,
+      );
+      if (epoch !== this.#epoch) throw new BudgetFailure(401);
+      if (value.project !== `prj-${request}`) throw new BudgetFailure(503);
+      return value.project;
+    } catch (error) {
+      if (!(error instanceof AuthFailure)) throw error;
+      if (error.status === 401) await this.invalidate();
+      throw new BudgetFailure(error.status);
+    }
+  };
   /** One fixed command family; session/CSRF material never leaves this class. */
   budget = async (
     project: string,
@@ -453,6 +485,7 @@ export class BrowserSession {
         assurance: value.assurance as HumanSession["assurance"],
         absoluteExpires: Number(value.absoluteExpires),
         lastHumanAt: Number(value.lastHumanAt),
+        createsProjects: value.createsProjects === true,
       },
       message: "",
       challenge: null,

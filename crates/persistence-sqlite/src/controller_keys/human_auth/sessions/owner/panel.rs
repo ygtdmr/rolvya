@@ -190,15 +190,15 @@ impl HumanAuth {
         let (mut tx, f, now) = self.browser_transaction(c, Operation::Read).await?;
         let session = self.session_row(&mut tx, h, &f, now, false).await?;
         let deadline = self.original_deadline(&mut tx, h, &session).await?;
-        let ids: Vec<String> = sqlx::query_scalar("SELECT project_id FROM human_memberships WHERE user_id=? AND state='active' AND project_id>? ORDER BY project_id LIMIT ?")
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT m.project_id,f.name FROM human_memberships m LEFT JOIN project_profiles f USING(project_id) WHERE m.user_id=? AND m.state='active' AND m.project_id>? ORDER BY m.project_id LIMIT ?")
             .bind(session.try_get::<String,_>("user_id")?).bind(after.map(ProjectId::as_str).unwrap_or("")).bind(limit).fetch_all(&mut *tx).await?;
-        let mut projects = Vec::with_capacity(ids.len());
-        for id in ids {
+        let mut projects = Vec::with_capacity(rows.len());
+        for (id, name) in rows {
             let p = ProjectId::new(&id).map_err(|_| AuthError::Denied)?;
             self.member_in(&mut tx, &p, session.try_get("user_id")?)
                 .await?;
             projects.push(PanelProject {
-                name: id.clone(),
+                name: name.unwrap_or_else(|| id.clone()),
                 id,
                 detail: "Current project membership verified".to_owned(),
             });
@@ -239,6 +239,11 @@ impl HumanAuth {
             .fetch_optional(&mut *tx)
             .await?
             .unwrap_or_default();
+        let name = sqlx::query_scalar("SELECT name FROM project_profiles WHERE project_id=?")
+            .bind(p.as_str())
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_else(|| p.as_str().to_owned());
         let bounds=sqlx::query("SELECT count(*) AS n,coalesce(max(length(CAST(definition AS BLOB))),0) AS maximum,coalesce(sum(length(CAST(definition AS BLOB))),0) AS total FROM tasks WHERE project_id=? AND plan_id=? AND version=?").bind(p.as_str()).bind(&plan_id).bind(version).fetch_one(&mut *tx).await?;
         resource_bounds(
             bounds.try_get("n")?,
@@ -417,7 +422,7 @@ impl HumanAuth {
             role: scope.membership.role,
             project: PanelProjectIdentity {
                 id: p.as_str().to_owned(),
-                name: p.as_str().to_owned(),
+                name,
                 goal,
                 repository: None,
                 repository_id: None,

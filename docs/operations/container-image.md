@@ -11,7 +11,7 @@ docker pull ghcr.io/ygtdmr/rolvya:sha-COMMIT
 docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/ygtdmr/rolvya:sha-COMMIT
 ```
 
-A new package on GitHub starts private; until the Owner makes it public, pulling needs a login. To build the image yourself, unpack the CI archive `rolvya-candidate.tar.gz` into a new directory and pass the digest from `MANIFEST.sha256`:
+The published image can be pulled without a login. To build the image yourself, unpack the CI archive `rolvya-candidate.tar.gz` into a new directory and pass the digest from `MANIFEST.sha256`:
 
 ```sh
 scripts/build-image.sh /absolute/distribution MANIFEST_SHA256 rolvya:local

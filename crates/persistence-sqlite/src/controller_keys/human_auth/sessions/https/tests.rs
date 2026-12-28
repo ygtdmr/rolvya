@@ -1244,3 +1244,150 @@ async fn a_session_revoked_between_its_check_and_the_project_check_is_unauthoriz
     }
     r.close().await;
 }
+
+/// ADR 0054: the first enrolled human creates a project and owns it; nobody else can.
+#[tokio::test]
+async fn only_the_first_human_creates_a_project_and_a_repeat_creates_nothing() {
+    let r = Running::new(false).await;
+    let path = "/api/control/v1/projects";
+    let (get, post) = (reqwest::Method::GET, reqwest::Method::POST);
+    let key = "ab".repeat(16);
+    let id = format!("prj-{key}");
+    let body = |name: &str, request: &str| Some(serde_json::json!({"name":name,"request":request}));
+    let count = |sql: &'static str| {
+        let pool = r.seed.store.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let projects = "SELECT count(*) FROM projects";
+    let before = count(projects).await;
+
+    let mut stranger = Browser::new(&r);
+    assert_eq!(
+        stranger
+            .call(post.clone(), path, body("X", &key), None)
+            .await
+            .0,
+        401
+    );
+    let mut viewer = Browser::new(&r);
+    assert_eq!(viewer.login(&r, true).await.0, 200);
+    let (_, session) = viewer.session().await;
+    assert_eq!(session["createsProjects"], false);
+    let csrf = session["csrf"].as_str().unwrap().to_owned();
+    let (status, denied) = viewer
+        .call(post.clone(), path, body("X", &key), Some(&csrf))
+        .await;
+    assert_eq!(
+        (status, &denied["error"]),
+        (403, &"project_creation_denied".into())
+    );
+    assert_eq!(
+        viewer.session().await.0,
+        200,
+        "a refusal is not a lost login"
+    );
+
+    let mut owner = Browser::new(&r);
+    assert_eq!(owner.login(&r, false).await.0, 200);
+    let (_, session) = owner.session().await;
+    assert_eq!(session["createsProjects"], true);
+    let csrf = session["csrf"].as_str().unwrap().to_owned();
+    assert_eq!(
+        owner
+            .call(post.clone(), path, body("X", &key), None)
+            .await
+            .0,
+        401,
+        "CSRF is required"
+    );
+    let long = "x".repeat(121);
+    for (name, request) in [
+        ("", key.as_str()),
+        ("  ", &key),
+        ("a\nb", &key),
+        (&long, &key),
+        ("X", "short"),
+        ("X", &"AB".repeat(16)),
+    ] {
+        let status = owner
+            .call(post.clone(), path, body(name, request), Some(&csrf))
+            .await
+            .0;
+        assert!(
+            (400..500).contains(&status) && status != 401,
+            "{name:?} {status}"
+        );
+    }
+    assert_eq!(count(projects).await, before);
+
+    for _ in 0..2 {
+        let (status, made) = owner
+            .call(post.clone(), path, body(" İlk proje ", &key), Some(&csrf))
+            .await;
+        assert_eq!((status, made["project"].as_str()), (200, Some(id.as_str())));
+    }
+    let (status, reused) = owner
+        .call(post.clone(), path, body("Other", &key), Some(&csrf))
+        .await;
+    assert_eq!((status, &reused["error"]), (409, &"request_reused".into()));
+    assert_eq!(count(projects).await, before + 1);
+
+    let (_, list) = owner.call(get.clone(), path, None, None).await;
+    let mine = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap();
+    assert_eq!(mine["name"], "İlk proje");
+    let (_, list) = viewer.call(get.clone(), path, None, None).await;
+    assert!(list.as_array().unwrap().iter().all(|p| p["id"] != id));
+    assert_eq!(
+        viewer
+            .call(get.clone(), &format!("{path}/{id}/plan/review"), None, None)
+            .await
+            .0,
+        403
+    );
+    // The Owner role is real: an Owner-only read answers "no plan", not "denied".
+    let (status, review) = owner
+        .call(get.clone(), &format!("{path}/{id}/plan/review"), None, None)
+        .await;
+    assert_eq!((status, &review["error"]), (404, &"no_plan".into()));
+    // Creation grants no budget, plan or work, and the recorded scheduler is no human.
+    for sql in [
+        "SELECT count(*) FROM budget_approvals WHERE project_id LIKE 'prj-%'",
+        "SELECT count(*) FROM financial_accounts WHERE project_id LIKE 'prj-%'",
+        "SELECT count(*) FROM plan_versions WHERE project_id LIKE 'prj-%'",
+        "SELECT count(*) FROM projects p JOIN human_users u ON u.user_id=p.owner_actor WHERE project_id LIKE 'prj-%'",
+    ] {
+        assert_eq!(count(sql).await, 0, "{sql}");
+    }
+    assert_eq!(
+        count("SELECT count(*) FROM human_governance_events WHERE project_id LIKE 'prj-%' AND event='project_created'").await,
+        1
+    );
+    for sql in [
+        "UPDATE project_profiles SET name='x'",
+        "DELETE FROM project_profiles",
+    ] {
+        assert!(sqlx::query(sql).execute(&r.seed.store.pool).await.is_err());
+    }
+    for n in count(projects).await..100 {
+        sqlx::query("INSERT INTO projects(project_id,owner_actor) VALUES(?,'seed')")
+            .bind(format!("seed-{n}"))
+            .execute(&r.seed.store.pool)
+            .await
+            .unwrap();
+    }
+    let (status, full) = owner
+        .call(post, path, body("One more", &"cd".repeat(16)), Some(&csrf))
+        .await;
+    assert_eq!((status, &full["error"]), (409, &"project_limit".into()));
+    r.close().await;
+}

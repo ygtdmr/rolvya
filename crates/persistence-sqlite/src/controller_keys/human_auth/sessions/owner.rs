@@ -12,6 +12,7 @@ mod infrastructure;
 mod invitations;
 mod panel;
 mod planning;
+mod projects;
 mod providers;
 pub use conversations::{PlanConversation, PlanConversations, PlanConversationsRead};
 pub use email::{OwnerChallengeId, PreparedOwnerEmail};
@@ -23,6 +24,7 @@ pub use invitations::{InvitationId, InvitationSecret, InvitationTicket, Invitati
 pub(in crate::controller_keys::human_auth) use panel::PanelActionKind;
 pub use panel::{PanelProject, PanelSnapshot, browser_panel_routes};
 pub use planning::{PlanDraftReceipt, PlanReview, PlanReviewRead};
+pub use projects::ProjectCreation;
 pub use step_up::OwnerProofRequest;
 mod email;
 mod step_up;
@@ -658,48 +660,14 @@ impl HumanAuth {
             .await?,
         };
         binding_authority.verify(&context)?;
-        let tag = self.mac(
-            b"project-human-binding",
-            &[
-                p.as_str().as_bytes(),
-                user.as_bytes(),
-                legacy.as_bytes(),
-                authority.request_id.as_str().as_bytes(),
-                &now.to_be_bytes(),
-            ],
-        );
-        one(
-            sqlx::query("INSERT INTO human_project_bindings VALUES(?,?,?,?,?,?)")
-                .bind(p.as_str())
-                .bind(user)
-                .bind(&legacy)
-                .bind(authority.request_id.as_str())
-                .bind(now)
-                .bind(tag.as_slice())
-                .execute(&mut *tx)
-                .await?
-                .rows_affected(),
-        )?;
-        one(
-            sqlx::query("INSERT INTO human_memberships VALUES(?,?,'owner','active',1)")
-                .bind(p.as_str())
-                .bind(user)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected(),
-        )?;
-        self.membership_history(&mut tx, p, user, authority.request_id.as_str(), now)
-            .await?;
-        self.governance_event(
+        self.establish_owner(
             &mut tx,
             p,
             user,
+            &legacy,
             &authority.request_id,
-            GovernanceAudit {
-                kind: "ownership_bound",
-                reference: authority.request_id.as_str(),
-                at: now,
-            },
+            "ownership_bound",
+            now,
         )
         .await?;
         self.session_checkpoint(
@@ -714,6 +682,65 @@ impl HumanAuth {
             ..context
         })?;
         tx.commit().await?;
+        Ok(())
+    }
+    /// Authenticated binding, first Owner membership and their history, in the
+    /// caller's transaction and only after the caller has authorized them.
+    #[allow(clippy::too_many_arguments)]
+    async fn establish_owner(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        p: &ProjectId,
+        user: &str,
+        legacy: &str,
+        request: &RequestId,
+        event: &str,
+        now: i64,
+    ) -> Result<(), AuthError> {
+        let tag = self.mac(
+            b"project-human-binding",
+            &[
+                p.as_str().as_bytes(),
+                user.as_bytes(),
+                legacy.as_bytes(),
+                request.as_str().as_bytes(),
+                &now.to_be_bytes(),
+            ],
+        );
+        one(
+            sqlx::query("INSERT INTO human_project_bindings VALUES(?,?,?,?,?,?)")
+                .bind(p.as_str())
+                .bind(user)
+                .bind(legacy)
+                .bind(request.as_str())
+                .bind(now)
+                .bind(tag.as_slice())
+                .execute(&mut **tx)
+                .await?
+                .rows_affected(),
+        )?;
+        one(
+            sqlx::query("INSERT INTO human_memberships VALUES(?,?,'owner','active',1)")
+                .bind(p.as_str())
+                .bind(user)
+                .execute(&mut **tx)
+                .await?
+                .rows_affected(),
+        )?;
+        self.membership_history(tx, p, user, request.as_str(), now)
+            .await?;
+        self.governance_event(
+            tx,
+            p,
+            user,
+            request,
+            GovernanceAudit {
+                kind: event,
+                reference: request.as_str(),
+                at: now,
+            },
+        )
+        .await?;
         Ok(())
     }
     async fn governance_event(

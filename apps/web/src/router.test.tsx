@@ -1,13 +1,20 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { afterEach, describe, expect, it } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ReadError } from "./api/client";
+import { humanSession } from "./auth/session";
 import { createQueryClient } from "./data/query";
 import { demoSource, DEMO_PROJECT } from "./testing/demo";
 import { createAppRouter, type SectionLoaders } from "./router";
 
-function mount(path: string, sections?: Partial<SectionLoaders>) {
-  const router = createAppRouter(demoSource, {
+function mount(
+  path: string,
+  sections?: Partial<SectionLoaders>,
+  source = demoSource,
+) {
+  const router = createAppRouter(source, {
     history: createMemoryHistory({ initialEntries: [path] }),
     sections,
   });
@@ -19,7 +26,10 @@ function mount(path: string, sections?: Partial<SectionLoaders>) {
   return router;
 }
 
-afterEach(() => sessionStorage.clear());
+afterEach(() => {
+  sessionStorage.clear();
+  vi.restoreAllMocks();
+});
 
 describe("router", () => {
   it("invalid task id in search is dropped", async () => {
@@ -69,5 +79,51 @@ describe("router", () => {
     expect(
       await screen.findByRole("button", { name: "Reload" }),
     ).toBeInTheDocument();
+  });
+
+  it("the first account creates the first project from the empty start page", async () => {
+    const list: { id: string; name: string; detail: string }[] = [];
+    const id = `prj-${"a".repeat(32)}`;
+    const state = {
+      ...humanSession.getSnapshot(),
+      session: {
+        user: "a".repeat(32),
+        session: "b".repeat(32),
+        generation: 1,
+        assurance: "primary" as const,
+        absoluteExpires: 9000000,
+        lastHumanAt: 1000000,
+        createsProjects: true,
+      },
+    };
+    vi.spyOn(humanSession, "getSnapshot").mockReturnValue(state);
+    vi.spyOn(humanSession, "createProject").mockImplementation((name) => {
+      list.push({ id, name, detail: "" });
+      return Promise.resolve(id);
+    });
+    const router = mount("/", undefined, {
+      ...demoSource,
+      projects: () => Promise.resolve([...list]),
+      snapshot: () => Promise.reject(new ReadError("unavailable")),
+    });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "New project" }),
+    );
+    await user.type(screen.getByLabelText("Project name"), "First");
+    await user.click(screen.getByRole("button", { name: "Create project" }));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/p/${id}/projects`),
+    );
+    expect(screen.queryByText("Project access denied")).toBeNull();
+  });
+
+  it("an account that may not create projects is not offered it", async () => {
+    mount("/", undefined, {
+      ...demoSource,
+      projects: () => Promise.resolve([]),
+    });
+    expect(await screen.findByText("No project yet")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New project" })).toBeNull();
   });
 });
