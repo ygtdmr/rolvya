@@ -420,6 +420,74 @@ jobs:
             ${{ runner.temp }}/installed-journey.json
           retention-days: 14
 
+  # The container image holds the files of the sealed distribution above; nothing
+  # is compiled again. The check installs it from nothing and serves the panel.
+  image:
+    name: Container image
+    needs: [repository, release-build]
+    if: needs.repository.outputs.rust == 'true' && needs.repository.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-build-input
+          path: ${{ runner.temp }}/input
+      - name: Build the image and install it on empty volumes
+        run: |
+          mkdir "$RUNNER_TEMP/distribution"
+          tar -xzf "$RUNNER_TEMP/input/rolvya-candidate.tar.gz" -C "$RUNNER_TEMP/distribution"
+          sha="$(tar -xOf "$RUNNER_TEMP/input/candidate.tar" candidate/MANIFEST.sha256)"
+          scripts/build-image.sh "$RUNNER_TEMP/distribution" "$sha" rolvya:candidate
+          scripts/check-image.sh rolvya:candidate "$sha"
+      - name: Keep the checked image for publication
+        if: github.event_name == 'push'
+        run: docker save rolvya:candidate | gzip > "$RUNNER_TEMP/image.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: container-image
+          path: ${{ runner.temp }}/image.tar.gz
+          retention-days: 1
+
+  # The only job that can write anything outside the run, and only for commits on
+  # main whose required checks passed. It runs no repository code.
+  image-publish:
+    name: Publish container image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.image.result == 'success'
+    needs: [image, required]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: container-image
+          path: ${{ runner.temp }}
+      - name: Push the checked image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker load --input "$RUNNER_TEMP/image.tar.gz"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker tag rolvya:candidate "$image:sha-$GITHUB_SHA"
+          docker push "$image:sha-$GITHUB_SHA"
+          # Runs of two commits can finish in either order; `main` never moves back.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA" ]; then
+            docker tag rolvya:candidate "$image:main"
+            docker push "$image:main"
+          fi
+          docker logout ghcr.io
+          docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image:sha-$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo 'A build candidate, not a production-qualified release.' >> "$GITHUB_STEP_SUMMARY"
+
   # RC-09: offline candidate evidence of this run. An assessment, not a required
   # gate: it is never complete without the Owner's human review, which no job supplies.
   offline-candidate:
@@ -489,7 +557,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [repository, secrets, rust, audit, web, release]
+    needs: [repository, secrets, rust, audit, web, release, image]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -501,6 +569,7 @@ jobs:
           AUDIT: ${{ needs.audit.result }}
           WEB: ${{ needs.web.result }}
           RELEASE: ${{ needs.release.result }}
+          IMAGE: ${{ needs.image.result }}
           HAS_RUST: ${{ needs.repository.outputs.rust }}
           HAS_WEB: ${{ needs.repository.outputs.web }}
         run: |
@@ -515,5 +584,6 @@ jobs:
           assert os.environ['AUDIT'] == expected_audit, 'Dependency audit did not pass'
           expected_release = 'success' if os.environ['HAS_RUST'] == os.environ['HAS_WEB'] == 'true' else 'skipped'
           assert os.environ['RELEASE'] == expected_release, 'Release assessment did not complete'
+          assert os.environ['IMAGE'] == expected_release, 'Container image check did not pass'
           print('Every applicable check passed; absent application stacks were explicitly skipped.')
           PY

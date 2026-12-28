@@ -2,7 +2,16 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Revoked login during a project read (2026-12-28; branch `fix/revoked-session-stream`, not merged)
+## Container image (2026-12-28; branch `feat/container-image`, not merged)
+
+The Owner asked for Docker support beside the existing package ([ADR 0053](../decisions/0053-container-image.md)). It adds a workflow job that may write packages, which needs the Owner's manual review.
+
+- One image holds the sealed distribution unchanged: `deploy/container/Dockerfile` compiles and downloads nothing. The package stays the reference and is unchanged.
+- `scripts/check-image.sh` installs the image on empty volumes, enrolls a throwaway first human, and serves the panel with the restrictions of the systemd unit, behind a stand-in for a trusted proxy. It is the first automated check that runs `serve` of the distributed binary; the installed journey uses the offline binary.
+- CI builds and checks the image on every pull request, and **Required checks** needs it. After a merge the checked image is published as `ghcr.io/ygtdmr/rolvya:sha-<commit>` and `:main`. Nothing has been published yet.
+- x86-64 only. It is a build candidate, not a qualified release. No migration or dependency change. Spend: none. Guide: [container image](../operations/container-image.md).
+
+## Revoked login during a project read (2026-12-28; merged in PR #117 at `b0316da`)
 
 Found through a red `main` run (`52318147025`, Firefox `open SSE revocation clears protected browser state`). The defect is older than the change that run tested.
 
@@ -21,7 +30,7 @@ The Owner approved [ADR 0052](../decisions/0052-trusted-reverse-proxy.md). For [
 - Rehearsed with Caddy 2.11.9 and nginx 1.30.9 in containers; not on a real host. A long-lived event stream through a proxy was not tested.
 - No migration or dependency change. Spend: none.
 
-## Approval presses during a pause are answered (2026-12-27; branch `fix/paused-command-feedback`, not merged)
+## Approval presses during a pause are answered (2026-12-27; merged in PR #115 at `07f12b7`)
 
 For [#92](https://github.com/ygtdmr/rolvya/issues/92). It changes the browser side of the budget approval, not server authority.
 
