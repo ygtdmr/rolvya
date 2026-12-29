@@ -3,7 +3,6 @@ use super::*;
 use crate::controller_keys::github_app::{GitHubAccess, GitHubMode, GitHubRemote};
 
 const PATH: &str = "/hooks/github";
-const SECRET: &[u8] = b"synthetic-webhook-secret-0123456789abcdef";
 
 /// What `serve` installs for a host configuration with these identities.
 pub(super) fn configured(
@@ -18,19 +17,23 @@ pub(super) fn configured(
     };
     GitHubRemote::receiver_fixture(store.clone(), key, &access)
 }
-/// The two records that the host command `github-app-intake` leaves.
+/// The two records that the host command `github-app-intake` leaves. Returns the webhook
+/// secret, which is new for every run.
 pub(super) async fn store_keys(
     store: &crate::PlanStore,
     key: &crate::controller_keys::ControllerKey,
     project: &rolvya_domain::ids::ProjectId,
-) {
+) -> String {
+    let secret = [(); 2]
+        .map(|()| crate::controller_keys::operations::random_id().unwrap())
+        .concat();
     use crate::controller_keys::secret_broker::{self as broker, github_intake};
     for (name, value) in [
         (
             github_intake::SIGNING,
             b"synthetic-signing-never-used".as_slice(),
         ),
-        (github_intake::WEBHOOK, SECRET),
+        (github_intake::WEBHOOK, secret.as_bytes()),
     ] {
         let scope = broker::RecordScope {
             connection: github_intake::scope(project, 123).unwrap(),
@@ -48,6 +51,7 @@ pub(super) async fn store_keys(
         .unwrap();
         tx.commit().await.unwrap();
     }
+    secret
 }
 
 struct Delivery<'a> {
@@ -203,11 +207,11 @@ async fn an_owner_consents_to_exactly_the_configured_repository() {
     assert_eq!(v["setup"]["keys"], serde_json::Value::Null);
     assert_eq!(v["setup"]["consent"], serde_json::Value::Null);
 
-    store_keys(&store, &r.server.auth.key, &project).await;
+    let secret = store_keys(&store, &r.server.auth.key, &project).await;
     let (_, v) = owner.call(Method::GET, &path, None, None).await;
     let setup = &v["setup"];
     assert_eq!(setup["keys"]["signing_key"]["version"], 1);
-    assert!(!v.to_string().contains("synthetic-webhook-secret"));
+    assert!(!v.to_string().contains(&secret));
     // Exactly the draft that the panel builds from this answer.
     let binding = serde_json::json!({
         "project":project.as_str(),"app":setup["app"],"installation":setup["installation"],
@@ -261,7 +265,8 @@ async fn an_owner_consents_to_exactly_the_configured_repository() {
     assert_eq!(recorded["matches"], true);
 
     let body = br#"{"action":"suspend","installation":{"id":7}}"#.to_vec();
-    let mut mac = <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(SECRET).unwrap();
+    let mut mac =
+        <hmac::Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(secret.as_bytes()).unwrap();
     hmac::Mac::update(&mut mac, &body);
     let signed = Delivery {
         id: "d-1",
