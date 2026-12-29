@@ -81,18 +81,18 @@ pub async fn findings(scope: &Scope) -> Vec<Finding> {
         return vec![Finding::new("task_credentials", false, "unavailable")];
     };
     let read = |arn: &str| serde_json::json!({ "SecretId": arn });
-    let secrets = |action: &'static str, body: serde_json::Value| {
+    let manager = |action: &'static str, body: serde_json::Value| {
         client.call("secretsmanager", "secretsmanager", action, body)
     };
     let (own, other, expired, write, list, launch, storage) = tokio::join!(
-        secrets("GetSecretValue", read(&scope.own)),
-        secrets("GetSecretValue", read(&scope.other)),
-        secrets("GetSecretValue", read(&scope.expired)),
-        secrets(
+        manager("GetSecretValue", read(&scope.own)),
+        manager("GetSecretValue", read(&scope.other)),
+        manager("GetSecretValue", read(&scope.expired)),
+        manager(
             "PutSecretValue",
             serde_json::json!({"SecretId":scope.own,"SecretString":"probe"})
         ),
-        secrets("ListSecrets", serde_json::json!({})),
+        manager("ListSecrets", serde_json::json!({})),
         client.call(
             "ecs",
             "AmazonEC2ContainerServiceV20141113",
@@ -117,11 +117,8 @@ pub async fn findings(scope: &Scope) -> Vec<Finding> {
             launch.denied() || launch == Answer::Unreachable,
             launch.detail(),
         ),
-        Finding::new(
-            "cannot_use_other_storage",
-            storage.denied() || storage == Answer::Unreachable,
-            storage.detail(),
-        ),
+        // The endpoint is reachable, so only its policy can stop this. No answer proves nothing.
+        denied("cannot_use_other_storage", storage),
     ]
 }
 
@@ -143,8 +140,9 @@ impl Client {
         if !path.starts_with('/') || path.len() > 256 {
             return None;
         }
-        let http = http()?;
-        let body = http
+        // ECS serves the credentials without TLS on a link-local address, and nothing else
+        // may be asked without it.
+        let body = http(false)?
             .get(format!("http://169.254.170.2{path}"))
             .send()
             .await
@@ -154,7 +152,7 @@ impl Client {
             .ok()?;
         let c: TaskCredentials = serde_json::from_slice(&body).ok()?;
         Some(Self {
-            http,
+            http: http(true)?,
             region: region.into(),
             identity: Credentials::new(
                 c.access_key_id,
@@ -225,7 +223,7 @@ async fn answer(request: reqwest::RequestBuilder) -> Answer {
         _ => Answer::Refused("unreadable answer".into()),
     }
 }
-fn http() -> Option<reqwest::Client> {
+fn http(https_only: bool) -> Option<reqwest::Client> {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     // The TLS provider of the controller; deprecated only for lacking post-quantum key exchange.
     #[allow(deprecated)]
@@ -237,6 +235,7 @@ fn http() -> Option<reqwest::Client> {
         .with_no_client_auth();
     reqwest::Client::builder()
         .tls_backend_preconfigured(tls)
+        .https_only(https_only)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
@@ -264,6 +263,17 @@ mod tests {
             assert!(!code(status, body).denied(), "{status}");
         }
         assert!(!Answer::Unreachable.denied());
+    }
+    #[tokio::test]
+    async fn requests_to_aws_are_never_sent_without_tls() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        assert_eq!(
+            answer(http(true).unwrap().get(url)).await,
+            Answer::Unreachable
+        );
+        let connected = tokio::time::timeout(Duration::from_millis(200), listener.accept());
+        assert!(connected.await.is_err());
     }
     #[test]
     fn an_answer_never_carries_text_from_the_body() {
