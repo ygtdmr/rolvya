@@ -1,0 +1,128 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ServicesOfTheTestInFrankfurt",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:*",
+        "ec2:*",
+        "ecr:*",
+        "ecs:*",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:GenerateDataKey*",
+        "logs:*",
+        "route53resolver:*",
+        "secretsmanager:*"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "eu-central-1"
+        }
+      }
+    },
+    {
+      "Sid": "CallsWithoutARegion",
+      "Effect": "Allow",
+      "Action": [
+        "ce:GetCostAndUsage",
+        "route53:AssociateVPCWithHostedZone",
+        "signin:AuthorizeOAuth2Access",
+        "signin:CreateOAuth2Token",
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OnlyRolesOfTheTest",
+      "Effect": "Allow",
+      "Action": [
+        "iam:*Role*",
+        "iam:SimulatePrincipalPolicy",
+        "sts:AssumeRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/rolvya-qualification-*"
+    },
+    {
+      "Sid": "ServiceRoleOfEcs",
+      "Effect": "Allow",
+      "Action": "iam:CreateServiceLinkedRole",
+      "Resource": "arn:aws:iam::*:role/aws-service-role/ecs.amazonaws.com/*",
+      "Condition": {
+        "StringEquals": {
+          "iam:AWSServiceName": "ecs.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "EveryNewRoleHasThisLimit",
+      "Effect": "Deny",
+      "Action": [
+        "iam:AttachRolePolicy",
+        "iam:CreateRole",
+        "iam:PutRolePolicy"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotLike": {
+          "iam:PermissionsBoundary": "arn:aws:iam::*:policy/rolvya-test-boundary"
+        }
+      }
+    },
+    {
+      "Sid": "NobodyLiftsThisLimit",
+      "Effect": "Deny",
+      "Action": [
+        "iam:*AccessKey*",
+        "iam:*LoginProfile*",
+        "iam:*PolicyVersion*",
+        "iam:*User*",
+        "iam:DeletePolicy",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:PutRolePermissionsBoundary"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OtherSystemsOfTheAccount",
+      "Effect": "Deny",
+      "Action": [
+        "account:*",
+        "lightsail:*",
+        "organizations:*"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NoServersNoWayOutNoLongTermCost",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:AllocateAddress",
+        "ec2:AllocateHosts",
+        "ec2:AttachInternetGateway",
+        "ec2:CreateCapacityReservation*",
+        "ec2:CreateClientVpnEndpoint",
+        "ec2:CreateEgressOnlyInternetGateway",
+        "ec2:CreateFleet",
+        "ec2:CreateInternetGateway",
+        "ec2:CreateNatGateway",
+        "ec2:CreateTransitGateway*",
+        "ec2:CreateVolume",
+        "ec2:CreateVpcPeeringConnection",
+        "ec2:CreateVpnConnection",
+        "ec2:AcceptVpcPeeringConnection",
+        "ec2:Purchase*",
+        "ec2:Request*",
+        "ec2:RunInstances",
+        "ec2:RunScheduledInstances",
+        "ecs:CreateCapacityProvider",
+        "ecs:CreateService",
+        "ecs:ExecuteCommand",
+        "ecs:RegisterContainerInstance"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

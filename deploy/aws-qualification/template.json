@@ -518,6 +518,9 @@
       "Type": "AWS::IAM::Role",
       "Condition": "Ready",
       "Properties": {
+        "PermissionsBoundary": {
+          "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:policy/rolvya-test-boundary"
+        },
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
           "Statement": [
@@ -592,6 +595,27 @@
       "Type": "AWS::SecretsManager::Secret",
       "Condition": "Ready",
       "Properties": {
+        "Name": {
+          "Fn::Join": [
+            "-",
+            [
+              "rolvya-qualification-a",
+              {
+                "Fn::Select": [
+                  2,
+                  {
+                    "Fn::Split": [
+                      "/",
+                      {
+                        "Ref": "AWS::StackId"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        },
         "Description": "Random value for the isolation test; protects nothing",
         "GenerateSecretString": {
           "PasswordLength": 32,
@@ -675,6 +699,27 @@
       "Type": "AWS::SecretsManager::Secret",
       "Condition": "Ready",
       "Properties": {
+        "Name": {
+          "Fn::Join": [
+            "-",
+            [
+              "rolvya-qualification-b",
+              {
+                "Fn::Select": [
+                  2,
+                  {
+                    "Fn::Split": [
+                      "/",
+                      {
+                        "Ref": "AWS::StackId"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        },
         "Description": "Random value for the isolation test; protects nothing",
         "GenerateSecretString": {
           "PasswordLength": 32,
@@ -758,6 +803,27 @@
       "Type": "AWS::SecretsManager::Secret",
       "Condition": "Ready",
       "Properties": {
+        "Name": {
+          "Fn::Join": [
+            "-",
+            [
+              "rolvya-qualification-expired",
+              {
+                "Fn::Select": [
+                  2,
+                  {
+                    "Fn::Split": [
+                      "/",
+                      {
+                        "Ref": "AWS::StackId"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          ]
+        },
         "Description": "Random value for the isolation test; protects nothing",
         "GenerateSecretString": {
           "PasswordLength": 32,
@@ -839,6 +905,9 @@
       "Type": "AWS::IAM::Role",
       "Condition": "Ready",
       "Properties": {
+        "PermissionsBoundary": {
+          "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:policy/rolvya-test-boundary"
+        },
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
           "Statement": [
@@ -904,6 +973,9 @@
       "Type": "AWS::IAM::Role",
       "Condition": "Ready",
       "Properties": {
+        "PermissionsBoundary": {
+          "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:policy/rolvya-test-boundary"
+        },
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",
           "Statement": [
@@ -1233,6 +1305,9 @@
       "Type": "AWS::IAM::Role",
       "Condition": "Ready",
       "Properties": {
+        "PermissionsBoundary": {
+          "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:policy/rolvya-test-boundary"
+        },
         "MaxSessionDuration": 3600,
         "AssumeRolePolicyDocument": {
           "Version": "2012-10-17",

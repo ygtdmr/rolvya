@@ -87,7 +87,17 @@ class Qualification:
         if found['Account'] != account:
             raise Failed('the AWS CLI is signed in to another account')
         if found['Arn'].endswith(':root'):
-            raise Failed('sign in with an administrator role or user, not as the root user')
+            raise Failed('sign in as the limited user of the test, not as the root user')
+
+    def check_separation(self):
+        """The account also holds other systems. A sign-in that can see its servers is too powerful."""
+        try:
+            self.call('lightsail', 'get-instances')
+        except Refused as error:
+            if error.name in ('AccessDenied', 'AccessDeniedException'):
+                return
+            raise
+        raise Failed('this sign-in can see other servers of the account; use the limited user of the test')
 
     def stack(self):
         try:
@@ -302,6 +312,7 @@ class Qualification:
         if not estimate() <= approved <= MAX_APPROVAL_USD:
             raise Failed(f'the approved amount must be between {estimate()} and {MAX_APPROVAL_USD} USD')
         self.check_account(account)
+        self.check_separation()
         if self.stack():
             raise Failed('an earlier test still exists; run `delete` first')
         start = self.clock()
@@ -329,12 +340,13 @@ class Qualification:
 
 
 def cost(call, account, start, end):
-    """What AWS charged between two days. The question itself costs 0.01 USD."""
+    """What AWS charged between two days, without Lightsail. The question itself costs 0.01 USD."""
     found = call('sts', 'get-caller-identity')
     if found['Account'] != account:
         raise Failed('the AWS CLI is signed in to another account')
     days = call('ce', 'get-cost-and-usage', '--time-period', f'Start={start},End={end}', '--granularity', 'DAILY',
-                '--metrics', 'UnblendedCost', '--group-by', 'Type=DIMENSION,Key=USAGE_TYPE')['ResultsByTime']
+                '--metrics', 'UnblendedCost', '--filter',
+                '{"Not":{"Dimensions":{"Key":"SERVICE","Values":["Amazon Lightsail"]}}}', '--group-by', 'Type=DIMENSION,Key=USAGE_TYPE')['ResultsByTime']
     total = {}
     for day in days:
         for group in day['Groups']:
