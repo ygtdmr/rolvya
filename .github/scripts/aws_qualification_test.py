@@ -86,7 +86,8 @@ class Template(unittest.TestCase):
 class FakeAws:
     """Answers like AWS for one account; remembers what exists."""
 
-    def __init__(self, account=ACCOUNT, arn='assumed-role/admin/me', leak=None, broken=None):
+    def __init__(self, account=ACCOUNT, arn='assumed-role/admin/me', leak=None, broken=None, wide=False):
+        self.wide = wide
         self.account, self.arn, self.leak, self.broken = account, arn, leak, broken
         self.stack, self.tasks, self.tokens, self.calls, self.operator = False, {}, {}, [], set()
 
@@ -100,6 +101,8 @@ class FakeAws:
             raise qualify.Refused('ServerException')
         if action == 'get-caller-identity':
             return {'Account': self.account, 'Arn': f'arn:aws:sts::{self.account}:{self.arn}'}
+        if action == 'get-instances' and not self.wide:
+            raise qualify.Refused('AccessDeniedException')
         if action == 'describe-managed-prefix-lists':
             return {'PrefixLists': [{'PrefixListId': 'pl-1234'}]}
         if action == 'create-stack':
@@ -147,61 +150,75 @@ def listed(value):
 
 
 class Permissions(unittest.TestCase):
-    """The limit for the whole test account, and the narrower rights of the person who runs the test."""
+    """The limit for the user and for every role of the test, and the narrower rights of the user."""
+    LIMIT = 'arn:aws:iam::*:policy/rolvya-test-boundary'
 
     def setUp(self):
-        self.limit = json.loads((FOLDER / 'account-limit.json').read_text())['Statement']
+        self.limit = json.loads((FOLDER / 'permissions-boundary.json').read_text())['Statement']
         self.operator = json.loads((FOLDER / 'operator-policy.json').read_text())['Statement']
 
-    def allowed(self, action):
-        return any(fnmatchcase(action, p) for s in self.operator for p in listed(s['Action']))
+    @staticmethod
+    def matching(statements, effect, action):
+        return [s for s in statements if s['Effect'] == effect and any(fnmatchcase(action, p) for p in listed(s['Action']))]
 
-    def denied_everywhere(self, action):
-        def hit(statement):
-            if 'NotAction' in statement:
-                return 'Condition' not in statement and not any(fnmatchcase(action, p) for p in statement['NotAction'])
-            return any(fnmatchcase(action, p) for p in statement['Action'])
-        return any(hit(statement) for statement in self.limit)
+    def possible(self, action):
+        """Whether the limit leaves an action open at all."""
+        denied = [s for s in self.matching(self.limit, 'Deny', action) if 'Condition' not in s]
+        return bool(self.matching(self.limit, 'Allow', action)) and not denied
 
     def test_the_operator_may_make_every_call_of_the_tool(self):
         fake = FakeAws()
         Runner().run_with(fake)
-        waiting = {'cloudformation:Wait'}
-        self.assertEqual([a for a in fake.operator - waiting if not self.allowed(a)], [])
+        for action in fake.operator - {'cloudformation:Wait', 'lightsail:GetInstances'}:
+            self.assertTrue(self.matching(self.operator, 'Allow', action), action)
 
-    def test_the_operator_cannot_start_tasks_read_secrets_or_create_lasting_access(self):
+    def test_the_operator_cannot_start_tasks_read_secrets_or_reach_other_systems(self):
         for action in ('ecs:RunTask', 'ecs:CreateService', 'secretsmanager:GetSecretValue', 'iam:CreateUser',
                        'iam:CreateAccessKey', 'iam:AttachRolePolicy', 'ec2:RunInstances', 'ec2:CreateNatGateway',
-                       'lightsail:DeleteInstance', 'organizations:LeaveOrganization', 's3:GetObject'):
-            self.assertFalse(self.allowed(action), action)
+                       'lightsail:GetInstances', 'lightsail:DeleteInstance', 's3:GetObject'):
+            self.assertFalse(self.matching(self.operator, 'Allow', action), action)
 
     def test_operator_rights_are_bound_to_the_region_or_to_names_of_the_test(self):
-        free = {'route53:AssociateVPCWithHostedZone', 'ce:GetCostAndUsage', 'sts:GetCallerIdentity'}
+        free = {'route53:AssociateVPCWithHostedZone', 'ce:GetCostAndUsage', 'sts:GetCallerIdentity',
+                'signin:AuthorizeOAuth2Access', 'signin:CreateOAuth2Token'}
         for statement in self.operator:
             self.assertEqual(statement['Effect'], 'Allow')
             if statement['Resource'] == '*' and 'Condition' not in statement:
                 self.assertLessEqual(set(listed(statement['Action'])), free)
 
-    def test_the_account_limit_stops_what_a_new_role_could_try(self):
-        for action in ('lightsail:DeleteInstance', 'lambda:InvokeFunction', 'ec2:RunInstances', 'ec2:CreateNatGateway',
-                       'ec2:CreateInternetGateway', 'ecs:CreateService', 'iam:CreateUser', 'iam:CreateAccessKey',
-                       'organizations:LeaveOrganization', 'bedrock:InvokeModel', 's3:CreateBucket'):
-            self.assertTrue(self.denied_everywhere(action), action)
-        self.assertTrue(all(statement['Effect'] == 'Deny' for statement in self.limit))
-        (region,) = [s for s in self.limit if 'Condition' in s]
-        self.assertEqual(region['Condition'], {'StringNotEquals': {'aws:RequestedRegion': qualify.REGION}})
+    def test_no_role_can_exist_without_the_limit(self):
+        for action in ('iam:CreateRole', 'iam:PutRolePolicy', 'iam:AttachRolePolicy'):
+            conditions = [s.get('Condition') for s in self.matching(self.limit, 'Deny', action)]
+            self.assertIn({'ArnNotLike': {'iam:PermissionsBoundary': self.LIMIT}}, conditions, action)
+        for action in ('iam:CreateRole', 'iam:PutRolePolicy'):
+            (allowed,) = self.matching(self.operator, 'Allow', action)
+            self.assertEqual(allowed['Condition'], {'ArnLike': {'iam:PermissionsBoundary': self.LIMIT}})
+        for resource in json.loads((FOLDER / 'template.json').read_text())['Resources'].values():
+            if resource['Type'] == 'AWS::IAM::Role':
+                self.assertEqual(resource['Properties']['PermissionsBoundary'],
+                                 {'Fn::Sub': 'arn:aws:iam::${AWS::AccountId}:policy/rolvya-test-boundary'})
+        for statement in self.limit:
+            if statement['Effect'] == 'Allow' and any(a.startswith(('iam:', 'sts:Assume')) for a in statement['Action']):
+                self.assertNotEqual(statement['Resource'], '*')
 
-    def test_the_account_limit_does_not_block_the_test_itself(self):
-        for statement in self.operator:
-            for action in listed(statement['Action']):
-                self.assertFalse(self.denied_everywhere(action), action)
-        for action in ('ecs:RunTask', 'secretsmanager:GetSecretValue', 'logs:PutLogEvents', 'ecr:BatchGetImage', 'kms:Decrypt'):
-            self.assertFalse(self.denied_everywhere(action), action)
+    def test_the_limit_stops_what_a_new_role_could_try(self):
+        for action in ('lightsail:GetInstances', 'lightsail:DeleteInstance', 'lambda:InvokeFunction', 'ec2:RunInstances',
+                       'ec2:CreateNatGateway', 'ec2:CreateInternetGateway', 'ecs:CreateService', 'iam:CreateUser',
+                       'iam:CreateAccessKey', 'iam:PutUserPolicy', 'iam:CreatePolicyVersion', 'iam:SetDefaultPolicyVersion',
+                       'iam:DeleteRolePermissionsBoundary', 'iam:DeleteUserPermissionsBoundary',
+                       'organizations:CreateOrganization', 'bedrock:InvokeModel', 's3:CreateBucket'):
+            self.assertFalse(self.possible(action), action)
 
-    def test_both_fit_into_the_consoles_limits(self):
-        for name, limit in (('account-limit.json', 5120), ('operator-policy.json', 10240)):
+    def test_the_limit_does_not_block_the_test_itself(self):
+        roles = ('ecs:RunTask', 'iam:PassRole', 'secretsmanager:GetSecretValue', 'logs:CreateLogStream', 'logs:PutLogEvents',
+                 'ecr:BatchGetImage', 'kms:Decrypt')
+        for action in [a for s in self.operator for a in listed(s['Action'])] + list(roles):
+            self.assertTrue(self.possible(action), action)
+
+    def test_both_fit_into_a_managed_policy(self):
+        for name in ('permissions-boundary.json', 'operator-policy.json'):
             text = json.dumps(json.loads((FOLDER / name).read_text()), separators=(',', ':'))
-            self.assertLess(len(text), limit, name)
+            self.assertLess(len(text), 6144, name)
 
 
 class Runner(unittest.TestCase):
@@ -237,7 +254,7 @@ class Runner(unittest.TestCase):
 
     def test_nothing_is_created_without_the_right_account_and_approval(self):
         for fake, approved, account in ((FakeAws(), 2.0, '999999999999'), (FakeAws(arn='root'), 2.0, ACCOUNT),
-                                        (FakeAws(), 0.5, ACCOUNT), (FakeAws(), 50.0, ACCOUNT)):
+                                        (FakeAws(wide=True), 2.0, ACCOUNT), (FakeAws(), 0.5, ACCOUNT), (FakeAws(), 50.0, ACCOUNT)):
             with self.assertRaises(qualify.Failed):
                 self.run_with(fake, approved, account)
             self.assertNotIn('create-stack', fake.calls)

@@ -2,7 +2,16 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Narrow access for the AWS isolation test (2026-12-29; branch `feat/aws-test-account`, not merged)
+## IAM user for the AWS isolation test (2026-12-29; branch `feat/aws-iam-user`, not merged)
+
+For [#58](https://github.com/ygtdmr/rolvya/issues/58). The Owner decided against a separate member account: the test runs in the existing AWS account as an IAM user with limited rights. This replaces the account limit of PR #126.
+
+- A permissions boundary is the upper limit of the user and of every role that the test creates. It excludes Lightsail, servers, gateways, other users and access keys. The template sets it on all roles, and a role without it cannot be created.
+- The tool stops before it creates anything if its sign-in can see the account's Lightsail servers.
+- Other systems share the account, so a mistake in a policy could reach them. [The runbook](../operations/aws-qualification.md) names this risk and has the setup steps.
+- Tested offline only. No AWS user exists yet. Spend: none.
+
+## Narrow access for the AWS isolation test (2026-12-29; merged in PR #126 at `bcfe629`; replaced by the section above)
 
 For [#58](https://github.com/ygtdmr/rolvya/issues/58), by Owner decision: the test runs in a member account below the Owner's main account, with limited rights instead of an administrator. Two policies in `deploy/aws-qualification` limit the whole test account and the person who runs the test; [the runbook](../operations/aws-qualification.md) has the setup steps. Offline tests compare both with the calls of the tool. Neither policy has been used at AWS, and no account exists yet. Spend: none.
 
