@@ -186,7 +186,11 @@ pub(super) async fn verified(
 ) -> Result<envelope::Opened, OperationError> {
     envelope::open(key, destination.get(id).await?, &mut std::io::sink())
 }
+/// The newest recovery point may be this old, here and outside the host.
 pub(super) const FREQUENT_SECONDS: i64 = 900;
+/// `serve` looks once a minute, and once a minute for copies outside the host. Starting two
+/// minutes early keeps both inside [`FREQUENT_SECONDS`].
+const FREQUENT_INTERVAL_SECONDS: i64 = FREQUENT_SECONDS - 120;
 const DAY_SECONDS: i64 = 86400;
 const HOUR_SECONDS: i64 = 3600;
 /// Tables that change without any change worth a new recovery point: the control loop's
@@ -266,7 +270,7 @@ impl HostOperator {
         let (last, seconds) = match class {
             BackupClass::Frequent => (
                 "SELECT max(t) FROM (SELECT recorded_at AS t FROM controller_backup_points WHERE class='frequent' UNION ALL SELECT checked_at FROM controller_backup_check)",
-                FREQUENT_SECONDS,
+                FREQUENT_INTERVAL_SECONDS,
             ),
             BackupClass::Daily => (
                 "SELECT max(recorded_at) FROM controller_backup_points WHERE class='daily'",

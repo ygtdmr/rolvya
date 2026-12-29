@@ -7,7 +7,7 @@ mod http;
 mod model;
 #[cfg(feature = "offline-validation")]
 pub mod offline;
-mod publication;
+pub(in crate::controller_keys) mod publication;
 pub(in crate::controller_keys) use publication::{panel_activity, panel_receipt};
 mod webhook;
 use super::{ControllerBootstrap, ControllerKey};

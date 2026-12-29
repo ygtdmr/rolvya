@@ -644,6 +644,31 @@ export const en = {
     "Restored records: external state needs reconciliation and new spending is blocked.",
   "status.bar.asOf": "Snapshot {at} UTC",
   "status.bar.refresh": "Refresh",
+  "restore.title": "Restored from a backup",
+  "restore.lead":
+    "New work and new spending stay paused until an Owner releases this project.",
+  "restore.time": "Backup of {backup} UTC, restored {restored} UTC.",
+  "restore.timeUnknown":
+    "Restored {restored} UTC. The time of the backup is not recorded.",
+  "restore.check.work": "Unfinished work:",
+  "restore.check.cloud": "Cloud tasks not confirmed as stopped:",
+  "restore.check.spending": "Costs not settled:",
+  "restore.check.github": "GitHub writes not confirmed:",
+  "restore.open": "{open} open of {total}",
+  "restore.clear": "none",
+  "restore.blocked":
+    "This project cannot be released while an item above is open.",
+  "restore.confirm":
+    "I checked my model provider, my cloud account and GitHub. Nothing was started, spent or written for this project after the backup that is missing here.",
+  "restore.prepare": "Prepare release",
+  "restore.commit": "Release this project",
+  "restore.heldVerb": "a release",
+  "restore.committed":
+    "This project is released. New work and spending need the usual approvals again.",
+  "restore.denied":
+    "The release was refused or the project changed. Check again before you prepare a new release.",
+  "restore.failed": "The restore state of this project could not be read.",
+  "restore.again": "Check again",
   "toast.paging":
     "Older records could not be verified. Refresh before continuing.",
   "toast.demoAdvanced":

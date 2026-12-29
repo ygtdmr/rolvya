@@ -206,7 +206,7 @@ impl SyntheticCoordinator {
         t: &TaskRef,
         now: i64,
     ) -> Result<(CodingContext, PinnedSource, i64), OrchestrationError> {
-        if !crate::controller_keys::operations::external_authority_available(c).await? {
+        if !crate::controller_keys::operations::external_authority_available(c, &t.plan.project_id).await? {
             return Err(OrchestrationError::RecoveryRequired);
         }
         let paused: bool = sqlx::query_scalar(

@@ -496,7 +496,7 @@ impl WorkerSecurity {
         g: &IdentityGrant,
         t: i64,
     ) -> Result<(), WorkerAuthError> {
-        if !crate::controller_keys::operations::external_authority_available(c).await? {
+        if !crate::controller_keys::operations::external_authority_available(c, &check.binding.task.plan.project_id).await? {
             return Err(WorkerAuthError::Denied);
         }
         self.grant_current(check, g, t)?;

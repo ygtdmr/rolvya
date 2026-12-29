@@ -458,7 +458,7 @@ async fn apply_authorized(
     gate: FinanceGate<'_>,
 ) -> Result<FinancialReceipt, FinanceError> {
     if matches!(request.command, FinancialCommand::Reserve { .. })
-        && !crate::controller_keys::operations::external_authority_available(connection).await?
+        && !crate::controller_keys::operations::external_authority_available(connection, &request.project).await?
     {
         return Err(FinanceError::UncertainExposure);
     }

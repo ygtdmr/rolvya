@@ -110,6 +110,17 @@ async fn browser_https_driver() {
                     .unwrap();
                 std::io::Write::write_all(&mut file, code.as_bytes()).unwrap();
             }
+            // As `restore-db` leaves it: a hold for the whole installation.
+            "restore" => {
+                sqlx::query("INSERT INTO controller_restore_holds VALUES(?,?,?,?)")
+                    .bind("a1".repeat(32))
+                    .bind("b1".repeat(32))
+                    .bind("c1".repeat(32))
+                    .bind(r.seed.clock.load(Ordering::SeqCst))
+                    .execute(&r.seed.store.pool)
+                    .await
+                    .unwrap();
+            }
             "advance" => {
                 r.seed.clock.fetch_add(3600, Ordering::SeqCst);
             }

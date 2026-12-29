@@ -2,13 +2,24 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Choice of backup location (2026-12-29; branch `feat/remote-only-backups`, not merged)
+## Release of a restore hold (2026-12-29; branch `feat/restore-hold-release`, not merged)
+
+Last part of [#56](https://github.com/ygtdmr/rolvya/issues/56). [ADR 0056](../decisions/0056-restore-hold-release.md) is **Proposed**. It adds a browser write that lets a restored project work and spend again.
+
+- An Owner releases the hold for one project with a fresh password proof. Unfinished work, cloud tasks not confirmed as stopped, costs that are not final and unconfirmed GitHub writes refuse it and are shown. The Owner states that nothing unknown happened after the backup; Rolvya cannot check that.
+- Migration `0034_restore_releases.sql` keeps each release with the Owner, time and evidence. The hold row stays, and a later restore holds again. Every check of the hold is now per project.
+- The panel shows a card on a held project, in all eight languages, also when the project has no plan.
+- The frequent backup starts after 13 instead of 15 minutes, so its copy outside the host normally exists before the last one is 15 minutes old.
+- The [restore drill](../operations/backup-recovery.md#drill-of-2026-12-29) passed: 34 s to an answering panel, no data loss.
+- Not done on a real installation: the release itself. An open GitHub write or cloud record cannot be cleared under the hold. Spend: none.
+
+## Choice of backup location (2026-12-29; merged in PR #122 at `58d8bea`)
 
 Requested by the Owner; second part of [#56](https://github.com/ygtdmr/rolvya/issues/56) and point 8 of [ADR 0055](../decisions/0055-offsite-backup-copies.md).
 
 - Backups can be kept on the host, in the bucket, or in both. `"keep_local": false` removes a local backup after its copy was verified and recorded. The default keeps both. There is no panel setting; it is host configuration.
 - Fix: a bucket with a retention lock may answer a repeated upload with `409` instead of `412` (documented by Cloudflare R2). The copy was then reported as failed although the object was stored. It is now read back and compared, as after `412`.
-- No migration. Not tested against a real provider. Spend: none.
+- No migration. Used on a real installation with Cloudflare R2: copy and readback work, and the bucket's lock refused to delete or overwrite a copy (`409`). Spend: none.
 
 ## Backup copies outside the host (2026-12-28; merged in PR #121 at `7e3bafb`)
 
@@ -16,8 +27,8 @@ First part of [#56](https://github.com/ygtdmr/rolvya/issues/56). [ADR 0055](../d
 
 - With an `offsite_backup` section, `serve` copies the newest encrypted backups to one S3-compatible bucket, reads each back and records it (migration `0033_backup_copies.sql`). It never deletes or replaces an object. Without the section nothing changes.
 - New host commands: `offsite-copy`, `offsite-list` and `offsite-fetch`. The last two work on a new host without a database. `readiness` reports `offsite_backup`.
-- Tested against an in-process fixture, AWS's published signature example and, once by hand, a local S3-compatible server (Versity S3 Gateway 1.12.0). **No real provider was used yet.**
-- Still open in #56: a real bucket, the restore drill with measured times, custody of the keys outside the host, and the release of the restore hold after reconciliation. Spend: none.
+- Tested against an in-process fixture, AWS's published signature example and, once by hand, a local S3-compatible server (Versity S3 Gateway 1.12.0). A real provider was first used after PR #122.
+- Then still open in #56: a real bucket, the restore drill, custody of the keys outside the host, and the release of the restore hold. Spend: none.
 
 ## Project creation and first real installation (2026-12-28; merged in PR #120 at `ef8a6cb`)
 

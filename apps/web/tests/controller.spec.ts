@@ -372,6 +372,47 @@ test("real Viewer cannot read another project or authorize money", async ({
     page.getByRole("heading", { name: "project-a", exact: true }),
   ).toBeVisible();
 });
+test("an Owner releases a restored project with a fresh password and only that project", async ({
+  page,
+  controller,
+}) => {
+  await controller.signIn(page);
+  await controller.command("restore");
+  await page.reload();
+  const card = page.locator("[data-ui=restore-release]");
+  await expect(
+    card.getByRole("heading", { name: "Restored from a backup" }),
+  ).toBeVisible();
+  await expect(page.locator("[data-ui=connectivity-banner]")).toContainText(
+    "external state needs reconciliation",
+  );
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  const prepare = card.getByRole("button", { name: "Prepare release" });
+  await expect(prepare).toBeDisabled();
+  await card.getByRole("checkbox").check();
+  await prepare.click();
+  await privateInput(
+    card.getByLabel("Current password · fresh Owner verification"),
+    controller.info.password,
+  );
+  await card.getByRole("button", { name: "Verify this action" }).click();
+  await card.getByRole("button", { name: "Release this project" }).click();
+  await expect(page.getByText(/^This project is released/)).toBeVisible();
+  await expect(page.locator("[data-ui=connectivity-banner]")).toContainText(
+    "Snapshot current",
+  );
+  await page.reload();
+  await expect(page.getByText("Bounded panel task").first()).toBeVisible();
+  await expect(card).toHaveCount(0);
+  // The other project has no plan, so no snapshot could say that it is held.
+  await page.goto(controller.info.url + "/#/projects/project-b");
+  await expect(card).toBeVisible();
+});
 test("planning Owner drafts, reviews and activates the exact frozen plan", async ({
   page,
   controller,

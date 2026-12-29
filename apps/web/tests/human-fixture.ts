@@ -22,7 +22,9 @@ interface FixtureInfo {
 }
 interface Controller {
   info: FixtureInfo;
-  command: (command: "emit" | "revoke" | "advance" | "role") => Promise<void>;
+  command: (
+    command: "emit" | "revoke" | "advance" | "role" | "restore",
+  ) => Promise<void>;
   freshFactor: () => Promise<string>;
   deliveredMessage: (
     kind: "otp" | "magic_link",

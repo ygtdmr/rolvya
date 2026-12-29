@@ -409,7 +409,7 @@ impl HumanAuth {
             activity.extend(page.items);
         }
         let recovery_required =
-            !crate::controller_keys::operations::external_authority_available(&mut tx).await?;
+            !crate::controller_keys::operations::external_authority_available(&mut tx, p).await?;
         let snapshot = PanelSnapshot {
             schema: 2,
             pages,

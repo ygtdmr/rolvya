@@ -53,7 +53,7 @@ impl HumanAuth {
             .await
             .map_err(|_| AuthError::Unavailable)?;
         let recovery_required =
-            !crate::controller_keys::operations::external_authority_available(tx).await?;
+            !crate::controller_keys::operations::external_authority_available(tx, p).await?;
         let settled = f.settled.total().map_err(|_| AuthError::Unavailable)?;
         let reserved = f.held.total().map_err(|_| AuthError::Unavailable)?;
         let provisional = f.provisional.total().map_err(|_| AuthError::Unavailable)?;

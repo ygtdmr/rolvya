@@ -57,7 +57,7 @@ async fn a_frequent_backup_is_skipped_only_while_nothing_changed() {
         assert_eq!(points(&f).await, 2);
         assert!(f.op.backup_current().await.unwrap());
     }
-    // The check itself counts for the schedule, so the next one is 15 minutes later.
+    // The check itself counts for the schedule, so the next one is a full interval later.
     execute(&f, "INSERT INTO first VALUES(1)").await;
     frequent().await.unwrap();
     assert_eq!(points(&f).await, 2);
@@ -80,6 +80,23 @@ async fn a_frequent_backup_is_skipped_only_while_nothing_changed() {
     // An explicit backup never depends on changes.
     f.op.backup(BackupClass::Frequent).await.unwrap();
     assert_eq!(points(&f).await, 6);
+    f.op.close().await;
+}
+/// Two one-minute loops follow the schedule: the backup itself and its copy off the host.
+/// Both must fit before the point is 15 minutes old, so readiness never sees a gap either.
+#[tokio::test]
+async fn the_next_frequent_backup_starts_early_enough_for_its_copy() {
+    let f = Fixture::new().await;
+    f.initialize().await;
+    f.op.scheduled_backup(BackupClass::Frequent).await.unwrap();
+    execute(&f, "CREATE TABLE first(x)").await;
+    age(&f, 700).await;
+    f.op.scheduled_backup(BackupClass::Frequent).await.unwrap();
+    assert_eq!(points(&f).await, 1);
+    age(&f, 80).await;
+    assert!(f.op.backup_current().await.unwrap());
+    f.op.scheduled_backup(BackupClass::Frequent).await.unwrap();
+    assert_eq!(points(&f).await, 2);
     f.op.close().await;
 }
 #[tokio::test]

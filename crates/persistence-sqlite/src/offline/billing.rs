@@ -116,7 +116,7 @@ pub(crate) async fn settle(store: &PlanStore, invoice: &Invoice) -> Result<bool,
     let l = &invoice.lease;
     let (project, attempt) = (&l.task.plan.project_id, &l.attempt_id);
     let mut tx = store.pool.begin_immediate().await?;
-    if !crate::controller_keys::operations::external_authority_available(&mut tx).await? {
+    if !crate::controller_keys::operations::external_authority_available(&mut tx, project).await? {
         return Ok(false);
     }
     let ended: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM attempt_states s JOIN dispatch_operations d USING(project_id,attempt_id) WHERE s.project_id=? AND s.attempt_id=? AND s.state IN ('succeeded','fenced') AND d.state='finished')")

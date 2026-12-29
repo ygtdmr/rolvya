@@ -18,6 +18,7 @@ mod plan;
 mod provider;
 mod proxy;
 mod repository;
+mod restore;
 mod routes;
 mod server;
 #[cfg(test)]

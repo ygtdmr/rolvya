@@ -41,6 +41,12 @@ const PlanActivation = lazy(() =>
     default: m.PlanActivation,
   })),
 );
+// Only a project restored from a backup needs this decision.
+const RestoreRelease = lazy(() =>
+  import("../features/restore-release").then((m) => ({
+    default: m.RestoreRelease,
+  })),
+);
 const plainClick = (e: MouseEvent<HTMLAnchorElement>) =>
   !e.defaultPrevented &&
   e.button === 0 &&
@@ -102,6 +108,16 @@ export function Shell() {
   const { snapshot, availability, loading, projects } = data;
   const project = requested ?? snapshot?.project.id ?? null;
 
+  // Stays after the release, so its confirmation outlives the refreshed snapshot.
+  const heldProject = useRef<string | null>(null);
+  if (snapshot?.recoveryRequired || snapshot?.finance?.recoveryRequired)
+    heldProject.current = snapshot.project.id;
+  const restoreScope =
+    data.planScope ??
+    (snapshot && heldProject.current === snapshot.project.id
+      ? snapshot.project.id
+      : null);
+
   const go = useCallback(
     (to: Section, task: string | null = null) => {
       if (!project) return void navigate({ to: "/" });
@@ -159,6 +175,16 @@ export function Shell() {
             }
             onRefresh={data.refresh}
           />
+          {/* A project without an active plan has no snapshot that could say it. */}
+          {!standalone && restoreScope && (
+            <Suspense fallback={null}>
+              <RestoreRelease
+                key={restoreScope}
+                project={restoreScope}
+                onReleased={data.refresh}
+              />
+            </Suspense>
+          )}
           <div className="min-w-0">
             {standalone ? (
               <Outlet />

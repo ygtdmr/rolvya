@@ -124,7 +124,7 @@ impl GitHubRemote {
         let now = self.now()?;
         let mut tx = self.store.pool.begin_immediate().await?;
         // A restored controller signs nothing, not even for a read.
-        if !crate::controller_keys::operations::external_authority_available(&mut tx).await? {
+        if !crate::controller_keys::operations::external_authority_available(&mut tx, &b.binding.project).await? {
             return Err(GitError::Denied);
         }
         let jwt =
@@ -372,7 +372,7 @@ impl GitHubRemote {
         co: &SyntheticCoordinator,
         i: &Intent,
     ) -> Result<(), GitError> {
-        if !crate::controller_keys::operations::external_authority_available(c).await? {
+        if !crate::controller_keys::operations::external_authority_available(c, &i.lease.task.plan.project_id).await? {
             return Err(GitError::Denied);
         }
         let b = consent::current(c, &self.key, &i.lease.task.plan.project_id, self.now()?).await?;
@@ -908,6 +908,31 @@ async fn load_in(
         return Err(GitError::Integrity);
     }
     Ok(Some(i))
+}
+/// All publications of a project, and those whose effect on GitHub this controller has not
+/// confirmed. Under a restore hold an intent that was never sent counts too: it may have
+/// been sent after the backup.
+pub(in crate::controller_keys) async fn unconfirmed(
+    c: &mut sqlx::SqliteConnection,
+    k: &ControllerKey,
+    p: &ProjectId,
+) -> Result<(i64, i64), GitError> {
+    let operations: Vec<String> = sqlx::query_scalar(
+        "SELECT operation_id FROM git_publications WHERE project_id=? ORDER BY operation_id",
+    )
+    .bind(p.as_str())
+    .fetch_all(&mut *c)
+    .await?;
+    let mut open = 0;
+    for op in &operations {
+        let events = events(c, k, p, op).await?;
+        let has = |kind: &str| events.iter().any(|e| e.kind == kind);
+        let request_open = has("pr_prepared") && !has("pr_created");
+        if !has("blocked") && (!has("published") || request_open) {
+            open += 1;
+        }
+    }
+    Ok((operations.len() as i64, open))
 }
 async fn events(
     c: &mut sqlx::SqliteConnection,

@@ -128,7 +128,7 @@ impl SecretBroker {
         c: &mut sqlx::SqliteConnection,
         project: &ProjectId,
     ) -> Result<(RecordScope, SecretVersion), BrokerError> {
-        if !crate::controller_keys::operations::external_authority_available(c).await? {
+        if !crate::controller_keys::operations::external_authority_available(c, project).await? {
             return Err(BrokerError::UnavailableAuthority);
         }
         let now = self.now()?;

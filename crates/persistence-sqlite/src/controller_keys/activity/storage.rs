@@ -645,13 +645,24 @@ impl ActivityArchive {
         pace: &dyn Pace,
     ) -> Outcome<Vec<MigrationReport>> {
         let mut c = store.pool.begin().await?;
-        if !super::super::operations::external_authority_available(&mut c).await? {
-            return Err(ActivityError::Conflict);
-        }
-        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT migration_id FROM activity_migrations WHERE state IN {OPEN} OR (state='cancelled' AND EXISTS(SELECT 1 FROM activity_migration_objects o WHERE o.migration_id=activity_migrations.migration_id AND o.inflight=1)) ORDER BY approved_at,rowid")))
+        let open: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT migration_id,project_id FROM activity_migrations WHERE state IN {OPEN} OR (state='cancelled' AND EXISTS(SELECT 1 FROM activity_migration_objects o WHERE o.migration_id=activity_migrations.migration_id AND o.inflight=1)) ORDER BY approved_at,rowid")))
             .fetch_all(&mut *c)
             .await?;
+        // A project under a restore hold copies nothing; the others continue.
+        let mut ids = Vec::with_capacity(open.len());
+        let mut held = false;
+        for (id, project) in open {
+            let project = ProjectId::new(project).map_err(|_| ActivityError::Storage)?;
+            if super::super::operations::external_authority_available(&mut c, &project).await? {
+                ids.push(id);
+            } else {
+                held = true;
+            }
+        }
         c.commit().await?;
+        if held && ids.is_empty() {
+            return Err(ActivityError::Conflict);
+        }
         let mut out = Vec::new();
         for id in ids {
             match self.run(store, pace, &id).await {

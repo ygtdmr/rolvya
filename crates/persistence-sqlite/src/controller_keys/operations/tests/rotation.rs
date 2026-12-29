@@ -724,7 +724,7 @@ async fn restore(
     }
     let result = opened(&op).await;
     let mut tx = op.store.pool.begin().await.unwrap();
-    assert!(!external_authority_available(&mut tx).await.unwrap());
+    assert!(!external_authority_available(&mut tx, &rolvya_domain::ids::ProjectId::new("project-a").unwrap()).await.unwrap());
     tx.commit().await.unwrap();
     op.store.check_integrity().await.unwrap();
     op.close().await;

@@ -328,6 +328,7 @@ impl HumanBrowserServer {
                 Some(OwnerCommand::Repository(decode(&body)?))
             }
             Some("activity-storage") if post => Some(OwnerCommand::Storage(decode(&body)?)),
+            Some("restore-release") if post => Some(OwnerCommand::Restore(decode(&body)?)),
             _ => None,
         };
         let mut storage_prepare = if project_resource == Some("activity-storage/prepare") && post {
@@ -838,12 +839,20 @@ impl HumanBrowserServer {
                             .budget_command(handle, &p, command, context, &client)
                             .await;
                     }
+                    Some(OwnerCommand::Restore(command)) if kind == "restore-release" => {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
                     Some(_) => return Err(AuthError::InvalidInput),
                     None => {}
                 }
                 if kind == "activity-storage/prepare" {
                     let input = storage_prepare.take().ok_or(AuthError::InvalidInput)?;
                     return self.storage_prepare(handle, &p, input, context).await;
+                }
+                if kind == "restore-release" {
+                    return self.restore_status(handle, &p, context).await;
                 }
                 if kind == "activity-storage" {
                     return self.storage_status(handle, &p, context).await;
@@ -910,6 +919,7 @@ impl HumanBrowserServer {
                         PanelActionKind::GitRepository,
                     ),
                     ("activity-storage/", PanelActionKind::ActivityStorage),
+                    ("restore-release/", PanelActionKind::RestoreRelease),
                 ] {
                     if let Some(id) = kind.strip_prefix(prefix) {
                         return self.budget_status(handle, &p, id, context, action).await;
@@ -1008,6 +1018,7 @@ enum OwnerCommand {
     Infrastructure(super::budget::Command<super::infrastructure::AccountProposal>),
     Repository(super::budget::Command<super::repository::RepositoryProposal>),
     Storage(super::budget::Command<super::activity::StorageProposal>),
+    Restore(super::budget::Command<super::restore::ReleaseProposal>),
 }
 impl OwnerCommand {
     fn transport(&self) -> Option<TransportOperation> {
@@ -1018,6 +1029,7 @@ impl OwnerCommand {
             Self::Infrastructure(c) => c.transport(),
             Self::Repository(c) => c.transport(),
             Self::Storage(c) => c.transport(),
+            Self::Restore(c) => c.transport(),
         }
     }
 }

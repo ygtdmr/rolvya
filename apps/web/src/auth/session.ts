@@ -18,6 +18,11 @@ import {
   type PlanProposal,
   type PlanReview,
 } from "../api/plan";
+import {
+  parseRestoreHold,
+  type RestoreHold,
+  type RestoreProposal,
+} from "../api/restore";
 /** Project-scoped command or read resources; never a generic router. */
 type ProjectResource =
   | "budget"
@@ -27,7 +32,8 @@ type ProjectResource =
   | `plan/review/${string}/${number}`
   | "plan/conversations"
   | "plan/conversations/archive"
-  | "plan/conversations/delete";
+  | "plan/conversations/delete"
+  | "restore-release";
 export type AuthPhase =
   | "checking"
   | "unauthenticated"
@@ -291,6 +297,17 @@ export class BrowserSession {
   ): Promise<BudgetReceipt> =>
     this.#ownerAction(project, "budget", input, (v) =>
       parseActionReceipt(v, "budget"),
+    );
+  /** ADR 0056: Owner-only view of a restore hold; `null` when nothing holds it. */
+  restoreHold = async (project: string): Promise<RestoreHold | null> =>
+    this.#ownerAction(project, "restore-release", null, parseRestoreHold);
+  /** ADR 0056: release of the exact reviewed state for this project only. */
+  restoreRelease = async (
+    project: string,
+    input: ActionCommand<RestoreProposal> | { status: string },
+  ): Promise<ActionReceipt> =>
+    this.#ownerAction(project, "restore-release", input, (v) =>
+      parseActionReceipt(v, "restore"),
     );
   /** RC-03: first activation of the exact reviewed frozen plan. */
   planActivation = async (

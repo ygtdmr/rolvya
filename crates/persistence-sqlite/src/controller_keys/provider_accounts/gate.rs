@@ -263,7 +263,7 @@ pub(crate) async fn reserve<P: SchedulerPolicy + ?Sized>(
     a: &ExecutionAssignment,
     t: i64,
 ) -> Result<(), RegistryError> {
-    if !crate::controller_keys::operations::external_authority_available(c).await? {
+    if !crate::controller_keys::operations::external_authority_available(c, &r.task.plan.project_id).await? {
         return Err(RegistryError::Denied);
     }
     let Some(registry) = policy.provider_registry() else {
@@ -324,7 +324,7 @@ pub(crate) async fn current<P: SchedulerPolicy + ?Sized>(
     a: &ExecutionAssignment,
     t: i64,
 ) -> Result<(), RegistryError> {
-    if !crate::controller_keys::operations::external_authority_available(c).await? {
+    if !crate::controller_keys::operations::external_authority_available(c, &r.task.plan.project_id).await? {
         return Err(RegistryError::Denied);
     }
     let Some(registry) = policy.provider_registry() else {

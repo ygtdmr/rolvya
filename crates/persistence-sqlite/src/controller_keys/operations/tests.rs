@@ -408,7 +408,7 @@ async fn encrypted_snapshot_and_separate_key_kit_restore_matching_installation()
         user.as_str()
     );
     let mut tx = op.store.pool.begin().await.unwrap();
-    assert!(!external_authority_available(&mut tx).await.unwrap());
+    assert!(!external_authority_available(&mut tx, &rolvya_domain::ids::ProjectId::new("project-a").unwrap()).await.unwrap());
     tx.commit().await.unwrap();
     assert!(!op.readiness().await.unwrap().billable_execution_allowed);
     println!(

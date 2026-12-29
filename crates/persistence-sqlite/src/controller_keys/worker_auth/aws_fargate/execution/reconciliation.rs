@@ -107,7 +107,7 @@ pub(crate) async fn inspect_journal(
         return Err(E::ResourceLimit);
     }
     let (keys, next) = page_keys(c, project, after, limit).await?;
-    let restored = !crate::controller_keys::operations::external_authority_available(c).await?;
+    let restored = !crate::controller_keys::operations::external_authority_available(c, project).await?;
     let mut out = Vec::with_capacity(keys.len());
     for id in keys {
         let row=sqlx::query("SELECT record,record_mac,request_digest,purpose,attempt_id FROM aws_launch_requests WHERE project_id=? AND attempt_id=? AND purpose=?").bind(project.as_str()).bind(id.attempt.as_str()).bind(id.purpose.name()).fetch_one(&mut *c).await?;

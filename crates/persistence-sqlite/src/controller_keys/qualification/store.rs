@@ -232,7 +232,7 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
         self.verify(&r, now)?;
         let mut c = self.store.pool.begin_immediate().await?;
         self.current_installation(&s.statement.scope)?;
-        if !super::super::operations::external_authority_available(&mut c).await? {
+        if !super::super::operations::external_authority_available(&mut c, &s.statement.scope.project).await? {
             return Err(E::Revoked);
         }
         self.insert(&mut c, &r, now).await?;
@@ -380,7 +380,7 @@ impl<K: Borrow<ControllerKey>> QualificationStore<K> {
                 }
             }
         }
-        let restore_hold = !super::super::operations::external_authority_available(c).await?;
+        let restore_hold = !super::super::operations::external_authority_available(c, &scope.project).await?;
         let budget = crate::finance::snapshot(c, &scope.project)
             .await
             .map_err(|_| E::Scope)?;
