@@ -55,9 +55,13 @@ updates:
         applies-to: security-updates
         patterns: ['*']
 
-  # The base image of the container image, pinned by digest.
+  # The base images, pinned by digest.
   - package-ecosystem: docker
-    directory: /deploy/container
+    directories: [/deploy/container, /deploy/aws-qualification]
+    # The Rust version is set in rust-toolchain.toml; only its digest may change here.
+    ignore:
+      - dependency-name: rust
+        update-types: ['version-update:semver-major', 'version-update:semver-minor', 'version-update:semver-patch']
     schedule:
       interval: monthly
     cooldown:

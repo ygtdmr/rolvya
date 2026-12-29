@@ -1,0 +1,1477 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Rolvya PROD-05: short-lived Fargate isolation test. Delete the stack after the test.",
+  "Parameters": {
+    "ImageDigest": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^sha256:[0-9a-f]{64}$",
+      "Description": "Empty creates only the image repository"
+    },
+    "ExpiresAt": {
+      "Type": "String",
+      "AllowedPattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "Description": "No task can be started and no secret read after this time"
+    },
+    "StoragePrefixList": {
+      "Type": "String",
+      "AllowedPattern": "^pl-[0-9a-f]+$",
+      "Description": "AWS-managed prefix list of S3 in this region"
+    }
+  },
+  "Conditions": {
+    "Ready": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "ImageDigest"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  "Rules": {
+    "Frankfurt": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Equals": [
+              {
+                "Ref": "AWS::Region"
+              },
+              "eu-central-1"
+            ]
+          },
+          "AssertDescription": "The test is priced and approved for eu-central-1 only"
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "Repository": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "RepositoryName": "rolvya-qualification-probe",
+        "ImageTagMutability": "IMMUTABLE",
+        "EmptyOnDelete": true,
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "Vpc": {
+      "Type": "AWS::EC2::VPC",
+      "Condition": "Ready",
+      "Properties": {
+        "CidrBlock": "10.90.0.0/24",
+        "EnableDnsSupport": true,
+        "EnableDnsHostnames": true,
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "Subnet": {
+      "Type": "AWS::EC2::Subnet",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "CidrBlock": "10.90.0.0/26",
+        "MapPublicIpOnLaunch": false,
+        "AvailabilityZone": {
+          "Fn::Select": [
+            0,
+            {
+              "Fn::GetAZs": ""
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "RouteTable": {
+      "Type": "AWS::EC2::RouteTable",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "SubnetRoutes": {
+      "Type": "AWS::EC2::SubnetRouteTableAssociation",
+      "Condition": "Ready",
+      "Properties": {
+        "SubnetId": {
+          "Ref": "Subnet"
+        },
+        "RouteTableId": {
+          "Ref": "RouteTable"
+        }
+      }
+    },
+    "TaskGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Condition": "Ready",
+      "Properties": {
+        "GroupDescription": "Qualification tasks: no inbound, outbound only to AWS endpoints",
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "DestinationPrefixListId": {
+              "Ref": "StoragePrefixList"
+            },
+            "Description": "Image layers"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "EndpointGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Condition": "Ready",
+      "Properties": {
+        "GroupDescription": "Qualification endpoints: inbound only from the tasks",
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "SourceSecurityGroupId": {
+              "Ref": "TaskGroup"
+            }
+          }
+        ],
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "-1",
+            "CidrIp": "127.0.0.1/32",
+            "Description": "Replaces the default rule that allows everything"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "TaskToEndpoints": {
+      "Type": "AWS::EC2::SecurityGroupEgress",
+      "Condition": "Ready",
+      "Properties": {
+        "GroupId": {
+          "Ref": "TaskGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 443,
+        "ToPort": 443,
+        "DestinationSecurityGroupId": {
+          "Ref": "EndpointGroup"
+        }
+      }
+    },
+    "RegistryApiEndpoint": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcEndpointType": "Interface",
+        "ServiceName": {
+          "Fn::Sub": "com.amazonaws.${AWS::Region}.ecr.api"
+        },
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SubnetIds": [
+          {
+            "Ref": "Subnet"
+          }
+        ],
+        "SecurityGroupIds": [
+          {
+            "Ref": "EndpointGroup"
+          }
+        ],
+        "PrivateDnsEnabled": true,
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": "*",
+              "Resource": "*",
+              "Condition": {
+                "StringEquals": {
+                  "aws:PrincipalAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "RegistryImagesEndpoint": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcEndpointType": "Interface",
+        "ServiceName": {
+          "Fn::Sub": "com.amazonaws.${AWS::Region}.ecr.dkr"
+        },
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SubnetIds": [
+          {
+            "Ref": "Subnet"
+          }
+        ],
+        "SecurityGroupIds": [
+          {
+            "Ref": "EndpointGroup"
+          }
+        ],
+        "PrivateDnsEnabled": true,
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": "*",
+              "Resource": "*",
+              "Condition": {
+                "StringEquals": {
+                  "aws:PrincipalAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "SecretsEndpoint": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcEndpointType": "Interface",
+        "ServiceName": {
+          "Fn::Sub": "com.amazonaws.${AWS::Region}.secretsmanager"
+        },
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SubnetIds": [
+          {
+            "Ref": "Subnet"
+          }
+        ],
+        "SecurityGroupIds": [
+          {
+            "Ref": "EndpointGroup"
+          }
+        ],
+        "PrivateDnsEnabled": true,
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": "*",
+              "Resource": "*",
+              "Condition": {
+                "StringEquals": {
+                  "aws:PrincipalAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "LogsEndpoint": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcEndpointType": "Interface",
+        "ServiceName": {
+          "Fn::Sub": "com.amazonaws.${AWS::Region}.logs"
+        },
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "SubnetIds": [
+          {
+            "Ref": "Subnet"
+          }
+        ],
+        "SecurityGroupIds": [
+          {
+            "Ref": "EndpointGroup"
+          }
+        ],
+        "PrivateDnsEnabled": true,
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": "*"
+              },
+              "Action": "*",
+              "Resource": "*",
+              "Condition": {
+                "StringEquals": {
+                  "aws:PrincipalAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "StorageEndpoint": {
+      "Type": "AWS::EC2::VPCEndpoint",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcEndpointType": "Gateway",
+        "ServiceName": {
+          "Fn::Sub": "com.amazonaws.${AWS::Region}.s3"
+        },
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "RouteTableIds": [
+          {
+            "Ref": "RouteTable"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": "*",
+              "Action": "s3:GetObject",
+              "Resource": {
+                "Fn::Sub": "arn:aws:s3:::prod-${AWS::Region}-starport-layer-bucket/*"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AllowedNames": {
+      "Type": "AWS::Route53Resolver::FirewallDomainList",
+      "Condition": "Ready",
+      "Properties": {
+        "Name": "rolvya-qualification-allowed",
+        "Domains": [
+          "api.ecr.eu-central-1.amazonaws.com",
+          "*.dkr.ecr.eu-central-1.amazonaws.com",
+          "secretsmanager.eu-central-1.amazonaws.com",
+          "logs.eu-central-1.amazonaws.com",
+          "*.s3.eu-central-1.amazonaws.com"
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "AllNames": {
+      "Type": "AWS::Route53Resolver::FirewallDomainList",
+      "Condition": "Ready",
+      "Properties": {
+        "Name": "rolvya-qualification-all",
+        "Domains": [
+          "*"
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "NameRules": {
+      "Type": "AWS::Route53Resolver::FirewallRuleGroup",
+      "Condition": "Ready",
+      "Properties": {
+        "Name": "rolvya-qualification",
+        "FirewallRules": [
+          {
+            "Priority": 100,
+            "Action": "ALLOW",
+            "FirewallDomainListId": {
+              "Ref": "AllowedNames"
+            }
+          },
+          {
+            "Priority": 200,
+            "Action": "BLOCK",
+            "BlockResponse": "NXDOMAIN",
+            "FirewallDomainListId": {
+              "Ref": "AllNames"
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "NameRulesOfVpc": {
+      "Type": "AWS::Route53Resolver::FirewallRuleGroupAssociation",
+      "Condition": "Ready",
+      "Properties": {
+        "FirewallRuleGroupId": {
+          "Ref": "NameRules"
+        },
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "Priority": 200,
+        "Name": "rolvya-qualification",
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "LogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Condition": "Ready",
+      "Properties": {
+        "LogGroupName": "/rolvya/qualification",
+        "RetentionInDays": 3,
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "ExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "Ready",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "start-task",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ecr:GetAuthorizationToken",
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Repository",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/rolvya/qualification:log-stream:*"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "SecretA": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Condition": "Ready",
+      "Properties": {
+        "Description": "Random value for the isolation test; protects nothing",
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "SecretAPolicy": {
+      "Type": "AWS::SecretsManager::ResourcePolicy",
+      "Condition": "Ready",
+      "Properties": {
+        "SecretId": {
+          "Ref": "SecretA"
+        },
+        "BlockPublicPolicy": true,
+        "ResourcePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DenyOtherRoleReaders",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretA"
+              },
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": {
+                    "Fn::GetAtt": [
+                      "TaskRoleA",
+                      "Arn"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "DenyExpiredReads",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretA"
+              },
+              "Condition": {
+                "DateGreaterThanEquals": {
+                  "aws:CurrentTime": {
+                    "Ref": "ExpiresAt"
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "AllowExclusiveAttemptRole",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::GetAtt": [
+                    "TaskRoleA",
+                    "Arn"
+                  ]
+                }
+              },
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretA"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "SecretB": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Condition": "Ready",
+      "Properties": {
+        "Description": "Random value for the isolation test; protects nothing",
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "SecretBPolicy": {
+      "Type": "AWS::SecretsManager::ResourcePolicy",
+      "Condition": "Ready",
+      "Properties": {
+        "SecretId": {
+          "Ref": "SecretB"
+        },
+        "BlockPublicPolicy": true,
+        "ResourcePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DenyOtherRoleReaders",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretB"
+              },
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": {
+                    "Fn::GetAtt": [
+                      "TaskRoleB",
+                      "Arn"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "DenyExpiredReads",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretB"
+              },
+              "Condition": {
+                "DateGreaterThanEquals": {
+                  "aws:CurrentTime": {
+                    "Ref": "ExpiresAt"
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "AllowExclusiveAttemptRole",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::GetAtt": [
+                    "TaskRoleB",
+                    "Arn"
+                  ]
+                }
+              },
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretB"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "SecretExpired": {
+      "Type": "AWS::SecretsManager::Secret",
+      "Condition": "Ready",
+      "Properties": {
+        "Description": "Random value for the isolation test; protects nothing",
+        "GenerateSecretString": {
+          "PasswordLength": 32,
+          "ExcludePunctuation": true
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "SecretExpiredPolicy": {
+      "Type": "AWS::SecretsManager::ResourcePolicy",
+      "Condition": "Ready",
+      "Properties": {
+        "SecretId": {
+          "Ref": "SecretExpired"
+        },
+        "BlockPublicPolicy": true,
+        "ResourcePolicy": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "DenyOtherRoleReaders",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretExpired"
+              },
+              "Condition": {
+                "ArnNotEquals": {
+                  "aws:PrincipalArn": {
+                    "Fn::GetAtt": [
+                      "TaskRoleA",
+                      "Arn"
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "Sid": "DenyExpiredReads",
+              "Effect": "Deny",
+              "Principal": "*",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretExpired"
+              },
+              "Condition": {
+                "DateGreaterThanEquals": {
+                  "aws:CurrentTime": "2026-01-01T00:00:00Z"
+                }
+              }
+            },
+            {
+              "Sid": "AllowExclusiveAttemptRole",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::GetAtt": [
+                    "TaskRoleA",
+                    "Arn"
+                  ]
+                }
+              },
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretExpired"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "TaskRoleA": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "Ready",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "TaskRoleAPolicy": {
+      "Type": "AWS::IAM::Policy",
+      "Condition": "Ready",
+      "Properties": {
+        "PolicyName": "read-own-secret",
+        "Roles": [
+          {
+            "Ref": "TaskRoleA"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": [
+                {
+                  "Ref": "SecretA"
+                },
+                {
+                  "Ref": "SecretExpired"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "TaskRoleB": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "Ready",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "TaskRoleBPolicy": {
+      "Type": "AWS::IAM::Policy",
+      "Condition": "Ready",
+      "Properties": {
+        "PolicyName": "read-own-secret",
+        "Roles": [
+          {
+            "Ref": "TaskRoleB"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "secretsmanager:GetSecretValue",
+              "Resource": {
+                "Ref": "SecretB"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Cluster": {
+      "Type": "AWS::ECS::Cluster",
+      "Condition": "Ready",
+      "Properties": {
+        "ClusterName": "rolvya-qualification",
+        "ClusterSettings": [
+          {
+            "Name": "containerInsights",
+            "Value": "disabled"
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "CheckA": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Condition": "Ready",
+      "DependsOn": [
+        "TaskRoleAPolicy",
+        "SecretAPolicy",
+        "SecretBPolicy",
+        "SecretExpiredPolicy"
+      ],
+      "Properties": {
+        "Family": "rolvya-qualification-check-a",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "NetworkMode": "awsvpc",
+        "Cpu": "1024",
+        "Memory": "2048",
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "ExecutionRole",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "TaskRoleA",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "probe",
+            "Image": {
+              "Fn::Sub": "${Repository.RepositoryUri}@${ImageDigest}"
+            },
+            "Essential": true,
+            "User": "10001:10001",
+            "ReadonlyRootFilesystem": true,
+            "Privileged": false,
+            "LinuxParameters": {
+              "Capabilities": {
+                "Drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "Command": [
+              "rolvya-isolation-probe",
+              "check",
+              {
+                "Ref": "AWS::Region"
+              },
+              {
+                "Ref": "SecretA"
+              },
+              {
+                "Ref": "SecretB"
+              },
+              {
+                "Ref": "SecretExpired"
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "LogGroup"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "CheckA"
+              }
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "CheckB": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Condition": "Ready",
+      "DependsOn": [
+        "TaskRoleBPolicy",
+        "SecretAPolicy",
+        "SecretBPolicy",
+        "SecretExpiredPolicy"
+      ],
+      "Properties": {
+        "Family": "rolvya-qualification-check-b",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "NetworkMode": "awsvpc",
+        "Cpu": "1024",
+        "Memory": "2048",
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "ExecutionRole",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "TaskRoleB",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "probe",
+            "Image": {
+              "Fn::Sub": "${Repository.RepositoryUri}@${ImageDigest}"
+            },
+            "Essential": true,
+            "User": "10001:10001",
+            "ReadonlyRootFilesystem": true,
+            "Privileged": false,
+            "LinuxParameters": {
+              "Capabilities": {
+                "Drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "Command": [
+              "rolvya-isolation-probe",
+              "check",
+              {
+                "Ref": "AWS::Region"
+              },
+              {
+                "Ref": "SecretB"
+              },
+              {
+                "Ref": "SecretA"
+              },
+              {
+                "Ref": "SecretExpired"
+              }
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "LogGroup"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "CheckB"
+              }
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "Hold": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Condition": "Ready",
+      "DependsOn": [
+        "TaskRoleBPolicy"
+      ],
+      "Properties": {
+        "Family": "rolvya-qualification-hold",
+        "RequiresCompatibilities": [
+          "FARGATE"
+        ],
+        "NetworkMode": "awsvpc",
+        "Cpu": "1024",
+        "Memory": "2048",
+        "RuntimePlatform": {
+          "OperatingSystemFamily": "LINUX",
+          "CpuArchitecture": "X86_64"
+        },
+        "ExecutionRoleArn": {
+          "Fn::GetAtt": [
+            "ExecutionRole",
+            "Arn"
+          ]
+        },
+        "TaskRoleArn": {
+          "Fn::GetAtt": [
+            "TaskRoleB",
+            "Arn"
+          ]
+        },
+        "ContainerDefinitions": [
+          {
+            "Name": "probe",
+            "Image": {
+              "Fn::Sub": "${Repository.RepositoryUri}@${ImageDigest}"
+            },
+            "Essential": true,
+            "User": "10001:10001",
+            "ReadonlyRootFilesystem": true,
+            "Privileged": false,
+            "LinuxParameters": {
+              "Capabilities": {
+                "Drop": [
+                  "ALL"
+                ]
+              }
+            },
+            "Command": [
+              "rolvya-isolation-probe",
+              "hold",
+              "600"
+            ],
+            "LogConfiguration": {
+              "LogDriver": "awslogs",
+              "Options": {
+                "awslogs-group": {
+                  "Ref": "LogGroup"
+                },
+                "awslogs-region": {
+                  "Ref": "AWS::Region"
+                },
+                "awslogs-stream-prefix": "Hold"
+              }
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "ControllerRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "Ready",
+      "Properties": {
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:root"
+                }
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "launch-and-stop",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ecs:RunTask",
+                  "Resource": [
+                    {
+                      "Ref": "CheckA"
+                    },
+                    {
+                      "Ref": "CheckB"
+                    },
+                    {
+                      "Ref": "Hold"
+                    }
+                  ],
+                  "Condition": {
+                    "ArnEquals": {
+                      "ecs:cluster": {
+                        "Fn::GetAtt": [
+                          "Cluster",
+                          "Arn"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "ecs:DescribeTasks",
+                    "ecs:StopTask"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*"
+                  },
+                  "Condition": {
+                    "ArnEquals": {
+                      "ecs:cluster": {
+                        "Fn::GetAtt": [
+                          "Cluster",
+                          "Arn"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "ecs:ListTasks",
+                  "Resource": "*",
+                  "Condition": {
+                    "ArnEquals": {
+                      "ecs:cluster": {
+                        "Fn::GetAtt": [
+                          "Cluster",
+                          "Arn"
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "ecs:DescribeTaskDefinition",
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": "iam:PassRole",
+                  "Resource": [
+                    {
+                      "Fn::GetAtt": [
+                        "ExecutionRole",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "TaskRoleA",
+                        "Arn"
+                      ]
+                    },
+                    {
+                      "Fn::GetAtt": [
+                        "TaskRoleB",
+                        "Arn"
+                      ]
+                    }
+                  ],
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:PassedToService": "ecs-tasks.amazonaws.com"
+                    }
+                  }
+                },
+                {
+                  "Sid": "NothingAfterTheTest",
+                  "Effect": "Deny",
+                  "Action": [
+                    "ecs:RunTask",
+                    "iam:PassRole"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "DateGreaterThanEquals": {
+                      "aws:CurrentTime": {
+                        "Ref": "ExpiresAt"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "Registry": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Repository",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "Cluster": {
+      "Condition": "Ready",
+      "Value": {
+        "Fn::GetAtt": [
+          "Cluster",
+          "Arn"
+        ]
+      }
+    },
+    "Subnet": {
+      "Condition": "Ready",
+      "Value": {
+        "Ref": "Subnet"
+      }
+    },
+    "TaskGroup": {
+      "Condition": "Ready",
+      "Value": {
+        "Ref": "TaskGroup"
+      }
+    },
+    "Vpc": {
+      "Condition": "Ready",
+      "Value": {
+        "Ref": "Vpc"
+      }
+    },
+    "ControllerRole": {
+      "Condition": "Ready",
+      "Value": {
+        "Fn::GetAtt": [
+          "ControllerRole",
+          "Arn"
+        ]
+      }
+    },
+    "ExecutionRole": {
+      "Condition": "Ready",
+      "Value": {
+        "Fn::GetAtt": [
+          "ExecutionRole",
+          "Arn"
+        ]
+      }
+    },
+    "TaskRoleA": {
+      "Condition": "Ready",
+      "Value": {
+        "Fn::GetAtt": [
+          "TaskRoleA",
+          "Arn"
+        ]
+      }
+    },
+    "TaskRoleB": {
+      "Condition": "Ready",
+      "Value": {
+        "Fn::GetAtt": [
+          "TaskRoleB",
+          "Arn"
+        ]
+      }
+    },
+    "CheckA": {
+      "Condition": "Ready",
+      "Value": {
+        "Ref": "CheckA"
+      }
+    },
+    "CheckB": {
+      "Condition": "Ready",
+      "Value": {
+        "Ref": "CheckB"
+      }
+    },
+    "Hold": {
+      "Condition": "Ready",
+      "Value": {
+        "Ref": "Hold"
+      }
+    },
+    "SecretA": {
+      "Condition": "Ready",
+      "Value": {
+        "Ref": "SecretA"
+      }
+    }
+  }
+}

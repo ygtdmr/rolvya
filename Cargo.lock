@@ -1796,6 +1796,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rolvya-isolation-probe"
+version = "0.1.0"
+dependencies = [
+ "aws-credential-types",
+ "aws-sigv4",
+ "aws-smithy-runtime-api",
+ "reqwest",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "webpki-roots",
+]
+
+[[package]]
 name = "rolvya-persistence-sqlite"
 version = "0.1.0"
 dependencies = [

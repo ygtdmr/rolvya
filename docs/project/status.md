@@ -2,14 +2,25 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## GitHub consent and webhook on an installed controller (2026-12-29; branch `feat/github-webhook`, not merged)
+## AWS isolation test, prepared (2026-12-29; branch `feat/aws-qualification`, not merged)
+
+First part of [#58](https://github.com/ygtdmr/rolvya/issues/58): the free part. **No AWS account was used and nothing was launched.** Production launch stays closed.
+
+- `apps/isolation-probe` is a small Rust program that tries to escape from a worker task. `deploy/aws-qualification` holds its image, one CloudFormation template and an operator tool in Python that creates, tests and deletes everything. See [the runbook](../operations/aws-qualification.md). The probe is not part of the controller distribution.
+- The upper estimate for a run is 1.62 USD without tax. AWS does not enforce it; the run needs the Owner's account and approval.
+- Tested offline: the tool against a simulated AWS, including clean-up after every kind of interruption, and the probe in a closed and an open local container.
+- Found while planning, still missing for real workers: an executable worker and its image, a worker listener in the installed controller, and a direct path to it. A proxy or CDN breaks the worker's proof, which is bound to its TLS connection.
+- Also in this change: the results of #57 on the installed controller. Spend: none.
+
+## GitHub consent and webhook on an installed controller (2026-12-29; merged in PR #124 at `2cf260a`)
 
 For [#57](https://github.com/ygtdmr/rolvya/issues/57); it also records the evidence that completes [#54](https://github.com/ygtdmr/rolvya/issues/54). It adds a public route without a login and a browser write for GitHub access, which need the Owner's manual review.
 
 - The panel had no form for the Owner's consent to a repository, so an installed controller could never use GitHub. It now shows a card for exactly the App, installation and repository in the host configuration, in all eight languages, also for a project without a plan.
 - `POST /hooks/github` receives GitHub's signed messages while the host configuration has a `github` section. A message can only end a consent, never give or restore one. See [controller installation](../operations/controller-installation.md#webhook).
 - An open panel learns about an ended consent through its live view.
-- No migration or dependency change. **No real GitHub delivery, consent or inspection has run on an installed controller yet.** Spend: none.
+- No migration or dependency change. Spend: none.
+- After the merge, on a real host in `read_only` mode with the private test App: consent, inspection, a real suspension that ended the consent, a lifted suspension that did not restore it, a new consent, and a repeated delivery that changed nothing ([evidence](https://github.com/ygtdmr/rolvya/issues/57#issuecomment-8187650681)). #57 is closed. Publication from an installed controller is untested and noted on [#58](https://github.com/ygtdmr/rolvya/issues/58).
 - #54, on a real host that ran `0fa32ba`: `qualify-storage` reports `qualified`, visitors get a publicly trusted certificate, and the event stream passes nginx and the CDN without a gap over 1.04 s. The CDN renews the certificate; the Owner accepts this for the renewal criterion. No renewal was observed, and `power_loss_verified` stays false ([evidence](https://github.com/ygtdmr/rolvya/issues/54#issuecomment-8185421203)).
 
 ## Release of a restore hold (2026-12-29; merged in PR #123 at `0fa32ba`)

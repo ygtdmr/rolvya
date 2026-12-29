@@ -111,11 +111,13 @@ The scenario is `github_app/tests/live.rs`. CI runs it against the simulated rem
 
 On 2026-12-27 the Owner suspended the installation and `live_sandbox_suspension` passed: the binding was reported as revoked after one read, and no token was issued. Inspection passed again after the Owner lifted the suspension.
 
-Not tested live: a removed installation, key rollover, rate limits, webhooks and coding artifacts.
+On 2026-12-29 an installed controller received real webhook deliveries: a suspension ended the Owner's consent, and a repeated delivery was recognized ([evidence](https://github.com/ygtdmr/rolvya/issues/57#issuecomment-8187650681)).
+
+Not tested live: a removed installation, key rollover, rate limits and coding artifacts.
 
 ## Production gates and next work
 
-Installed-controller publication, real GitHub webhook deliveries, live App signing-key rollover and operational restore policy require separate authorized integration evidence. Commit interoperability and protected-branch behavior are tested only in the sandbox run above. G1-01’s positive scope is accepted synthetic result bytes; [G1-02](verified-coding-artifacts.md) adds independently fixture-verified coding artifacts, with production runner attestation still unavailable. No live credentials, external user-repository publication, email, cloud/model operations or spending occurred. No protected merge or next milestone is started.
+Installed-controller publication, live App signing-key rollover and operational restore policy require separate authorized integration evidence. Commit interoperability and protected-branch behavior are tested only in the sandbox run above. G1-01’s positive scope is accepted synthetic result bytes; [G1-02](verified-coding-artifacts.md) adds independently fixture-verified coding artifacts, with production runner attestation still unavailable. No live credentials, external user-repository publication, email, cloud/model operations or spending occurred. No protected merge or next milestone is started.
 
 ## Official contracts checked 2026-10-30
 
