@@ -68,7 +68,7 @@ A storage target cutover affects new writes only. Interrupted or budget-paused m
 - **Remote Git history changed:** compare provider commit/ref SHAs, stop silent branch overwrite.
 - **Region/provider outage:** alternative region/provider is an open deployment choice and may incur transfer charges requiring budget authority.
 
-**Approved key recovery architecture:** [ADR 0046](../decisions/0046-off-host-encrypted-master-key-recovery.md) requires an **encrypted off-controller-host emergency recovery kit**, stored apart from ordinary SQLite backups, with a separately held recovery secret. Emergency-only use is distinct from ordinary automated key unlock (ADR 0045). G1-10 implements XChaCha20-Poly1305 emergency wrapping with an independent 256-bit random recovery secret and isolated restore tests. RC-08 adds [key rotation](key-rotation.md) with retained versions. Actual off-host custody and external reconciliation remain unqualified; see the [installation guide](controller-installation.md).
+**Approved key recovery architecture:** [ADR 0046](../decisions/0046-off-host-encrypted-master-key-recovery.md) requires an **encrypted off-controller-host emergency recovery kit**, stored apart from ordinary SQLite backups, with a separately held recovery secret. Emergency-only use is distinct from ordinary automated key unlock (ADR 0045). G1-10 implements XChaCha20-Poly1305 emergency wrapping with an independent 256-bit random recovery secret and isolated restore tests. RC-08 adds [key rotation](key-rotation.md) with retained versions. [ADR 0056](../decisions/0056-restore-hold-release.md) lets a project Owner end the restore hold. Off-host custody of the kit and secret is the operator's task and remains unqualified; see the [installation guide](controller-installation.md).
 
 ## Restore testing
 
@@ -76,12 +76,27 @@ Run test restores to isolated remote infrastructure with fake-provider adapters 
 
 Do **not** perform destructive production recovery as a documentation test.
 
+### Drill of 2026-12-29
+
+A backup of a real installation was restored from its bucket into an isolated container (x86-64, 384 MB memory limit) with the published package of `58d8bea`, the backup key, the recovery kit and the separately stored recovery secret. The running controller was not touched, and the drill used temporary read-only bucket credentials that were deleted afterwards.
+
+| Measured | Result |
+| --- | --- |
+| Time from an empty environment to an answering panel (RTO) | 34 s, of which 19 s download the package |
+| Restore of the database (schema 33, small) | about 1 s |
+| Data loss (RPO) | none: the newest copy held the current state |
+| Delay between a backup and its copy in the bucket | 1 to 57 s |
+
+A wrong recovery secret was refused. The key was recovered, the database passed its integrity check, the project and the account were present, and the restore hold was active. With the schedule of that build the newest copy could be about 17 minutes old in the worst case; the interval is now two minutes shorter.
+
+Not covered: a new server with its network and proxy setup, a sign-in on the restored copy, and the release of the hold, which did not exist yet. The release is covered by automated tests only.
+
 ## Operator checklist and evidence
 
 Before declaring recovery successful, produce: incident ID, triggering symptoms, backups used and integrity evidence, pre/post database schema version, exact restored event sequence, Git/artifact reconciliation summary, worker lease cleanup proof, budget reconciliation, RPO/RTO observed and approving operator.
 
 ## Open decisions
 
-[ADR 0055](../decisions/0055-offsite-backup-copies.md) adds verified copies in an S3-compatible bucket. Remaining deployment qualifications include a qualified storage provider, object-storage versioning, warm standby, approved RPO/RTO, restore test frequency, legal retention and secondary-region costs. G1-10 implements the bounded local snapshot/encryption/kit/restore foundation; no live recovery service is claimed.
+[ADR 0055](../decisions/0055-offsite-backup-copies.md) adds verified copies in an S3-compatible bucket. It was used with one real provider (Cloudflare R2). Remaining deployment qualifications include object-storage versioning, warm standby, approved RPO/RTO, restore test frequency, legal retention and secondary-region costs. G1-10 implements the bounded local snapshot/encryption/kit/restore foundation; no live recovery service is claimed.
 
 Related: [deployment](deployment.md), [runbooks](runbooks.md), [data model](../architecture/data-model.md), [failure recovery](../architecture/failure-recovery.md), [budget](../architecture/budget-costs.md), [secrets](secrets.md).

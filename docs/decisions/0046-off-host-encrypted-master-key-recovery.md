@@ -21,4 +21,6 @@ Owner approval: The Owner accepted an encrypted emergency recovery copy stored i
 
 This is a documented approval only: no encrypted kit, database, encryption key, tests or live cloud resources have been created. Future tests must verify restore from a matching encrypted SQLite backup using the separately held recovery secret and that subsequent ordinary restarts remain automatic.
 
+[ADR 0056](0056-restore-hold-release.md) defines how the hold of point 4 ends.
+
 Related: [backup and restore](../operations/backup-recovery.md), [secrets](../operations/secrets.md), [open questions](../project/open-questions.md), [project status](../project/status.md).

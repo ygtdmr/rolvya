@@ -83,7 +83,7 @@ impl HostOperator {
             return Err(OperationError::InvalidConfiguration);
         }
         let mut c = self.store.pool.acquire().await?;
-        if !external_authority_available(&mut c).await? {
+        if !external_authority_available(&mut c, &project).await? {
             return Err(OperationError::RecoveryRequired);
         }
         drop(c);

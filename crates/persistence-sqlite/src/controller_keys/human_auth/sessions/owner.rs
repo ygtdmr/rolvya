@@ -14,6 +14,7 @@ mod panel;
 mod planning;
 mod projects;
 mod providers;
+mod restore;
 pub use conversations::{PlanConversation, PlanConversations, PlanConversationsRead};
 pub use email::{OwnerChallengeId, PreparedOwnerEmail};
 pub(crate) use governance::VerifiedBudgetApproval;
@@ -121,6 +122,12 @@ enum Payload {
         version: i64,
         fingerprint: String,
     },
+    /// ADR 0056: release of this project from every current restore hold, for one exact
+    /// reconciliation.
+    RestoreRelease {
+        restore: String,
+        evidence: String,
+    },
 }
 fn lower_hex_64(s: &str) -> bool {
     s.len() == 64
@@ -199,6 +206,17 @@ impl OwnerAction {
             Payload::ActivityStorage { proposal, digest } => Some((proposal, digest)),
             _ => None,
         }
+    }
+    /// The newest hold and the digest of the reconciliation the Owner reviewed.
+    pub fn restore_release(restore: &str, evidence: &str) -> Result<Self, AuthError> {
+        let action = Self {
+            payload: Payload::RestoreRelease {
+                restore: restore.to_owned(),
+                evidence: evidence.to_owned(),
+            },
+        };
+        action.validate()?;
+        Ok(action)
     }
     /// Exact plan identity and canonical fingerprint the Owner reviewed.
     pub fn plan_activation(
@@ -287,6 +305,11 @@ impl OwnerAction {
                 rolvya_domain::ids::PlanId::new(plan_id.clone())
                     .map_err(|_| AuthError::InvalidInput)?;
                 if *version < 1 || !lower_hex_64(fingerprint) {
+                    return Err(AuthError::InvalidInput);
+                }
+            }
+            Payload::RestoreRelease { restore, evidence } => {
+                if !lower_hex_64(restore) || !lower_hex_64(evidence) {
                     return Err(AuthError::InvalidInput);
                 }
             }
@@ -392,6 +415,11 @@ impl OwnerAction {
                 plan_id.as_bytes().to_vec(),
                 version.to_be_bytes().to_vec(),
                 fingerprint.as_bytes().to_vec(),
+            ],
+            Payload::RestoreRelease { restore, evidence } => vec![
+                b"restore_release".to_vec(),
+                restore.as_bytes().to_vec(),
+                evidence.as_bytes().to_vec(),
             ],
         };
         for p in parts {

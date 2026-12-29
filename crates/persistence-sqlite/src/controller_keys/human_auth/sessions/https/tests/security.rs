@@ -693,6 +693,73 @@ async fn browser_owner_budget_increase_requires_fresh_proof_and_never_dispatches
     r.close().await;
 }
 
+/// ADR 0056 over the real TLS adapter: the hold, its refusals and its exact release.
+#[tokio::test]
+async fn browser_owner_releases_a_restore_hold_only_with_the_reviewed_evidence_and_a_password() {
+    let r = Running::new(false).await;
+    sqlx::query("INSERT INTO controller_restore_holds VALUES(?,?,?,?)")
+        .bind("a1".repeat(32))
+        .bind("b1".repeat(32))
+        .bind("c1".repeat(32))
+        .bind(r.seed.clock.load(Ordering::SeqCst))
+        .execute(&r.seed.store.pool)
+        .await
+        .unwrap();
+    let path = "/api/control/v1/projects/project-a/restore-release";
+    let snapshot = "/api/control/v1/projects/project-a/snapshot";
+    let mut viewer = Browser::new(&r);
+    assert_eq!(viewer.login(&r, true).await.0, 200);
+    assert_eq!(viewer.call(GET, path, None, None).await.0, 403);
+    let mut b = Browser::new(&r);
+    assert_eq!(b.login(&r, false).await.0, 200);
+    let (_, s) = b.session().await;
+    let csrf = s["csrf"].as_str().unwrap();
+    let (status, v) = b.call(GET, path, None, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(v["hold"]["blocked"], false);
+    assert_eq!(
+        b.call(GET, snapshot, None, None).await.1["recoveryRequired"],
+        true
+    );
+    let proposal = |evidence: &serde_json::Value, confirm: bool| serde_json::json!({"restore":v["hold"]["restore"],"evidence":evidence,"confirm":confirm});
+    let exact = proposal(&v["hold"]["evidence"], true);
+    let mut post = async |body: serde_json::Value| b.call(POST, path, Some(body), Some(csrf)).await;
+    for (bad, status) in [
+        (proposal(&v["hold"]["evidence"], false), 400),
+        (proposal(&"0".repeat(64).into(), true), 409),
+    ] {
+        assert_eq!(
+            post(serde_json::json!({"stage":"prepare","proposal":bad}))
+                .await
+                .0,
+            status
+        );
+    }
+    let (status, prepared) = post(serde_json::json!({"stage":"prepare","proposal":exact})).await;
+    assert_eq!(status, 200);
+    let action = prepared["action"].clone();
+    let execute = serde_json::json!({"stage":"execute","proposal":exact,"action":action});
+    let proof = |password: &str| serde_json::json!({"stage":"password","proposal":exact,"action":action,"password":password,"totp":null});
+    assert_ne!(post(execute.clone()).await.0, 200, "no proof");
+    assert_eq!(post(proof("incorrect-password")).await.0, 422);
+    assert_ne!(post(execute.clone()).await.0, 200, "wrong password");
+    let password = std::str::from_utf8(&r.seed.credential.0).unwrap();
+    assert_eq!(post(proof(password)).await.0, 200);
+    let (status, committed) = post(execute.clone()).await;
+    assert_eq!((status, &committed["state"]), (200, &"committed".into()));
+    assert_ne!(post(execute).await.0, 200, "consumed once");
+    let (_, after) = b.call(GET, path, None, None).await;
+    assert!(after["hold"].is_null());
+    assert_eq!(after["releases"][0]["actor"], r.seed.user.as_str());
+    assert_eq!(
+        b.call(GET, snapshot, None, None).await.1["recoveryRequired"],
+        false
+    );
+    let other = "/api/control/v1/projects/project-b/restore-release";
+    assert!(!b.call(GET, other, None, None).await.1["hold"].is_null());
+    r.close().await;
+}
+
 #[tokio::test]
 async fn browser_sse_cursor_cannot_be_substituted_between_authorized_projects() {
     let r = Running::new(false).await;

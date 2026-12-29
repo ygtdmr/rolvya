@@ -310,7 +310,14 @@ async fn an_older_schema_backup_is_migrated_forward_and_keeps_every_restore_guar
         user.as_str()
     );
     let mut tx = op.store.pool.begin().await.unwrap();
-    assert!(!external_authority_available(&mut tx).await.unwrap());
+    assert!(
+        !external_authority_available(
+            &mut tx,
+            &rolvya_domain::ids::ProjectId::new("project-a").unwrap()
+        )
+        .await
+        .unwrap()
+    );
     tx.commit().await.unwrap();
     assert!(!op.readiness().await.unwrap().billable_execution_allowed);
     op.close().await;
@@ -473,7 +480,14 @@ async fn an_interrupted_upgrade_leaves_no_partial_target_and_a_retry_completes()
         let op = HostOperator::open(c.clone()).await.unwrap();
         op.store.check_integrity().await.unwrap();
         let mut tx = op.store.pool.begin().await.unwrap();
-        assert!(!external_authority_available(&mut tx).await.unwrap());
+        assert!(
+            !external_authority_available(
+                &mut tx,
+                &rolvya_domain::ids::ProjectId::new("project-a").unwrap()
+            )
+            .await
+            .unwrap()
+        );
         tx.commit().await.unwrap();
         op.close().await;
         f.op.close().await;

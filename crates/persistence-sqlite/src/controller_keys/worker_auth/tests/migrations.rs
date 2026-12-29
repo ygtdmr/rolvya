@@ -7,9 +7,9 @@ async fn historical_guard(pool: &sqlx::SqlitePool, create: bool) {
     for _ in 0..4 {
         let mut c = pool.acquire().await.unwrap();
         sqlx::query(if create {
-            "CREATE TEMP VIEW controller_restore_holds AS SELECT NULL AS restore_id WHERE 0"
+            "CREATE TEMP VIEW controller_restore_holds AS SELECT NULL AS restore_id WHERE 0; CREATE TEMP VIEW controller_restore_releases AS SELECT NULL AS restore_id,NULL AS project_id WHERE 0"
         } else {
-            "DROP VIEW temp.controller_restore_holds"
+            "DROP VIEW temp.controller_restore_holds; DROP VIEW temp.controller_restore_releases"
         })
         .execute(&mut *c)
         .await

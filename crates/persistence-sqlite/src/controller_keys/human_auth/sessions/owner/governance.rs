@@ -69,6 +69,9 @@ impl HumanAuth {
                 .await
                 .map_err(|_| AuthError::Denied)?;
             }
+            Payload::RestoreRelease { restore, evidence } => {
+                self.reconciled(tx, project, restore, evidence).await?;
+            }
             Payload::Budget {
                 expected_version,
                 currency,
@@ -429,6 +432,18 @@ impl HumanAuth {
                     .await
                     .map_err(|_| AuthError::Denied)?;
                 final_deadline = final_deadline.min(proposal_deadline);
+                None
+            }
+            Payload::RestoreRelease { restore, evidence } => {
+                let r = self.reconciled(&mut tx, p, restore, evidence).await?;
+                let by = crate::controller_keys::operations::release::Consent {
+                    action: &id.0,
+                    actor: s.user()?,
+                    at: now,
+                };
+                crate::controller_keys::operations::release::record(&mut tx, p, &r, by)
+                    .await
+                    .map_err(|_| AuthError::Storage)?;
                 None
             }
             Payload::Budget {

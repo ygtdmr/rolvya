@@ -416,7 +416,7 @@ async fn readiness(op: &HostOperator) -> Result<Readiness, OperationError> {
         .map_err(|_| OperationError::RecoveryRequired)?;
     let auth:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM human_enrollment e JOIN human_login_policy p ON p.singleton=e.singleton WHERE e.state='ready' AND p.password=1)").fetch_one(&op.store.pool).await?;
     let restored: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM controller_restore_holds)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM controller_restore_holds h WHERE NOT EXISTS(SELECT 1 FROM projects) OR EXISTS(SELECT 1 FROM projects p WHERE NOT EXISTS(SELECT 1 FROM controller_restore_releases r WHERE r.restore_id=h.restore_id AND r.project_id=p.project_id)))")
             .fetch_one(&op.store.pool)
             .await?;
     let backup = op.backup_current().await?;

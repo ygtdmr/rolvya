@@ -310,7 +310,12 @@ pub(crate) async fn current<P: SchedulerPolicy + ?Sized>(
     policy: &P,
     t: i64,
 ) -> Result<(), WorkerError> {
-    if !crate::controller_keys::operations::external_authority_available(c).await? {
+    if !crate::controller_keys::operations::external_authority_available(
+        c,
+        &cmd.lease().task.plan.project_id,
+    )
+    .await?
+    {
         return Err(WorkerError::Unauthorized);
     }
     let l = cmd.lease();

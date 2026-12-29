@@ -12,6 +12,7 @@ import type {
   PlanProposal,
   PlanReview,
 } from "../api/plan";
+import type { RestoreHold, RestoreProposal } from "../api/restore";
 import type { AuthState } from "../auth/session";
 import { activate, log, nextId, notify } from "./engine";
 import { planCosts } from "./planner";
@@ -49,6 +50,17 @@ export class SimSession {
   #pendingEmail: string | null = null;
 
   getSnapshot = () => this.#state;
+  /** The demo has no restored project. */
+  restoreHold = async (project: string): Promise<RestoreHold | null> => {
+    if (!project) throw new BudgetFailure(401);
+    return null;
+  };
+  restoreRelease = async (
+    project: string,
+    input: ActionCommand<RestoreProposal> | { status: string },
+  ): Promise<ActionReceipt> => {
+    throw new BudgetFailure(project && input ? 409 : 401);
+  };
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);
     return () => {

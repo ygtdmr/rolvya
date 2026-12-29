@@ -24,7 +24,12 @@ impl OutboxDispatcher {
         let task = admission::task_in(&plan, &l.task, &r.fingerprint)?;
         let assignment = task.execution.as_ref().ok_or(AdmissionError::NotEligible)?;
         let mut tx = self.store.pool.begin_immediate().await?;
-        if !crate::controller_keys::operations::external_authority_available(&mut tx).await? {
+        if !crate::controller_keys::operations::external_authority_available(
+            &mut tx,
+            &l.task.plan.project_id,
+        )
+        .await?
+        {
             return Err(WorkerError::Unauthorized);
         }
         let t = admission::at(clock)?;

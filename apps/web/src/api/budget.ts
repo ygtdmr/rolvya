@@ -62,10 +62,11 @@ export function parseBudgetReceipt(
   return parseActionReceipt(value, "budget");
 }
 /** A committed budget carries a financial event; a committed plan activation
- * carries an activation receipt and no financial effect. */
+ * carries an activation receipt and no financial effect; a committed restore
+ * release carries neither. */
 export function parseActionReceipt(
   value: Record<string, unknown>,
-  kind: "budget" | "plan",
+  kind: "budget" | "plan" | "restore",
 ): ActionReceipt {
   const hex = (v: unknown) => typeof v === "string" && /^[a-f0-9]{32}$/.test(v);
   const integer = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;
@@ -76,7 +77,10 @@ export function parseActionReceipt(
     (kind === "budget"
       ? positive(value.financialSequence) &&
         value.activationSequence === undefined
-      : value.financialSequence === null && positive(value.activationSequence))
+      : value.financialSequence === null &&
+        (kind === "plan"
+          ? positive(value.activationSequence)
+          : value.activationSequence === undefined))
   )
     return value as unknown as ActionReceipt;
   if (value.state === "email_pending" && hex(value.challenge))

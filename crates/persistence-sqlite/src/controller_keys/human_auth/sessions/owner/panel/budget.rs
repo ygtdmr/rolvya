@@ -26,6 +26,8 @@ pub(in crate::controller_keys::human_auth) enum PanelActionKind {
     GitRepository,
     /// RC-07: Owner consent to an exact staged activity storage proposal.
     ActivityStorage,
+    /// ADR 0056: Owner release of the restore hold for this project.
+    RestoreRelease,
 }
 impl PanelActionKind {
     pub(in crate::controller_keys::human_auth) fn admits(self, a: &OwnerAction) -> bool {
@@ -36,6 +38,7 @@ impl PanelActionKind {
             Self::AwsInfrastructure => matches!(a.payload, Payload::AwsInfrastructure { .. }),
             Self::GitRepository => matches!(a.payload, Payload::GitRepository { .. }),
             Self::ActivityStorage => matches!(a.payload, Payload::ActivityStorage { .. }),
+            Self::RestoreRelease => matches!(a.payload, Payload::RestoreRelease { .. }),
         }
     }
 }

@@ -91,7 +91,7 @@ RC-07 adds forward migration 0028, optional further archive targets under `activ
 
 `generate-secret NEW_PRIVATE_PATH` publishes 32 OS-random bytes once, without printing them. Use distinct backup and emergency recovery secrets with separate custody. Normal startup never asks for the recovery secret.
 
-`backup CONFIG frequent` and `backup CONFIG daily` use the existing consistent SQLite snapshot, integrity/foreign-key/schema verification and complete bounded table inventory. The service checks scheduling every minute for 900-second frequent and 86400-second daily intervals; this is scheduling resolution, not an approved RPO guarantee.
+`backup CONFIG frequent` and `backup CONFIG daily` use the existing consistent SQLite snapshot, integrity/foreign-key/schema verification and complete bounded table inventory. The service checks every minute whether one is due: a frequent backup 13 minutes after the last one, a daily one after 86400 seconds. The two minutes below 15 leave room for the minute between checks and the minute until the copy outside the host, so both normally exist before the last one is 15 minutes old. This is a schedule, not an approved RPO guarantee: a long backup or a failing network takes longer.
 
 When a frequent backup is due, the service first compares every table of the database with the manifest of the newest backup of either class at the destination. If nothing changed and that backup still verifies, no new one is written; the time of the check is recorded (`controller_backup_check`, forward migration 0031, so run `migrate CONFIG` before `serve`) and `readiness` accepts the backup as current for another 15 minutes. The control loop's heartbeat and the records of backups themselves do not count as changes. Every sign-in does. Daily backups and an explicit `backup CONFIG …` are never skipped.
 
@@ -129,9 +129,9 @@ In the last case a backup is still written to `backup_destination` first and rem
 - Add lifecycle rules: delete objects under `frequent/` after 8 days and under `daily/` after 31 days. The controller deletes nothing there, so without these rules the bucket grows forever.
 - Add a retention lock if the service has one: 7 days for `frequent/` and 30 days for `daily/`. Then stolen credentials cannot remove these copies.
 
-Then run `migrate CONFIG` (forward migration 0033), `offsite-copy CONFIG` for a first check, and start the service. `serve` looks every minute for new points. `readiness CONFIG` reports `offsite_backup` as `not_configured`, `never`, `recent` or `stale`; `stale` means that a point is older than 15 minutes and still has no copy. `Unauthorized` in the log means wrong credentials, missing permission or a wrong clock on this host.
+Then run `migrate CONFIG` (forward migration 0033), `offsite-copy CONFIG` for a first check, and start the service. `serve` looks every minute for new points. `readiness CONFIG` reports `offsite_backup` as `not_configured`, `never`, `recent` or `stale`; `stale` means that a point is older than 15 minutes and still has no copy. `Unauthorized` in the log means wrong credentials, missing permission or a wrong clock on this host. New credentials can need a few seconds before the service accepts them.
 
-Every new point is uploaded once and downloaded once for the check. At most 97 points a day are created, so a 2 MB database moves up to about 200 MB a day in each direction and stores up to about 1.6 GB. Check the prices of the service, also for downloads and requests.
+Every new point is uploaded once and downloaded once for the check. At most about 112 points a day are created, so a 2 MB database moves up to about 225 MB a day in each direction and stores up to about 1.9 GB. Check the prices of the service, also for downloads and requests.
 
 The bucket never holds a key. Keep a copy of the **backup key**, the **recovery kit** and the **recovery secret** outside this host too, or the copies cannot be opened. Keep them apart from the bucket and its credentials.
 
@@ -156,9 +156,9 @@ The controller is meant to run on a host with 512 MB of memory. Agents run on re
 | Restore of the same database, release build | 45 MiB (7.5 s) |
 | The same backup before format version 2, test build | 1021 MiB |
 
-Backup and restore ran in one process under a hard 200 MB limit without swap. No real host has been measured yet, and the operating system needs memory too. The [unit](../../deploy/controller/rolvya.service) limits the service to 384 MB (`MemoryMax`). On a 512 MB host, also provide a small swap file, for example 512 MB, for package updates and certbot. Restoring a version 1 backup needs memory for its whole database. A database near the 256 MiB limit needs free disk space for its snapshot in the scratch directory and for every retained backup: at most about 270 full copies (96 of the last day, 144 hourly, 30 daily), so about 5.4 GB for a 20 MB database. Quiet periods need less.
+Backup and restore ran in one process under a hard 200 MB limit without swap. No real host has been measured yet, and the operating system needs memory too. The [unit](../../deploy/controller/rolvya.service) limits the service to 384 MB (`MemoryMax`). On a 512 MB host, also provide a small swap file, for example 512 MB, for package updates and certbot. Restoring a version 1 backup needs memory for its whole database. A database near the 256 MiB limit needs free disk space for its snapshot in the scratch directory and for every retained backup: at most about 285 full copies (111 of the last day, 144 hourly, 30 daily), so about 5.7 GB for a 20 MB database. Quiet periods need less.
 
-Work repeats at these intervals: a comparison every 15 minutes, with a full backup only after a change, a full backup every day, and a retention check every minute that reads no backup unless one is due for deletion.
+Work repeats at these intervals: a comparison every 13 minutes, with a full backup only after a change, a full backup every day, and a retention check every minute that reads no backup unless one is due for deletion.
 
 ## Separate emergency kit and isolated restore
 
@@ -174,7 +174,17 @@ rolvya-controller readiness CONFIG
 
 `restore-db` authenticates/decrypts the backup, verifies schema/digest/table inventory, stages it and commits a permanent restore/reconciliation hold before publishing the database. It refuses an active destination or partial evidence. A backup written by an earlier controller is accepted when its migration history is an exact prefix of this build's embedded migrations: same versions, same checksums, all successful. Its inventory is verified against the authenticated manifest in the private scratch directory. Only the embedded migrations are then applied there, before the target data or key directory is written. The receipt reports `upgraded_from` with the backup's schema. A newer schema, a different or failed migration history, an inventory mismatch or a failing migration is refused with the target untouched. An interrupted upgrade leaves only a scratch copy, which the next attempt discards. Downgrade restores are not supported. `recover-key` authenticates the separately encrypted kit against that database, refuses healthy-key overwrite, opens every wrapped record, and durably completes recovery. Interrupted matching publication can resume; unknown/corrupt files are not automatically adopted.
 
-Old sessions, primary proofs, pending host approvals and recovery codes are revoked/restricted; active voluntary TOTP remains enrolled with a replay floor. Legitimate users authenticate afresh. Original memberships, frozen DAG, accepted artifacts, approvals, held/settled/unknown financial records and Git identities remain. Every authorized project role receives a historical-state notice in all five sections. The hold blocks admission, worker/model/provider authority and remote Git writes without releasing money or pretending old external tasks stopped. There is intentionally no resume/unlock command in this milestone. Externally reconciled, independently authorized resumption is the next operational dependency.
+Old sessions, primary proofs, pending host approvals and recovery codes are revoked/restricted; active voluntary TOTP remains enrolled with a replay floor. Legitimate users authenticate afresh. Original memberships, frozen DAG, accepted artifacts, approvals, held/settled/unknown financial records and Git identities remain. Every authorized project role receives a historical-state notice in all five sections. The hold blocks admission, worker/model/provider authority and remote Git writes without releasing money or pretending old external tasks stopped. No host command releases it.
+
+### Releasing the hold
+
+An Owner of each project releases it in the panel ([ADR 0056](../decisions/0056-restore-hold-release.md)). The project shows the card **Restored from a backup** with the time of the backup and of the restore, and what is still open:
+
+1. Check your model provider, cloud account and GitHub for anything that was started, spent or written for this project after the backup. Rolvya cannot see it.
+2. An open item in the card refuses the release: unfinished work, a cloud task not confirmed as stopped, a cost that is not final, or an unconfirmed GitHub write. Such a project stays held.
+3. Confirm the statement, prepare the release, enter the password again and release the project.
+
+The release is recorded permanently and starts nothing by itself. A change of the project in between needs a new release, and a later restore holds every project again. Run `migrate CONFIG` (forward migration 0034) before `serve` on an updated host.
 
 Keep multiple compatible recovery points and verify a kit before relying on it. Key rotation is a separate procedure: see [key rotation](key-rotation.md). A host compromise can expose loaded keys/plaintext memory; zeroization and backup encryption do not protect against a fully compromised controller. Backup-key compromise exposes backup contents and permits forged backup envelopes; a matching kit verifies key identity, not externally current ledger history. Recovery-secret compromise with its kit exposes the controller key. Joint custody compromise remains outside these protections.
 

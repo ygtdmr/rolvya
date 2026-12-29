@@ -19,6 +19,7 @@ mod offsite;
 pub(crate) mod operator;
 mod qualification;
 mod recovery;
+pub(crate) mod release;
 mod rotation;
 pub use qualification::{
     AccountInspection, ExposureInspection, QualificationInspection, QualificationRevocation,
@@ -62,15 +63,16 @@ pub(super) fn one(n: u64) -> Result<(), OperationError> {
     }
 }
 
-/// A restriction-only restore guard. There is deliberately no resume/configuration switch.
+/// The restore guard of one project. A hold ends only through the project Owner's exact
+/// release of every hold (see [`release`]); no command, option or configuration ends it.
 pub(crate) async fn external_authority_available(
     c: &mut sqlx::SqliteConnection,
+    project: &rolvya_domain::ids::ProjectId,
 ) -> Result<bool, sqlx::Error> {
-    Ok(
-        !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM controller_restore_holds)")
-            .fetch_one(c)
-            .await?,
-    )
+    sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM controller_restore_holds h WHERE NOT EXISTS(SELECT 1 FROM controller_restore_releases r WHERE r.restore_id=h.restore_id AND r.project_id=?))")
+        .bind(project.as_str())
+        .fetch_one(c)
+        .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

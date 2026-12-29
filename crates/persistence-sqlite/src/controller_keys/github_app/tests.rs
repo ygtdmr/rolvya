@@ -223,6 +223,93 @@ async fn restored_controller_mints_no_token_even_for_reads() {
     assert_eq!(f.count("git_credential_uses").await, 0);
     assert!(f.world.tokens.lock().unwrap().is_empty());
 }
+/// ADR 0056: what a restored project still has open, over real attempts and publications.
+#[tokio::test]
+async fn restore_reconciliation_names_unsettled_cost_unfinished_work_and_unconfirmed_writes() {
+    use crate::controller_keys::operations::release::reconcile;
+    let f = Fixture::new().await;
+    let mut c = f.remote.store.pool.acquire().await.unwrap();
+    assert!(
+        reconcile(&mut c, &f.remote.key, &f.project)
+            .await
+            .unwrap()
+            .is_none(),
+        "nothing to release without a hold"
+    );
+    let count = |sql: &'static str| {
+        let pool = f.remote.store.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let unsettled = count("SELECT count(DISTINCT liability_id) FROM liability_revisions").await;
+    let unfinished = count("SELECT count(*) FROM attempt_states LEFT JOIN dispatch_operations d USING(project_id,attempt_id) WHERE attempt_states.state='admitted' OR d.state NOT IN ('finished','no_effect')").await;
+    assert!(unsettled > 0);
+    let p = f.prepare("task-a").await.unwrap();
+    let hold = |id: &str| {
+        sqlx::query("INSERT INTO controller_restore_holds VALUES(?,?,?,?)")
+            .bind(id.repeat(64))
+            .bind("b".repeat(64))
+            .bind("c".repeat(64))
+            .bind(NOW)
+    };
+    // The hold also stops publishing, so the write is finished in a copy without it.
+    let held = async |c: &mut sqlx::SqliteConnection| {
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *c)
+            .await
+            .unwrap();
+        hold("a").execute(&mut *c).await.unwrap();
+        let r = reconcile(&mut *c, &f.remote.key, &f.project)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("ROLLBACK").execute(&mut *c).await.unwrap();
+        r
+    };
+    let find = |r: &crate::controller_keys::operations::release::Reconciliation, n: &str| {
+        let c = r.checks.iter().find(|c| c.name == n).unwrap();
+        (c.total, c.open)
+    };
+    let prepared = held(&mut c).await;
+    assert_eq!(find(&prepared, "spending"), (unsettled, unsettled));
+    assert_eq!(find(&prepared, "work").1, unfinished);
+    assert_eq!(
+        find(&prepared, "github"),
+        (1, 1),
+        "a prepared write may have been sent after the backup"
+    );
+    f.remote
+        .publish(&f.co, &f.project, &p.operation)
+        .await
+        .unwrap();
+    let published = held(&mut c).await;
+    assert_eq!(find(&published, "github"), (1, 0));
+    assert_ne!(published.digest().unwrap(), prepared.digest().unwrap());
+    f.remote
+        .prepare_pull_request(&f.co, &f.project, &p.operation)
+        .await
+        .unwrap();
+    assert_eq!(find(&held(&mut c).await, "github"), (1, 1));
+    f.remote
+        .create_pull_request(&f.co, &f.project, &p.operation)
+        .await
+        .unwrap();
+    assert_eq!(find(&held(&mut c).await, "github"), (1, 0));
+    // A history that does not authenticate gives no reconciliation at all.
+    sqlx::raw_sql("DROP TRIGGER git_event_no_update; UPDATE git_publication_events SET record_mac=zeroblob(32)")
+        .execute(&mut *c)
+        .await
+        .unwrap();
+    hold("a").execute(&mut *c).await.unwrap();
+    assert!(
+        reconcile(&mut c, &f.remote.key, &f.project).await.is_err(),
+        "an altered history is never reported as clear"
+    );
+}
 #[tokio::test]
 async fn contents_read_token_cannot_authorize_publication() {
     let f = Fixture::new().await;
