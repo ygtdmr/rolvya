@@ -8,7 +8,50 @@ pub enum WebhookOutcome {
     Revoked,
     Duplicate,
 }
+/// Projects that may share the configured repository.
+const MAX_PROJECTS: usize = 16;
 impl GitHubRemote {
+    /// One delivery from the public route, for every project whose binding names exactly the
+    /// configured App, installation and repository. Each project verifies the signature with
+    /// its own stored secret; without any match the delivery is refused.
+    pub(in crate::controller_keys) async fn deliver(
+        &self,
+        delivery: &str,
+        signature: &str,
+        body: &[u8],
+    ) -> Result<(), GitError> {
+        let access = self
+            .access
+            .as_ref()
+            .ok_or(GitError::LiveIntegrationDisabled)?;
+        let projects: Vec<String> = sqlx::query_scalar("SELECT project_id FROM git_binding_heads h JOIN git_bindings b USING(project_id,version) WHERE b.repository_id=? AND b.installation_id=? AND json_extract(b.record,'$.binding.app')=? ORDER BY project_id LIMIT 17")
+            .bind(access.repository_id)
+            .bind(access.installation_id)
+            .bind(access.app_id)
+            .fetch_all(&self.store.pool)
+            .await?;
+        if projects.len() > MAX_PROJECTS {
+            return Err(GitError::ResourceLimit);
+        }
+        let (mut accepted, mut failed) = (false, None);
+        for project in projects {
+            let project = ProjectId::new(project).map_err(|_| GitError::Integrity)?;
+            // One project's failure must not keep a revocation from the others.
+            match self
+                .receive_webhook(&project, delivery, signature, body)
+                .await
+            {
+                Ok(_) => accepted = true,
+                Err(GitError::Denied | GitError::Revoked) => {}
+                Err(e) => failed = Some(e),
+            }
+        }
+        match failed {
+            Some(e) => Err(e),
+            None if accepted => Ok(()),
+            None => Err(GitError::Denied),
+        }
+    }
     /// Adapter must supply the original bounded body. Header IDs are dedup hints,
     /// not signed privileges; no event can restore or expand a binding.
     pub async fn receive_webhook(
@@ -32,6 +75,19 @@ impl GitHubRemote {
             return Err(GitError::Denied);
         }
         let tag = http::unhex(tag)?;
+        // A forged delivery must not take the write lock, so it is refused in a read first.
+        let mut tx = self.store.pool.begin().await?;
+        let b = consent::load(&mut tx, &self.key, p).await?;
+        super::super::secret_broker::github_consumer::verify_webhook(
+            &mut tx,
+            &self.key,
+            &b,
+            self.now()?,
+            body,
+            &tag,
+        )
+        .await?;
+        tx.commit().await?;
         let mut tx = self.store.pool.begin_immediate().await?;
         let b = consent::load(&mut tx, &self.key, p).await?;
         super::super::secret_broker::github_consumer::verify_webhook(
@@ -83,7 +139,8 @@ impl GitHubRemote {
         }
         let v: serde_json::Value =
             serde_json::from_slice(body).map_err(|_| GitError::InvalidInput)?;
-        let action = v["action"].as_str().ok_or(GitError::InvalidInput)?;
+        // GitHub's `ping` names no action and no installation, so it changes nothing.
+        let action = v["action"].as_str().unwrap_or_default();
         let same = v["installation"]["id"].as_i64() == Some(b.binding.installation.get());
         let removed = v["repositories_removed"].as_array().is_some_and(|r| {
             r.iter()

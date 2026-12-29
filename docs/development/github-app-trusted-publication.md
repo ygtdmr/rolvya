@@ -38,6 +38,8 @@ Signing-record replacement is synthetically tested through a new exact Owner con
 
 Draft PR preparation/creation has a separate durable submitting marker, exact head/repository/base checks, bounded trusted description and read-only lookup after lost acknowledgment. Opening a draft PR grants no merge approval.
 
+Webhooks arrive at `POST /hooks/github` of the panel's TLS listener, only while the host configuration names a GitHub App. The route serves no browser: it refuses `Origin`, cookies and forwarded headers, reads at most 262,144 bytes, has its own rate limit per address and answers every accepted message alike. A message reaches each project whose binding names exactly the configured App, installation and repository. A forged one is refused before the database write lock is taken.
+
 Webhook HMAC-SHA256 is checked over the original bounded raw body before parsing. Delivery IDs are unsigned deduplication hints. Previously authenticated body digests are also deduplicated across renewed bindings retaining the same App/installation/webhook-key custody; a changed header cannot create another restrictive effect. This does not prove freshness of previously unseen signed payloads. Authenticated lifecycle events can only hold/revoke authority; none can enable or expand it. Stored decisions are MAC-checked on subsequent use, with a 1,024-delivery inspection bound per binding (exceeding it fails closed; production retention/reconciliation remains unfinished). Re-enabling access requires renewed Owner consent and trusted provider checks. Accepted sibling artifacts and financial holds are preserved.
 
 An unresolved restored snapshot is tested against a separate durable simulated remote database, and reconciles without another write. **Arbitrary stale-snapshot rollback is not detected.** Production activation still requires operational restore fencing and current external inventory; local backups cannot roll GitHub reality back.
@@ -113,7 +115,7 @@ Not tested live: a removed installation, key rollover, rate limits, webhooks and
 
 ## Production gates and next work
 
-Installed-controller publication, effective webhook trust/transport, live App signing-key rollover and operational restore policy require separate authorized integration evidence. Commit interoperability and protected-branch behavior are tested only in the sandbox run above. G1-01’s positive scope is accepted synthetic result bytes; [G1-02](verified-coding-artifacts.md) adds independently fixture-verified coding artifacts, with production runner attestation still unavailable. No live credentials, external user-repository publication, email, cloud/model operations or spending occurred. No protected merge or next milestone is started.
+Installed-controller publication, real GitHub webhook deliveries, live App signing-key rollover and operational restore policy require separate authorized integration evidence. Commit interoperability and protected-branch behavior are tested only in the sandbox run above. G1-01’s positive scope is accepted synthetic result bytes; [G1-02](verified-coding-artifacts.md) adds independently fixture-verified coding artifacts, with production runner attestation still unavailable. No live credentials, external user-repository publication, email, cloud/model operations or spending occurred. No protected merge or next milestone is started.
 
 ## Official contracts checked 2026-10-30
 

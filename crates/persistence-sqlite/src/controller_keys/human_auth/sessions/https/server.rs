@@ -26,6 +26,8 @@ pub struct HumanBrowserServer {
     /// Provider registry for Owner verification requests; `None` keeps the
     /// verification route unavailable.
     pub(super) provider: Option<Arc<crate::controller_keys::provider_accounts::ProviderRegistry>>,
+    /// Receives signed GitHub deliveries; `None` means that the route does not exist.
+    pub(super) github: Option<Arc<crate::controller_keys::github_app::GitHubRemote>>,
 }
 impl HumanBrowserServer {
     /// Trusted local controller-host startup. Requires an existing installation,
@@ -91,6 +93,14 @@ impl HumanBrowserServer {
         server.proxy = Some(proxy);
         Ok(())
     }
+    /// PROD-04: accepts signed deliveries for the App that the host configuration names.
+    pub(in crate::controller_keys) fn install_github(
+        server: &mut Arc<Self>,
+        github: Arc<crate::controller_keys::github_app::GitHubRemote>,
+    ) -> Result<(), AuthError> {
+        Arc::get_mut(server).ok_or(AuthError::Unavailable)?.github = Some(github);
+        Ok(())
+    }
     /// Read and verification side of the configured activity archive.
     pub(in crate::controller_keys) fn install_activity(
         server: &mut Arc<Self>,
@@ -148,6 +158,7 @@ impl HumanBrowserServer {
             open_bodies: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             producers: Mutex::new(JoinSet::new()),
             provider: None,
+            github: None,
         }))
     }
     /// Only accepted rustls connections reach the private Axum router. Forwarded

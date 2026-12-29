@@ -23,6 +23,12 @@ import {
   type RestoreHold,
   type RestoreProposal,
 } from "../api/restore";
+import {
+  parseRepositoryProposal,
+  parseRepositorySetup,
+  type RepositoryProposal,
+  type RepositorySetup,
+} from "../api/repository";
 /** Project-scoped command or read resources; never a generic router. */
 type ProjectResource =
   | "budget"
@@ -33,7 +39,9 @@ type ProjectResource =
   | "plan/conversations"
   | "plan/conversations/archive"
   | "plan/conversations/delete"
-  | "restore-release";
+  | "restore-release"
+  | "connections/github/repository"
+  | "connections/github/repository/prepare";
 export type AuthPhase =
   | "checking"
   | "unauthenticated"
@@ -308,6 +316,32 @@ export class BrowserSession {
   ): Promise<ActionReceipt> =>
     this.#ownerAction(project, "restore-release", input, (v) =>
       parseActionReceipt(v, "restore"),
+    );
+  /** PROD-04: Owner-only; `null` when this controller has no GitHub setup. */
+  repositorySetup = async (project: string): Promise<RepositorySetup | null> =>
+    this.#ownerAction(
+      project,
+      "connections/github/repository",
+      null,
+      parseRepositorySetup,
+    );
+  /** Stages one exact binding; it grants nothing before the proven consent. */
+  repositoryPrepare = async (
+    project: string,
+    binding: Record<string, unknown>,
+  ): Promise<RepositoryProposal> =>
+    this.#ownerAction(
+      project,
+      "connections/github/repository/prepare",
+      { binding, confirm: true },
+      parseRepositoryProposal,
+    );
+  repositoryConsent = async (
+    project: string,
+    input: ActionCommand<RepositoryProposal> | { status: string },
+  ): Promise<ActionReceipt> =>
+    this.#ownerAction(project, "connections/github/repository", input, (v) =>
+      parseActionReceipt(v, "repository"),
     );
   /** RC-03: first activation of the exact reviewed frozen plan. */
   planActivation = async (

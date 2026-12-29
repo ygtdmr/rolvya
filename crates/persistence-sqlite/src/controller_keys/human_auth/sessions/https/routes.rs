@@ -164,6 +164,12 @@ impl HumanBrowserServer {
     ) -> Result<Response<Body>, AuthError> {
         let now = self.auth.now()?;
         let path = r.uri().path().to_owned();
+        if path == super::webhook::PATH
+            && let Some(github) = &self.github
+        {
+            self.authority.rate(channel.peer, now, 3)?;
+            return self.github_webhook(github, r).await;
+        }
         let class = if !path.starts_with("/api/control/v1/") {
             2
         } else if r.method() == axum::http::Method::GET && path != "/api/control/v1/auth/context" {
@@ -856,6 +862,9 @@ impl HumanBrowserServer {
                 }
                 if kind == "activity-storage" {
                     return self.storage_status(handle, &p, context).await;
+                }
+                if kind == "connections/github/repository" {
+                    return self.repository_setup(handle, &p, context).await;
                 }
                 if kind == "connections/github/repository/prepare" {
                     let input = repository_prepare.take().ok_or(AuthError::InvalidInput)?;

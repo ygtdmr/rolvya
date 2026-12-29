@@ -237,6 +237,21 @@ pub(in crate::controller_keys) async fn current(
     Ok(v)
 }
 
+/// The recorded consent and its present status, for the Owner's next decision.
+pub(in crate::controller_keys) async fn recorded(
+    c: &mut SqliteConnection,
+    k: &ControllerKey,
+    p: &ProjectId,
+    now: i64,
+) -> Result<Option<(RepositoryBinding, i64, &'static str)>, GitError> {
+    match panel_metadata(c, k, p, now).await? {
+        Some((_, _, version, status, _)) => {
+            Ok(Some((load(c, k, p).await?.binding, version, status)))
+        }
+        None => Ok(None),
+    }
+}
+
 /// Scoped display metadata only. This never activates the disabled remote client.
 pub(in crate::controller_keys) async fn panel_metadata(
     c: &mut SqliteConnection,

@@ -1,6 +1,6 @@
 # ADR 0056 — Releasing a restore hold
 
-Status: **Proposed**; approved by the Owner's merge of its pull request
+Status: **Approved** by the Owner's merge of PR #123 (2026-12-29)
 Date: 2026-12-29
 Owner instruction: The Owner chose these rules on 2026-12-29: a project Owner releases the hold in the panel after entering the password again; unfinished work, uncertain spending or unconfirmed GitHub writes refuse the release with the reason; who released it, when and on what evidence is recorded permanently. The scope per project and the details below were chosen during implementation.
 

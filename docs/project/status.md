@@ -2,9 +2,19 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Release of a restore hold (2026-12-29; branch `feat/restore-hold-release`, not merged)
+## GitHub consent and webhook on an installed controller (2026-12-29; branch `feat/github-webhook`, not merged)
 
-Last part of [#56](https://github.com/ygtdmr/rolvya/issues/56). [ADR 0056](../decisions/0056-restore-hold-release.md) is **Proposed**. It adds a browser write that lets a restored project work and spend again.
+For [#57](https://github.com/ygtdmr/rolvya/issues/57); it also records the evidence that completes [#54](https://github.com/ygtdmr/rolvya/issues/54). It adds a public route without a login and a browser write for GitHub access, which need the Owner's manual review.
+
+- The panel had no form for the Owner's consent to a repository, so an installed controller could never use GitHub. It now shows a card for exactly the App, installation and repository in the host configuration, in all eight languages, also for a project without a plan.
+- `POST /hooks/github` receives GitHub's signed messages while the host configuration has a `github` section. A message can only end a consent, never give or restore one. See [controller installation](../operations/controller-installation.md#webhook).
+- An open panel learns about an ended consent through its live view.
+- No migration or dependency change. **No real GitHub delivery, consent or inspection has run on an installed controller yet.** Spend: none.
+- #54, on a real host that ran `0fa32ba`: `qualify-storage` reports `qualified`, visitors get a publicly trusted certificate, and the event stream passes nginx and the CDN without a gap over 1.04 s. The CDN renews the certificate; the Owner accepts this for the renewal criterion. No renewal was observed, and `power_loss_verified` stays false ([evidence](https://github.com/ygtdmr/rolvya/issues/54#issuecomment-8185421203)).
+
+## Release of a restore hold (2026-12-29; merged in PR #123 at `0fa32ba`)
+
+Last part of [#56](https://github.com/ygtdmr/rolvya/issues/56). [ADR 0056](../decisions/0056-restore-hold-release.md) was approved by the Owner's merge. It adds a browser write that lets a restored project work and spend again.
 
 - An Owner releases the hold for one project with a fresh password proof. Unfinished work, cloud tasks not confirmed as stopped, costs that are not final and unconfirmed GitHub writes refuse it and are shown. The Owner states that nothing unknown happened after the backup; Rolvya cannot check that.
 - Migration `0034_restore_releases.sql` keeps each release with the Owner, time and evidence. The hold row stays, and a later restore holds again. Every check of the hold is now per project.
@@ -115,7 +125,7 @@ For [#57](https://github.com/ygtdmr/rolvya/issues/57). The production GitHub cli
 - Published one isolated branch and one draft pull request. The ruleset refused the direct write to `main`, and a revoked token stopped working. The [permission matrix](../development/github-app-trusted-publication.md#live-sandbox-evidence-prod-04) lists every call.
 - Two defects found live and fixed: branch names were longer than GitHub allows, so publication could never have worked, and the receipt check rejected GitHub's trimmed commit message. The simulated remotes now enforce both behaviors.
 - After the merge the Owner suspended the installation: access was reported as revoked and no token was issued.
-- Still open: webhooks (after #54) and publication from an installed controller (#54, #58). No migration, dependency or configuration change. Spend: none.
+- Then still open: webhooks and publication from an installed controller (#58). No migration, dependency or configuration change. Spend: none.
 
 ## PROD-04 live GitHub client and host gate (2026-12-27; merged in PR #110 at `b2e069b`)
 

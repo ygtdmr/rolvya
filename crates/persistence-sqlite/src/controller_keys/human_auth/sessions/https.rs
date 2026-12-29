@@ -23,6 +23,7 @@ mod routes;
 mod server;
 #[cfg(test)]
 mod tests;
+mod webhook;
 #[cfg(test)]
 pub(crate) use assets::fixture_shell;
 pub use assets::{BrowserAssets, asset_kind};
