@@ -42,26 +42,31 @@ async function showHierarchy(page: Page) {
   await page.getByRole("tab", { name: "Task hierarchy", exact: true }).click();
 }
 /**
- * Axe on settled colours: wait until no finite entrance animation is running
- * (the sign-in form and panel sections fade in), then audit WCAG 2.2 AA.
+ * Axe on settled colours: wait until no finite animation has run for several
+ * frames, then audit WCAG 2.2 AA. A single look is not enough, because a
+ * transition can start a frame after the action that causes it.
  */
 async function axeViolations(page: Page) {
   await expect
     .poll(
       () =>
-        page.evaluate(
-          () =>
-            document
+        page.evaluate(async () => {
+          for (let frame = 0; frame < 6; frame++) {
+            await new Promise(requestAnimationFrame);
+            const moving = document
               .getAnimations()
-              .filter(
+              .some(
                 (a) =>
                   a.playState === "running" &&
                   a.effect?.getTiming().iterations !== Infinity,
-              ).length,
-        ),
+              );
+            if (moving) return false;
+          }
+          return true;
+        }),
       { timeout: 10_000, intervals: [100] },
     )
-    .toBe(0);
+    .toBe(true);
   return (
     await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
