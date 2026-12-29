@@ -2,7 +2,11 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## AWS isolation test, prepared (2026-12-29; branch `feat/aws-qualification`, not merged)
+## Narrow access for the AWS isolation test (2026-12-29; branch `feat/aws-test-account`, not merged)
+
+For [#58](https://github.com/ygtdmr/rolvya/issues/58), by Owner decision: the test runs in a member account below the Owner's main account, with limited rights instead of an administrator. Two policies in `deploy/aws-qualification` limit the whole test account and the person who runs the test; [the runbook](../operations/aws-qualification.md) has the setup steps. Offline tests compare both with the calls of the tool. Neither policy has been used at AWS, and no account exists yet. Spend: none.
+
+## AWS isolation test, prepared (2026-12-29; merged in PR #125 at `cac79b7`)
 
 First part of [#58](https://github.com/ygtdmr/rolvya/issues/58): the free part. **No AWS account was used and nothing was launched.** Production launch stays closed.
 

@@ -1,4 +1,5 @@
 """Offline checks of the AWS isolation test: its template, its limits and its clean-up."""
+from fnmatch import fnmatchcase
 import importlib.util
 import json
 from pathlib import Path
@@ -87,11 +88,13 @@ class FakeAws:
 
     def __init__(self, account=ACCOUNT, arn='assumed-role/admin/me', leak=None, broken=None):
         self.account, self.arn, self.leak, self.broken = account, arn, leak, broken
-        self.stack, self.tasks, self.tokens, self.calls = False, {}, {}, []
+        self.stack, self.tasks, self.tokens, self.calls, self.operator = False, {}, {}, [], set()
 
     def __call__(self, *arguments, credentials=None, stdin=None):
         service, action = arguments[:2]
         self.calls.append(action)
+        if credentials is None:
+            self.operator.add(service + ':' + ''.join(word.capitalize() for word in action.split('-')))
         value = lambda flag: arguments[arguments.index(flag) + 1]
         if action == self.broken:
             raise qualify.Refused('ServerException')
@@ -137,6 +140,68 @@ class FakeAws:
         lists = {'describe-vpcs': 'Vpcs', 'describe-vpc-endpoints': 'VpcEndpoints', 'list-clusters': 'clusterArns',
                  'describe-repositories': 'repositories', 'list-secrets': 'SecretList'}
         return {lists[action]: []} if action in lists else {}
+
+
+def listed(value):
+    return [value] if isinstance(value, str) else value
+
+
+class Permissions(unittest.TestCase):
+    """The limit for the whole test account, and the narrower rights of the person who runs the test."""
+
+    def setUp(self):
+        self.limit = json.loads((FOLDER / 'account-limit.json').read_text())['Statement']
+        self.operator = json.loads((FOLDER / 'operator-policy.json').read_text())['Statement']
+
+    def allowed(self, action):
+        return any(fnmatchcase(action, p) for s in self.operator for p in listed(s['Action']))
+
+    def denied_everywhere(self, action):
+        def hit(statement):
+            if 'NotAction' in statement:
+                return 'Condition' not in statement and not any(fnmatchcase(action, p) for p in statement['NotAction'])
+            return any(fnmatchcase(action, p) for p in statement['Action'])
+        return any(hit(statement) for statement in self.limit)
+
+    def test_the_operator_may_make_every_call_of_the_tool(self):
+        fake = FakeAws()
+        Runner().run_with(fake)
+        waiting = {'cloudformation:Wait'}
+        self.assertEqual([a for a in fake.operator - waiting if not self.allowed(a)], [])
+
+    def test_the_operator_cannot_start_tasks_read_secrets_or_create_lasting_access(self):
+        for action in ('ecs:RunTask', 'ecs:CreateService', 'secretsmanager:GetSecretValue', 'iam:CreateUser',
+                       'iam:CreateAccessKey', 'iam:AttachRolePolicy', 'ec2:RunInstances', 'ec2:CreateNatGateway',
+                       'lightsail:DeleteInstance', 'organizations:LeaveOrganization', 's3:GetObject'):
+            self.assertFalse(self.allowed(action), action)
+
+    def test_operator_rights_are_bound_to_the_region_or_to_names_of_the_test(self):
+        free = {'route53:AssociateVPCWithHostedZone', 'ce:GetCostAndUsage', 'sts:GetCallerIdentity'}
+        for statement in self.operator:
+            self.assertEqual(statement['Effect'], 'Allow')
+            if statement['Resource'] == '*' and 'Condition' not in statement:
+                self.assertLessEqual(set(listed(statement['Action'])), free)
+
+    def test_the_account_limit_stops_what_a_new_role_could_try(self):
+        for action in ('lightsail:DeleteInstance', 'lambda:InvokeFunction', 'ec2:RunInstances', 'ec2:CreateNatGateway',
+                       'ec2:CreateInternetGateway', 'ecs:CreateService', 'iam:CreateUser', 'iam:CreateAccessKey',
+                       'organizations:LeaveOrganization', 'bedrock:InvokeModel', 's3:CreateBucket'):
+            self.assertTrue(self.denied_everywhere(action), action)
+        self.assertTrue(all(statement['Effect'] == 'Deny' for statement in self.limit))
+        (region,) = [s for s in self.limit if 'Condition' in s]
+        self.assertEqual(region['Condition'], {'StringNotEquals': {'aws:RequestedRegion': qualify.REGION}})
+
+    def test_the_account_limit_does_not_block_the_test_itself(self):
+        for statement in self.operator:
+            for action in listed(statement['Action']):
+                self.assertFalse(self.denied_everywhere(action), action)
+        for action in ('ecs:RunTask', 'secretsmanager:GetSecretValue', 'logs:PutLogEvents', 'ecr:BatchGetImage', 'kms:Decrypt'):
+            self.assertFalse(self.denied_everywhere(action), action)
+
+    def test_both_fit_into_the_consoles_limits(self):
+        for name, limit in (('account-limit.json', 5120), ('operator-policy.json', 10240)):
+            text = json.dumps(json.loads((FOLDER / name).read_text()), separators=(',', ':'))
+            self.assertLess(len(text), limit, name)
 
 
 class Runner(unittest.TestCase):

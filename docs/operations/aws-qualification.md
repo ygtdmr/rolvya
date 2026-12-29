@@ -37,26 +37,51 @@ Not tested: attacks on the Fargate platform itself, traffic between two tasks (t
 
 **AWS does not enforce this amount.** [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) reports hours later and stops nothing in time. The tool therefore limits itself: at most 8 launches, 2 tasks at once, and tasks that end by themselves after 10 minutes. The real risk is a stack that stays: its endpoints cost about 35 USD per month.
 
+## Accounts and access
+
+The test gets its own member account below the Owner's existing account, through AWS Organizations. Other systems stay in the main account and are out of reach.
+
+| Level | File | Effect |
+| --- | --- | --- |
+| Limit of the test account (service control policy) | `deploy/aws-qualification/account-limit.json` | Binds everyone in the test account, also its root user and every role that the test creates. Only the services of the test, only Frankfurt, no servers, no gateways, no permanent users or keys. |
+| Rights of the person who runs the test (permission set) | `deploy/aws-qualification/operator-policy.json` | Creates and deletes the test environment. Cannot start tasks directly or read secrets; the tool starts tasks through the controller's role, as the product would. |
+
+Such a limit [does not affect the main account or service-linked roles](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html). It limits what can be created, not how much it costs. A person who can create roles could give a role more rights than their own; the account limit is what stops that role.
+
+Neither policy has been used at AWS yet. A missing right can stop the test or its deletion, so keep the administrator access of step 6 ready.
+
 ## Before the test
 
-1. Use an AWS account that contains nothing else. An error then cannot reach other systems, and the bill shows the test alone.
-2. Create a budget alert of 1 USD in that account.
-3. Install Docker and the AWS CLI. Sign in with a temporary administrator session, not as the root user and not with a stored access key.
-4. The Owner approves the amount.
+**Creating an organization [moves a free plan account to the paid plan and ends its free credits](https://docs.aws.amazon.com/singlesignon/latest/userguide/enable-identity-center.html).** Look at the plan and the remaining credits on the Billing console's home page first.
+
+In the main account:
+
+1. **Organizations:** create an organization with all features. Then *Add an AWS account*, *Create an AWS account*: name `rolvya-test`, with an email address that no AWS account uses.
+2. **Organizations, Policies, Service control policies:** enable them and create the policy `rolvya-test-limit` from `account-limit.json`. Attach it **only to the account `rolvya-test`**. Leave `FullAWSAccess` attached as well; without it nothing is allowed.
+3. **IAM Identity Center:** choose the region Frankfurt first, because it cannot be changed later without starting over. Enable it, and require MFA at every sign-in.
+4. **Permission sets:** create the custom permission set `RolvyaTest` with `operator-policy.json` as its inline policy and a session of 4 hours. The default of 1 hour could end before the deletion.
+5. **Users:** create the user `rolvya-test` and assign it to the account `rolvya-test` with `RolvyaTest` only. Never give this user a second permission set: its sign-in on the computer covers everything assigned to it.
+6. **Emergency access:** create a second user for the Owner and assign it to the same account with the predefined set `AdministratorAccess`. Use it only in the browser, to delete a stack that the tool could not delete.
+7. **Budgets:** create an alert of 1 USD for the account `rolvya-test`.
+
+On the computer:
+
+8. Install Docker and the AWS CLI. Run `aws configure sso` with the session name `rolvya`, the start URL from the Identity Center dashboard, the region `eu-central-1`, and the profile name `rolvya-test`. Sign in as the user `rolvya-test`. No access key is created.
+9. The Owner approves the amount.
 
 ## Run
 
 ```sh
-python3 deploy/aws-qualification/qualify.py run --account 123456789012 --approved-usd 2 --report /private/path/report.json
+AWS_PROFILE=rolvya-test python3 deploy/aws-qualification/qualify.py run --account 123456789012 --approved-usd 2 --report /private/path/report.json
 ```
 
 The tool refuses another account, the root user, uncommitted changes, an existing stack, and an amount below the estimate or above 5 USD. It deletes everything at the end, also after an error or Ctrl+C, and then asks each service what is left. If it was killed or reports something left:
 
 ```sh
-python3 deploy/aws-qualification/qualify.py delete --account 123456789012
+AWS_PROFILE=rolvya-test python3 deploy/aws-qualification/qualify.py delete --account 123456789012
 ```
 
-If that fails too, delete the stack `rolvya-qualification` in the CloudFormation console in Frankfurt. AWS keeps the free service role for ECS in the account.
+If that fails too, sign in as the Owner's emergency user and delete the stack `rolvya-qualification` in the CloudFormation console in Frankfurt. AWS keeps the free service role for ECS in the account.
 
 At the earliest one day later, `qualify.py cost --account … --start YYYY-MM-DD --end YYYY-MM-DD` reads the actual charge. AWS charges 0.01 USD for that question.
 
