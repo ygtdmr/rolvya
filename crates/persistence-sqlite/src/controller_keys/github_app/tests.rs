@@ -258,7 +258,10 @@ async fn restore_reconciliation_names_unsettled_cost_unfinished_work_and_unconfi
     };
     // The hold also stops publishing, so the write is finished in a copy without it.
     let held = async |c: &mut sqlx::SqliteConnection| {
-        sqlx::query("BEGIN IMMEDIATE").execute(&mut *c).await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut *c)
+            .await
+            .unwrap();
         hold("a").execute(&mut *c).await.unwrap();
         let r = reconcile(&mut *c, &f.remote.key, &f.project)
             .await

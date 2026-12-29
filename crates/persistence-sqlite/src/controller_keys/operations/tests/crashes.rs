@@ -127,7 +127,14 @@ async fn sigkill_restore_and_recovered_key_publication_never_enable_external_eff
             let restored = HostOperator::open(c.clone()).await.unwrap();
             restored.store.check_integrity().await.unwrap();
             let mut tx = restored.store.pool.begin().await.unwrap();
-            assert!(!external_authority_available(&mut tx, &rolvya_domain::ids::ProjectId::new("project-a").unwrap()).await.unwrap());
+            assert!(
+                !external_authority_available(
+                    &mut tx,
+                    &rolvya_domain::ids::ProjectId::new("project-a").unwrap()
+                )
+                .await
+                .unwrap()
+            );
             tx.commit().await.unwrap();
             if stage.starts_with("recovery-") {
                 restored.bootstrap.load_existing().await.unwrap();

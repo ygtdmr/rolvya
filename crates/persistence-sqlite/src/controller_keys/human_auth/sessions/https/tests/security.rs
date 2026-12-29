@@ -729,7 +729,9 @@ async fn browser_owner_releases_a_restore_hold_only_with_the_reviewed_evidence_a
         (proposal(&"0".repeat(64).into(), true), 409),
     ] {
         assert_eq!(
-            post(serde_json::json!({"stage":"prepare","proposal":bad})).await.0,
+            post(serde_json::json!({"stage":"prepare","proposal":bad}))
+                .await
+                .0,
             status
         );
     }

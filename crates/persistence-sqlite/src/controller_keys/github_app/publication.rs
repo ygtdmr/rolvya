@@ -124,7 +124,12 @@ impl GitHubRemote {
         let now = self.now()?;
         let mut tx = self.store.pool.begin_immediate().await?;
         // A restored controller signs nothing, not even for a read.
-        if !crate::controller_keys::operations::external_authority_available(&mut tx, &b.binding.project).await? {
+        if !crate::controller_keys::operations::external_authority_available(
+            &mut tx,
+            &b.binding.project,
+        )
+        .await?
+        {
             return Err(GitError::Denied);
         }
         let jwt =
@@ -372,7 +377,12 @@ impl GitHubRemote {
         co: &SyntheticCoordinator,
         i: &Intent,
     ) -> Result<(), GitError> {
-        if !crate::controller_keys::operations::external_authority_available(c, &i.lease.task.plan.project_id).await? {
+        if !crate::controller_keys::operations::external_authority_available(
+            c,
+            &i.lease.task.plan.project_id,
+        )
+        .await?
+        {
             return Err(GitError::Denied);
         }
         let b = consent::current(c, &self.key, &i.lease.task.plan.project_id, self.now()?).await?;

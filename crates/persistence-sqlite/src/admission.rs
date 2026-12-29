@@ -524,7 +524,12 @@ impl PlanStore {
         }
         let body = payload("admit", r)?;
         let mut tx = self.pool.begin_immediate().await?;
-        if !crate::controller_keys::operations::external_authority_available(&mut tx, &r.task.plan.project_id).await? {
+        if !crate::controller_keys::operations::external_authority_available(
+            &mut tx,
+            &r.task.plan.project_id,
+        )
+        .await?
+        {
             return Err(AdmissionError::RetryBlocked);
         }
         let t = at(clock)?;
