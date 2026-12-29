@@ -413,6 +413,37 @@ test("an Owner releases a restored project with a fresh password and only that p
   await page.goto(controller.info.url + "/#/projects/project-b");
   await expect(card).toBeVisible();
 });
+test("an Owner consents to the configured GitHub repository with a fresh password", async ({
+  page,
+  controller,
+}) => {
+  await controller.signIn(page);
+  await page.goto(controller.info.url + "/#/projects/project-b");
+  const card = page.locator("[data-ui=repository-consent]");
+  await expect(
+    card.getByRole("heading", { name: "GitHub repository" }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  await card.getByLabel("Repository name").fill("synthetic/repository");
+  await card.getByLabel("Folders that may change").fill("src, docs/");
+  await card.getByRole("checkbox").check();
+  await card.getByRole("button", { name: "Prepare consent" }).click();
+  await privateInput(
+    card.getByLabel("Current password · fresh Owner verification"),
+    controller.info.password,
+  );
+  await card.getByRole("button", { name: "Verify this action" }).click();
+  await card.getByRole("button", { name: "Give consent" }).click();
+  await expect(card.getByText(/^This project may use/)).toBeVisible();
+  await page.reload();
+  await expect(card.getByText(/^This project may use/)).toBeVisible();
+  await expect(card.getByText("src/, docs/")).toBeVisible();
+});
 test("planning Owner drafts, reviews and activates the exact frozen plan", async ({
   page,
   controller,

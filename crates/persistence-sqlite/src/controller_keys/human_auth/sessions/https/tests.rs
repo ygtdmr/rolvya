@@ -1,6 +1,7 @@
 use super::*;
 mod driver;
 mod security;
+mod webhook;
 #[test]
 fn canonical_origin_and_request_facts_do_not_accept_forwarding_or_cross_origin() {
     for bad in [
@@ -403,12 +404,13 @@ impl Running {
         Self::from_seed(browser_seed(factor).await, None).await
     }
     async fn from_seed(seed: BrowserSeed, assets: Option<BrowserAssets>) -> Self {
-        Self::start(seed, assets, None).await
+        Self::start(seed, assets, None, None).await
     }
     async fn start(
         seed: BrowserSeed,
         assets: Option<BrowserAssets>,
         proxy: Option<Vec<std::net::IpAddr>>,
+        github: Option<crate::controller_keys::github_app::GitHubRemote>,
     ) -> Self {
         let assets = match assets {
             Some(a) => a,
@@ -428,6 +430,9 @@ impl Running {
         let mut server = HumanBrowserServer::fixture(seed.auth, identity, &base, assets);
         if let Some(addresses) = proxy {
             HumanBrowserServer::install_proxy(&mut server, addresses).unwrap();
+        }
+        if let Some(github) = github {
+            HumanBrowserServer::install_github(&mut server, Arc::new(github)).unwrap();
         }
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -1089,7 +1094,7 @@ fn browser_bundle_accepts_entry_and_stylesheet_in_either_directory_order() {
 #[tokio::test]
 async fn a_trusted_proxy_names_each_visitor_and_limits_stay_separate() {
     let local = "127.0.0.1".parse().unwrap();
-    let r = Running::start(browser_seed(false).await, None, Some(vec![local])).await;
+    let r = Running::start(browser_seed(false).await, None, Some(vec![local]), None).await;
     let port = r.base.rsplit(':').next().unwrap().to_owned();
     let visitor = |ip: &str| {
         let mut b = Browser::new(&r);
@@ -1159,7 +1164,7 @@ async fn a_trusted_proxy_names_each_visitor_and_limits_stay_separate() {
 #[tokio::test]
 async fn only_the_configured_proxy_reaches_the_listener() {
     let elsewhere = "192.0.2.1".parse().unwrap();
-    let r = Running::start(browser_seed(false).await, None, Some(vec![elsewhere])).await;
+    let r = Running::start(browser_seed(false).await, None, Some(vec![elsewhere]), None).await;
     let request = r
         .http
         .get(format!("{}/health/live", r.base))

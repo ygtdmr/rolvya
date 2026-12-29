@@ -1,5 +1,5 @@
 ---
-status: Host commands and renewal hook implemented and tested locally; no public certificate, domain or host has been qualified
+status: Qualified on one real host behind a reverse proxy and a CDN on 2026-12-29; the certbot path is rehearsed locally only
 issue: https://github.com/ygtdmr/rolvya/issues/54
 ---
 
@@ -16,7 +16,7 @@ PROD-01 ([#54](https://github.com/ygtdmr/rolvya/issues/54)) closes the release b
 | `qualify-storage CONFIG` probes the database, custody, scratch, backup destination and backup-key directories. It prints a JSON report and exits non-zero unless `qualified` is true. | New |
 | [`deploy/controller/renew-tls.sh`](../../deploy/controller/renew-tls.sh): a certbot deploy hook that installs renewed files, verifies them with `check-tls` and restarts only on success. It accepts any chain of two to eight certificates | New |
 | [`scripts/rehearse-tls-renewal.sh`](../../scripts/rehearse-tls-renewal.sh): a local rehearsal with the real certbot and hook against Pebble, Let's Encrypt's ACME test server. It needs Docker and contacts no public CA | New |
-| A real domain, public certificate, host and storage report | **Not done; the Owner provides them** |
+| A real domain, public certificate, host and storage report | Recorded for one installation behind a proxy ([evidence](https://github.com/ygtdmr/rolvya/issues/54#issuecomment-8185421203)). There the CDN renews the public certificate; the certbot steps below were not used |
 
 Renewal deliberately restarts the service. The controller does not reload certificates while running, as recorded on `ServerIdentity::from_der`. A restart takes a few seconds. Sessions, approvals and receipts are in SQLite and survive it.
 

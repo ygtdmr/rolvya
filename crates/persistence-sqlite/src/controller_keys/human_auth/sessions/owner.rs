@@ -14,6 +14,7 @@ mod panel;
 mod planning;
 mod projects;
 mod providers;
+mod repository;
 mod restore;
 pub use conversations::{PlanConversation, PlanConversations, PlanConversationsRead};
 pub use email::{OwnerChallengeId, PreparedOwnerEmail};

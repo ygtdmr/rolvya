@@ -1,6 +1,7 @@
 //! RC-04 browser consent to a Git repository binding. Consent alone contacts no
 //! remote: live GitHub transport stays disabled, and pinning or publication are
 //! separate gates that re-read this consent.
+use super::super::owner::activity::ArchiveRead;
 use super::super::owner::{OwnerAction, PanelActionKind};
 use super::budget::ActionProposal;
 use super::*;
@@ -33,6 +34,22 @@ pub(super) struct PrepareInput {
 }
 
 impl HumanBrowserServer {
+    /// What the Owner needs to decide about the one repository this host may use.
+    pub(super) async fn repository_setup(
+        &self,
+        h: &SessionHandle,
+        p: &ProjectId,
+        c: &BrowserContext,
+    ) -> Result<Response<Body>, AuthError> {
+        let access = self.github.as_ref().and_then(|g| g.configured());
+        match self.auth.repository_setup(h, p, access, c).await? {
+            ArchiveRead::Found(v) => Ok(json(StatusCode::OK, &v)),
+            _ => Ok(json(
+                StatusCode::FORBIDDEN,
+                &serde_json::json!({"schema":1,"error":"project_access_denied"}),
+            )),
+        }
+    }
     pub(super) async fn repository_prepare(
         &self,
         h: &SessionHandle,

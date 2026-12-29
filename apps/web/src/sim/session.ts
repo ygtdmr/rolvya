@@ -12,6 +12,7 @@ import type {
   PlanProposal,
   PlanReview,
 } from "../api/plan";
+import type { RepositoryProposal, RepositorySetup } from "../api/repository";
 import type { RestoreHold, RestoreProposal } from "../api/restore";
 import type { AuthState } from "../auth/session";
 import { activate, log, nextId, notify } from "./engine";
@@ -58,6 +59,25 @@ export class SimSession {
   restoreRelease = async (
     project: string,
     input: ActionCommand<RestoreProposal> | { status: string },
+  ): Promise<ActionReceipt> => {
+    throw new BudgetFailure(project && input ? 409 : 401);
+  };
+  /** The demo connects repositories through its own simulated features. */
+  repositorySetup = async (
+    project: string,
+  ): Promise<RepositorySetup | null> => {
+    if (!project) throw new BudgetFailure(401);
+    return null;
+  };
+  repositoryPrepare = async (
+    project: string,
+    binding: Record<string, unknown>,
+  ): Promise<RepositoryProposal> => {
+    throw new BudgetFailure(project && binding ? 409 : 401);
+  };
+  repositoryConsent = async (
+    project: string,
+    input: ActionCommand<RepositoryProposal> | { status: string },
   ): Promise<ActionReceipt> => {
     throw new BudgetFailure(project && input ? 409 : 401);
   };

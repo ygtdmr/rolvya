@@ -5,6 +5,7 @@
 //! Every other provider, connection, record, mode and action stays unavailable, and
 //! the Broker's use, entitlement and consumer authorities stay `Unimplemented`.
 use super::*;
+use crate::controller_keys::github_app::CredentialReference;
 
 /// The host principal recorded in the Broker audit; never a human identity.
 pub(in crate::controller_keys) const HOST_OPERATOR: &str = "controller-host-operator";
@@ -54,6 +55,46 @@ impl SecretBroker {
         broker.human = Arc::new(GitHubIntake { scope });
         Ok(broker)
     }
+}
+/// The current versions of both records of `app`, once the host stored them. Names and
+/// versions only; the secrets stay encrypted.
+pub(in crate::controller_keys) async fn stored(
+    c: &mut sqlx::SqliteConnection,
+    k: &ControllerKey,
+    project: &ProjectId,
+    app: i64,
+) -> Result<Option<[CredentialReference; 2]>, BrokerError> {
+    let connection = scope(project, app)?;
+    let mut found = Vec::with_capacity(2);
+    for (record, purpose) in [SIGNING, WEBHOOK] {
+        let version: Option<i64> = sqlx::query_scalar("SELECT r.current_version FROM secret_connections c JOIN secret_records r USING(project_id,connection_id) WHERE c.project_id=? AND c.connection_id=? AND c.account_id=? AND c.provider=? AND c.mode=? AND c.state='active' AND r.record_id=? AND r.purpose=?")
+            .bind(project.as_str())
+            .bind(connection.connection.as_str())
+            .bind(connection.account.as_str())
+            .bind(connection.provider.as_str())
+            .bind(connection.mode.name())
+            .bind(record)
+            .bind(purpose)
+            .fetch_optional(&mut *c)
+            .await?;
+        let Some(version) = version else {
+            return Ok(None);
+        };
+        let version = u64::try_from(version).map_err(|_| BrokerError::Integrity)?;
+        let record_scope = RecordScope {
+            connection: connection.clone(),
+            record: RecordId::new(record)?,
+            purpose: SecretPurpose::new(purpose)?,
+        };
+        current_reference_in(c, k, &record_scope, SecretVersion::new(version)?).await?;
+        found.push(CredentialReference {
+            connection: connection.connection.as_str().into(),
+            account: connection.account.as_str().into(),
+            record: record.into(),
+            version,
+        });
+    }
+    Ok(<[CredentialReference; 2]>::try_from(found).ok())
 }
 #[cfg(test)]
 pub(in crate::controller_keys) async fn stored_fixture(

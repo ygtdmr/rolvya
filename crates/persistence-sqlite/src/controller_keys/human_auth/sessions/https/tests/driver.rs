@@ -28,7 +28,15 @@ async fn browser_https_driver() {
         }
         (seed, None)
     };
-    let r = Running::from_seed(seed, Some(BrowserAssets::load(&assets).await.unwrap())).await;
+    // PROD-04: a controller configured for one repository, with its keys already stored.
+    let mut github = None;
+    if std::env::var_os("ROLVYA_BROWSER_FIXTURE_GITHUB").is_some() {
+        let project = rolvya_domain::ids::ProjectId::new("project-b").unwrap();
+        super::webhook::store_keys(&seed.store, &seed.auth.key, &project).await;
+        github = Some(super::webhook::configured(&seed.store, &seed.auth.key));
+    }
+    let assets = BrowserAssets::load(&assets).await.unwrap();
+    let r = Running::start(seed, Some(assets), None, github).await;
     let code =
         r.seed.totp.as_ref().map(|seed| {
             super::super::super::tests::code(seed, r.seed.clock.load(Ordering::SeqCst)).0

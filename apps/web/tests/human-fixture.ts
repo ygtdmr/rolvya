@@ -47,6 +47,7 @@ export const test = base.extend<{ controller: Controller }>({
       const operational = testInfo.title.includes("operational");
       const installation = testInfo.title.includes("installation bootstrap");
       const planning = testInfo.title.includes("planning");
+      const github = testInfo.title.includes("GitHub repository");
       const child = spawn(
         "cargo",
         [
@@ -75,6 +76,7 @@ export const test = base.extend<{ controller: Controller }>({
               : {}),
             ...(factor ? { ROLVYA_BROWSER_FIXTURE_TOTP: "1" } : {}),
             ...(planning ? { ROLVYA_BROWSER_FIXTURE_PLANNING: "1" } : {}),
+            ...(github ? { ROLVYA_BROWSER_FIXTURE_GITHUB: "1" } : {}),
           },
         },
       );

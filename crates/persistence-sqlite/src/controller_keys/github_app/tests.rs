@@ -1126,6 +1126,81 @@ async fn app_signing_key_replacement_requires_new_exact_owner_consent_and_invali
     assert_eq!(f.count("task_acceptances").await, 2);
 }
 #[tokio::test]
+async fn a_delivery_reaches_only_the_configured_repository_and_only_restricts() {
+    let mut f = Fixture::new().await;
+    let suspend = serde_json::to_vec(&json!({"action":"suspend","installation":{"id":7}})).unwrap();
+    let signature = f.webhook_signature(&suspend);
+    // Without a host configuration there is no receiver.
+    assert_eq!(
+        f.remote
+            .deliver("d-0", &signature, &suspend)
+            .await
+            .unwrap_err(),
+        GitError::LiveIntegrationDisabled
+    );
+    let access = |app_id, installation_id, repository_id| {
+        Some(GitHubAccess {
+            app_id,
+            installation_id,
+            repository_id,
+            mode: GitHubMode::ReadOnly,
+        })
+    };
+    // A binding for another App, installation or repository receives nothing.
+    for other in [access(124, 7, 99), access(123, 8, 99), access(123, 7, 98)] {
+        f.remote.access = other;
+        assert_eq!(
+            f.remote
+                .deliver("d-1", &signature, &suspend)
+                .await
+                .unwrap_err(),
+            GitError::Denied
+        );
+    }
+    f.remote.access = access(123, 7, 99);
+    let forged = format!("sha256={}", "0".repeat(64));
+    assert_eq!(
+        f.remote
+            .deliver("d-2", &forged, &suspend)
+            .await
+            .unwrap_err(),
+        GitError::Denied
+    );
+    assert_eq!(f.count("git_webhook_deliveries").await, 0);
+    // GitHub's first message after the webhook is switched on.
+    let ping =
+        serde_json::to_vec(&json!({"zen":"synthetic","hook_id":1,"hook":{"app_id":123}})).unwrap();
+    f.remote
+        .deliver("d-3", &f.webhook_signature(&ping), &ping)
+        .await
+        .unwrap();
+    f.prepare("task-a").await.unwrap();
+    f.remote.deliver("d-4", &signature, &suspend).await.unwrap();
+    // The end of a suspension does not bring the access back.
+    let back = serde_json::to_vec(&json!({"action":"unsuspend","installation":{"id":7}})).unwrap();
+    f.remote
+        .deliver("d-5", &f.webhook_signature(&back), &back)
+        .await
+        .unwrap();
+    assert_eq!(f.prepare("task-b").await.unwrap_err(), GitError::Revoked);
+}
+#[tokio::test]
+async fn a_forged_delivery_is_refused_while_another_writer_holds_the_database() {
+    let f = Fixture::new().await;
+    let body = serde_json::to_vec(&json!({"action":"suspend","installation":{"id":7}})).unwrap();
+    let writer = f.store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let forged = format!("sha256={}", "0".repeat(64));
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        f.remote
+            .receive_webhook(&f.project, "forged", &forged, &body),
+    )
+    .await
+    .expect("a forged delivery must not wait for the write lock");
+    assert_eq!(refused.unwrap_err(), GitError::Denied);
+    writer.rollback().await.unwrap();
+}
+#[tokio::test]
 async fn signed_body_replay_with_an_altered_unsigned_delivery_id_is_still_one_effect() {
     let f = Fixture::new().await;
     let body = serde_json::to_vec(&json!({"action":"suspend","installation":{"id":7}})).unwrap();

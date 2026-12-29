@@ -42,6 +42,12 @@ const PlanActivation = lazy(() =>
   })),
 );
 // Only a project restored from a backup needs this decision.
+const RepositoryConsent = lazy(() =>
+  import("../features/repository-consent").then((m) => ({
+    default: m.RepositoryConsent,
+  })),
+);
+
 const RestoreRelease = lazy(() =>
   import("../features/restore-release").then((m) => ({
     default: m.RestoreRelease,
@@ -118,6 +124,10 @@ export function Shell() {
       ? snapshot.project.id
       : null);
 
+  const repositoryScope =
+    data.planScope ??
+    (snapshot && section === "connections" ? snapshot.project.id : null);
+
   const go = useCallback(
     (to: Section, task: string | null = null) => {
       if (!project) return void navigate({ to: "/" });
@@ -182,6 +192,16 @@ export function Shell() {
                 key={restoreScope}
                 project={restoreScope}
                 onReleased={data.refresh}
+              />
+            </Suspense>
+          )}
+          {/* A project without an active plan has no Connections section yet. */}
+          {!standalone && repositoryScope && (
+            <Suspense fallback={null}>
+              <RepositoryConsent
+                key={repositoryScope}
+                project={repositoryScope}
+                onCommitted={data.refresh}
               />
             </Suspense>
           )}

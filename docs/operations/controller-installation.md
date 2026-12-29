@@ -73,7 +73,20 @@ Without a `github` section in the controller configuration, no GitHub client exi
 
 `read_only` lets the controller request tokens with read permissions only. `publish` also permits isolated `rolvya/…` attempt branches and draft pull requests, and never a merge. Enabling `publish` is a live Git write and needs the Owner's explicit approval first. The gate only narrows access: current Owner consent, accepted work and the restore hold are still checked, and a binding for another App, installation or repository is refused before the App key is opened.
 
-`github-inspect CONFIG` reads `{ "project": "PROJECT" }` on stdin and makes one read-only check: installation, exact permissions, repository identity and the head of the source branch. It signs an App JWT with the stored key and requests one read token, which GitHub expires after an hour. It prints no secret. `serve` does not use the GitHub client yet.
+`github-inspect CONFIG` reads `{ "project": "PROJECT" }` on stdin and makes one read-only check: installation, exact permissions, repository identity and the head of the source branch. It signs an App JWT with the stored key and requests one read token, which GitHub expires after an hour. It prints no secret. `serve` does not use the GitHub client yet; it only receives webhooks, as described next.
+
+### Owner consent
+
+With the `github` section and the stored keys in place, every Owner sees the card **GitHub repository** in the panel: on a project without a plan at the top of the page, otherwise in Connections. It shows the App, installation and repository of this configuration. The Owner enters the repository name, the source branch and the folders that may change, chooses how long the consent lasts and confirms it with the password. Consent to anything else than the configured identities has no effect. Then `github-inspect` can check the connection.
+
+### Webhook
+
+While the `github` section exists, `serve` accepts GitHub's messages at `POST https://CONTROLLER/hooks/github`. In the settings of the App, enter this address and the stored webhook secret, choose the content type `application/json`, and **subscribe to no events**. GitHub always reports changes of the installation itself. Every other message about the repository also ends the consent, so a subscription would only stop work.
+
+- The signature over the body is the only authority. Unsigned, altered or browser requests are refused, and nothing of them is stored.
+- A suspended or deleted installation, a removed repository, or changed permissions end the consent of every project that uses this repository, until its Owner consents again. No message can grant or restore access.
+- The message is an early signal only. GitHub does not repeat a failed delivery by itself, so the controller also checks the installation at GitHub before it requests a token.
+- A CDN or firewall in front of the controller must let `POST /hooks/github` through without a browser check. Everything else can keep that check.
 
 ## Service, mail and readiness
 

@@ -212,6 +212,16 @@ impl ControllerService {
             HumanBrowserServer::install_proxy(&mut server, proxy.trusted_addresses.clone())
                 .map_err(|_| OperationError::Unavailable)?;
         }
+        if let Some(access) = &operator.config.github {
+            let github = crate::controller_keys::github_app::GitHubRemote::open_receiver(
+                &operator.bootstrap,
+                access,
+            )
+            .await
+            .map_err(|_| OperationError::RecoveryRequired)?;
+            HumanBrowserServer::install_github(&mut server, std::sync::Arc::new(github))
+                .map_err(|_| OperationError::Unavailable)?;
+        }
         if let Some(archive) = operator.activity().await? {
             HumanBrowserServer::install_activity(&mut server, archive)
                 .map_err(|_| OperationError::Unavailable)?;

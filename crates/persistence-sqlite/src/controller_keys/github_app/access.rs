@@ -66,6 +66,40 @@ impl GitHubRemote {
         remote.access = Some(access.clone());
         Ok(remote)
     }
+    /// What the host configuration names; `None` for the disabled and simulated remotes.
+    pub(in crate::controller_keys) fn configured(&self) -> Option<&GitHubAccess> {
+        self.access.as_ref()
+    }
+    /// Receives signed deliveries for the configured App. It has no client, so it can
+    /// neither request a token nor contact GitHub.
+    pub(in crate::controller_keys) async fn open_receiver(
+        b: &ControllerBootstrap,
+        access: &GitHubAccess,
+    ) -> Result<Self, GitError> {
+        access.validate()?;
+        let mut remote = Self::open(b).await?;
+        remote.access = Some(access.clone());
+        Ok(remote)
+    }
+    #[cfg(test)]
+    pub(in crate::controller_keys) fn receiver_fixture(
+        store: PlanStore,
+        key: &ControllerKey,
+        access: &GitHubAccess,
+    ) -> Self {
+        Self {
+            store,
+            key: ControllerKey {
+                metadata: key.metadata.clone(),
+                material: key.material.clone(),
+                kek: None,
+            },
+            clock: Arc::new(SystemClock),
+            http: http::Api::disabled(),
+            access: Some(access.clone()),
+            hook: Box::new(|_| {}),
+        }
+    }
     /// Read-only proof that the stored key, the consent, the installation's exact
     /// permissions and the repository agree with GitHub.
     pub(in crate::controller_keys) async fn inspect(

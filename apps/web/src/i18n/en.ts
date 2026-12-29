@@ -669,6 +669,44 @@ export const en = {
     "The release was refused or the project changed. Check again before you prepare a new release.",
   "restore.failed": "The restore state of this project could not be read.",
   "restore.again": "Check again",
+  "repo.title": "GitHub repository",
+  "repo.lead":
+    "This controller is set up for exactly one GitHub App and one repository. An Owner decides whether this project may use it.",
+  "repo.app": "App ID",
+  "repo.installation": "Installation ID",
+  "repo.repository": "Repository ID",
+  "repo.mode": "Access",
+  "repo.mode.read_only": "Read only",
+  "repo.mode.publish": "Isolated branches and draft pull requests",
+  "repo.location": "Repository name",
+  "repo.location.d": "As on GitHub: owner/name",
+  "repo.branch": "Source branch",
+  "repo.folders": "Folders that may change",
+  "repo.folders.d": "Separate folders with commas, for example src/, docs/",
+  "repo.until": "Valid until",
+  "repo.days": "Consent is valid for",
+  "repo.days.n": "{n} days",
+  "repo.permissions":
+    "The App needs exactly these permissions: contents and pull requests to write, metadata to read. Rolvya never merges and never writes to a protected branch.",
+  "repo.active": "This project may use the repository within the limits above.",
+  "repo.noKeys":
+    "The keys of the GitHub App are not stored on the controller yet. The operator of the host does this.",
+  "repo.none": "No Owner has consented to this repository yet.",
+  "repo.other":
+    "The recorded consent is for another App, installation or repository.",
+  "repo.expired": "The consent has expired.",
+  "repo.revoked":
+    "The consent no longer applies: GitHub reported a change, a key was replaced, or the Owner who gave it changed. Check the App on GitHub before you consent again.",
+  "repo.renew": "Consent again",
+  "repo.confirm":
+    "I checked the App, the installation and the repository on GitHub, and this project may use them within these limits.",
+  "repo.prepare": "Prepare consent",
+  "repo.commit": "Give consent",
+  "repo.heldVerb": "a repository consent",
+  "repo.denied":
+    "The consent was refused. Check the repository name, branch and folders, then prepare it again.",
+  "repo.failed": "The GitHub setup of this project could not be read.",
+  "repo.again": "Check again",
   "toast.paging":
     "Older records could not be verified. Refresh before continuing.",
   "toast.demoAdvanced":
