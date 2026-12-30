@@ -14,7 +14,7 @@ The program that runs inside a launched worker task: `apps/worker` builds `rolvy
 3. It waits up to 90 seconds for its one-use secret, asking every 2 seconds. The controller can deliver only after it knows the task.
 4. It proves possession of the secret over its own TLS connection and receives its credential. The secret names the digest of the controller's certificate, and the task accepts no other ([ADR 0057](../decisions/0057-worker-listener.md)).
 5. It fetches the sealed work and the pinned source, takes the lease, and makes the changes through the controller's model proxy with three file tools. It holds no model key and runs no command or project code.
-6. It submits the changes, or reports a failure. A submitted result is untrusted until the independent verifier accepts it.
+6. It submits the changes, or reports a failure. A submitted result is untrusted until the [independent verifier](coding-verifier.md) has checked it and the controller accepts it.
 
 The program ends by itself at the run time in its launch record, because AWS does not limit how long a task runs. That is no spending limit: the controller still has to stop tasks.
 

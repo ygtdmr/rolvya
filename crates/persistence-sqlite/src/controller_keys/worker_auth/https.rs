@@ -10,6 +10,7 @@ pub use context::{Diagnostics, ResourceLimits};
 pub mod agent;
 mod coding;
 pub mod coding_worker;
+pub mod confine;
 mod denial;
 pub mod proxy;
 mod server;

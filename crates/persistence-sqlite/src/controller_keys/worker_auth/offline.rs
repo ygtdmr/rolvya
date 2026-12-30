@@ -17,8 +17,8 @@ use super::{
     https::{
         HttpsWorkerServer,
         client::{ClientError, ControllerEndpoint, WorkerHttpClient},
+        confine::Confinement,
         tls::{CertificatePin, ServerIdentity},
-        verifier::RemoteExecution,
     },
 };
 use crate::{
@@ -230,6 +230,11 @@ impl Drop for VerifierProcess {
 /// over TLS, run the pinned commands, and submit one signed report.
 pub async fn run_verifier_process(input: &[u8]) -> Result<(), WorkerError> {
     use base64::Engine as _;
+    #[cfg(not(test))]
+    let confinement = Confinement::establish().map_err(closed)?;
+    // The test executable does not start confined commands.
+    #[cfg(test)]
+    let confinement = Confinement::fixture();
     let base64 = base64::engine::general_purpose::STANDARD;
     let input: VerifierInput<'_> = serde_json::from_slice(input).map_err(closed)?;
     let now = || SystemClock.now().map_err(closed);
@@ -247,18 +252,14 @@ pub async fn run_verifier_process(input: &[u8]) -> Result<(), WorkerError> {
         .map_err(closed)?
         .into_client(ControllerEndpoint::parse(input.url).map_err(closed)?)
         .map_err(closed)?;
-    let inputs = client.inputs(now()?).await.map_err(closed)?;
-    let host = RemoteExecution::offline(
-        std::env::current_dir().map_err(closed)?.join("tree"),
-        &inputs,
+    let launched = (
         Digest::new(policy.as_str()).map_err(closed)?,
         Digest::new(image.as_str()).map_err(closed)?,
-        now()?,
-    )
-    .map_err(closed)?;
-    let report = client.execute(&inputs, host).await.map_err(closed)?;
-    client.submit(report).await.map_err(closed)?;
-    Ok(())
+    );
+    let directory = std::env::current_dir().map_err(closed)?;
+    super::task::check(client, &directory, launched, confinement)
+        .await
+        .map_err(closed)
 }
 
 /// One simulated task, as ECS would have started it.

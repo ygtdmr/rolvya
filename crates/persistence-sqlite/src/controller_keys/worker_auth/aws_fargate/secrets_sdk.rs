@@ -153,6 +153,7 @@ impl SecretSdk {
         let bytes = self.fetch_payload(now).await?;
         DeliveredPossession::parse(&self.plan, bytes.as_bytes(), now)
     }
+    #[cfg(any(test, feature = "offline-validation"))]
     pub(super) async fn fetch_payload(
         &self,
         now: i64,
@@ -222,14 +223,14 @@ pub(super) fn first_read_http(secret: &SecretArn) -> Result<SharedHttpClient, Aw
 }
 /// The first read of a task that does not know its secret's version: the version
 /// follows from the launch request, which already contains the task definition. The
-/// value itself must name this secret, the returned version and this exact task.
-pub(super) async fn first_read(
+/// value itself must name this secret, the returned version and the exact task, which
+/// `parse` checks with the returned version and content.
+pub(super) async fn first_read<T>(
     secret: &SecretArn,
-    task: &TaskArn,
     credentials: Credentials,
     http: SharedHttpClient,
-    now: i64,
-) -> Result<DeliveredPossession, AwsIdentityError> {
+    parse: impl FnOnce(&str, &[u8]) -> Result<T, AwsIdentityError>,
+) -> Result<T, AwsIdentityError> {
     let mut reply = client(secret, credentials, http)
         .get_secret_value()
         .secret_id(secret.as_str())
@@ -246,7 +247,7 @@ pub(super) async fn first_read(
         return Err(AwsIdentityError::ScopeMismatch);
     }
     let version = reply.version_id().ok_or(AwsIdentityError::ScopeMismatch)?;
-    DeliveredPossession::parse_first(secret, version, task, bytes.as_bytes(), now)
+    parse(version, bytes.as_bytes())
 }
 fn target_and_body(r: &http::Request<SdkBody>) -> Result<(&str, Value), AwsIdentityError> {
     let target = r

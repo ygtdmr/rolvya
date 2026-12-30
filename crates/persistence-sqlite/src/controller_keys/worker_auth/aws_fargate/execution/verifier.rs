@@ -666,7 +666,7 @@ impl FargateExecution {
         // Activation stays sealed. Even a restored fixture record is rejected by
         // the production grant validator. No raw signing key is persisted here.
         let controller = self.controller.ok_or(E::UnverifiedControllerAuthority)?;
-        let payload = VerifierCredential::payload(controller, &g, &r.digest()?, &pkcs)?;
+        let payload = VerifierCredential::payload(controller, &p, &g, &r.digest()?, &pkcs)?;
         tx.commit().await?;
         self.distribution.publish_verifier(&p, payload).await?;
         let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
@@ -714,6 +714,7 @@ impl std::fmt::Debug for VerifierCredential {
 impl VerifierCredential {
     fn payload(
         controller: CertificatePin,
+        p: &ProtectedDelivery,
         g: &VerifierExecution,
         launch: &str,
         key: &[u8],
@@ -721,8 +722,10 @@ impl VerifierCredential {
         use base64::Engine;
         // JSON credential bytes remain only in a zeroizing delivery buffer.
         let mut s = Zeroizing::new(format!(
-            "{{\"format\":2,\"controller\":\"{}\",\"launch\":\"{launch}\",\"grant\":",
-            String::from(controller)
+            "{{\"format\":3,\"controller\":\"{}\",\"secret\":\"{}\",\"version\":\"{}\",\"launch\":\"{launch}\",\"grant\":",
+            String::from(controller),
+            p.secret.as_str(),
+            p.version_id,
         ));
         s.push_str(&serde_json::to_string(g).map_err(|_| E::Integrity)?);
         s.push_str(",\"pkcs8\":\"");
@@ -731,35 +734,60 @@ impl VerifierCredential {
         s.push_str("\"}");
         Ok(s)
     }
+    /// For a reader that knows the whole delivery, as only the controller does.
+    #[cfg(any(test, feature = "offline-validation"))]
     pub(super) fn parse(p: &ProtectedDelivery, body: &[u8], now: i64) -> Result<Self, E> {
+        if now >= p.expires_at {
+            return Err(E::ExpiredEvidence);
+        }
+        let v = Self::parse_first(&p.secret, &p.version_id, &p.execution.task, body, now)?;
+        if v.grant.binding != p.execution.binding
+            || v.grant.installation != p.execution.installation
+        {
+            return Err(E::ScopeMismatch);
+        }
+        Ok(v)
+    }
+    /// For a task that knows only its own ARN and secret, see `secrets_sdk::first_read`.
+    pub(super) fn parse_first(
+        secret: &SecretArn,
+        version: &str,
+        task: &TaskArn,
+        body: &[u8],
+        now: i64,
+    ) -> Result<Self, E> {
         use base64::Engine;
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Payload<'a> {
             format: u16,
             controller: CertificatePin,
+            secret: SecretArn,
+            version: &'a str,
             launch: &'a str,
             grant: VerifierExecution,
             pkcs8: &'a str,
         }
-        if body.len() > 16384 || now >= p.expires_at {
-            return Err(E::ExpiredEvidence);
+        if body.len() > 16384 {
+            return Err(E::ResourceLimit);
         }
         let data: Payload<'_> = serde_json::from_slice(body).map_err(|_| E::Integrity)?;
-        if data.format != 2
+        if data.format != 3
+            || data.secret != *secret
+            || data.version != version
             || data.launch.len() != 64
             || data
                 .grant
                 .fargate
                 .as_ref()
                 .is_none_or(|v| v.launch.as_str() != data.launch)
-            || data.grant.subject != p.execution.task.as_str()
-            || data.grant.binding != p.execution.binding
-            || data.grant.installation != p.execution.installation
+            || data.grant.subject != task.as_str()
             || now < data.grant.issued_at
-            || now >= data.grant.expires_at
         {
             return Err(E::ScopeMismatch);
+        }
+        if now >= data.grant.expires_at {
+            return Err(E::ExpiredEvidence);
         }
         let pkcs = Zeroizing::new(
             base64::engine::general_purpose::STANDARD
@@ -779,6 +807,10 @@ impl VerifierCredential {
             grant: data.grant,
             pkcs,
         })
+    }
+    /// The controller accepts no report from this time on.
+    pub(in crate::controller_keys) fn expires_at(&self) -> i64 {
+        self.grant.expires_at
     }
     pub fn into_client(
         self,
@@ -812,6 +844,17 @@ impl VerifierCredential {
 impl VerifierCredential {
     pub(crate) fn fixture_parse(p: &ProtectedDelivery, body: &[u8], now: i64) -> Result<Self, E> {
         Self::parse(p, body, now)
+    }
+    /// As the verifier's own task reads it, with these three facts.
+    pub(crate) fn fixture_parse_first(
+        secret: &str,
+        version: &str,
+        task: &str,
+        body: &[u8],
+        now: i64,
+    ) -> Result<Self, E> {
+        let (secret, task) = (SecretArn::parse(secret)?, TaskArn::parse(task)?);
+        Self::parse_first(&secret, version, &task, body, now)
     }
     pub(crate) fn fixture_tls(
         self,

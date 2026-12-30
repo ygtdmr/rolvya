@@ -2,6 +2,7 @@
 //! Key possession alone never enrolls an execution or establishes remote isolation.
 use super::{
     client::{ClientError, ControllerEndpoint, bound::Channel},
+    confine::Confinement,
     tls,
 };
 use crate::{
@@ -218,8 +219,9 @@ impl VerifierHttpClient {
     }
 }
 
-/// A provider-established remote execution capability. No public success
-/// constructor exists until effective Fargate isolation/identity is validated.
+/// What a verifier process was launched to check, and how it runs commands. There is
+/// no public constructor. It proves nothing to the controller, whose production
+/// grants stay closed until effective Fargate isolation and identity are validated.
 /// ```compile_fail
 /// use rolvya_persistence_sqlite::controller_keys::worker_auth::https::verifier::RemoteExecution;
 /// let bypass=RemoteExecution{directory:"/tmp".into()};
@@ -231,20 +233,17 @@ pub struct RemoteExecution {
     policy: rolvya_domain::worker::Digest,
     started_at: i64,
     grant_sha256: rolvya_domain::worker::Digest,
+    confinement: Confinement,
 }
 impl RemoteExecution {
-    pub fn from_verified_fargate() -> Result<Self, ClientError> {
-        Err(ClientError::Rejected(super::wire::ErrorCode::Unavailable))
-    }
-    /// RC-04 offline verifier process. `policy` and `image` come from the launched
-    /// container command, not from the controller's reply; [`VerifierHttpClient::execute`]
-    /// measures the executables. Not sandbox evidence.
-    #[cfg(feature = "offline-validation")]
-    pub(in crate::controller_keys::worker_auth) fn offline(
+    /// `policy` and `image` come from the launched container command, not from the
+    /// controller's reply; [`VerifierHttpClient::execute`] measures the executables.
+    pub(in crate::controller_keys::worker_auth) fn launched(
         directory: std::path::PathBuf,
         inputs: &VerificationInputs,
         policy: rolvya_domain::worker::Digest,
         image: rolvya_domain::worker::Digest,
+        confinement: Confinement,
         now: i64,
     ) -> Result<Self, ClientError> {
         Ok(Self {
@@ -254,6 +253,7 @@ impl RemoteExecution {
             policy,
             started_at: now,
             grant_sha256: commitment(&inputs.grant).map_err(|_| ClientError::Protocol)?,
+            confinement,
         })
     }
     #[cfg(test)]
@@ -269,12 +269,13 @@ impl RemoteExecution {
             policy: inputs.grant.policy.clone(),
             started_at: now,
             grant_sha256: commitment(&inputs.grant).unwrap(),
+            confinement: Confinement::fixture(),
         }
     }
 }
 impl VerifierHttpClient {
     /// Runs only in an independently established remote context. Controller
-    /// request data cannot construct RemoteExecution. Offline fixtures are not
+    /// request data cannot construct RemoteExecution. Offline executions are not
     /// hostile-code sandbox evidence; CPU/RAM isolation is a production gate.
     pub async fn execute(
         &self,
@@ -373,8 +374,7 @@ impl VerifierHttpClient {
             if argv.is_empty() || argv.len() > 16 {
                 return Err(ClientError::Protocol);
             }
-            let mut child = Command::new(&argv[0])
-                .args(&argv[1..])
+            let mut child = Command::from(host.confinement.command(argv))
                 .current_dir(root)
                 .env_clear()
                 .process_group(0)

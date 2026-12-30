@@ -25,6 +25,7 @@ fn expression(raw: &str) -> Result<String> {
             | "Unlicense OR MIT"
             | "Apache-2.0 AND ISC"
             | "Apache-2.0 OR BSL-1.0"
+            | "Apache-2.0 OR BSD-3-Clause"
             | "BSD-3-Clause"
             | "(MIT OR Apache-2.0) AND Unicode-3.0"
             | "CDLA-Permissive-2.0"

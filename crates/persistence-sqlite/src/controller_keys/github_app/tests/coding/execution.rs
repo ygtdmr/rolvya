@@ -1315,7 +1315,6 @@ async fn coding_production_verifier_establishment_and_worker_self_report_remain_
         f.co.prepare_independent_verifier(&l).await.unwrap_err(),
         OrchestrationError::VerificationUnavailable
     );
-    assert!(RemoteExecution::from_verified_fargate().is_err());
     let e = envelope(&f, &inputs, &client).await;
     assert_eq!(
         f.co.verify_coding_execution(&l, &e.report, f.clock.as_ref())

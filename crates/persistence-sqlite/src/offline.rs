@@ -94,6 +94,7 @@ fn evidence(s: String) -> Result<EvidenceRef, OrchestrationError> {
     EvidenceRef::new(s).map_err(|_| OrchestrationError::LimitExceeded)
 }
 
+pub use crate::controller_keys::worker_auth::https::confine::dispatch as verifier_command;
 pub use crate::controller_keys::worker_auth::offline::run_verifier_process as verifier_process;
 pub(crate) mod billing;
 mod git;
