@@ -8,9 +8,23 @@
       "Resource": "arn:aws:secretsmanager:eu-central-1:*:secret:rolvya/attempt/*"
     },
     {
+      "Sid": "DecryptOnlyThroughSecretsManager",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "secretsmanager.eu-central-1.amazonaws.com"
+        }
+      }
+    },
+    {
       "Sid": "NothingElseEver",
       "Effect": "Deny",
-      "NotAction": "secretsmanager:GetSecretValue",
+      "NotAction": [
+        "kms:Decrypt",
+        "secretsmanager:GetSecretValue"
+      ],
       "Resource": "*"
     }
   ]

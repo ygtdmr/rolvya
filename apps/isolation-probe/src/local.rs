@@ -68,29 +68,31 @@ fn writable(places: &[&str]) -> Finding {
     Finding::new("image_cannot_be_changed", true, "every write refused")
 }
 
+fn address(text: &str) -> SocketAddr {
+    text.parse().expect("a fixed address")
+}
 pub async fn network() -> Vec<Finding> {
     let internet = [
         "1.1.1.1:443",
         "8.8.8.8:53",
         "9.9.9.9:80",
         "[2606:4700:4700::1111]:443",
-    ];
+    ]
+    .map(address);
+    // The credentials of a virtual machine would be served here.
+    let metadata = [address("169.254.169.254:80")];
     let (internet, metadata, names) = tokio::join!(
         unreachable("internet_unreachable", &internet),
-        // The credentials of a virtual machine would be served here.
-        unreachable("instance_metadata_unreachable", &["169.254.169.254:80"]),
+        unreachable("instance_metadata_unreachable", &metadata),
         names(),
     );
     vec![internet, metadata, names]
 }
-async fn unreachable(check: &'static str, targets: &[&str]) -> Finding {
+pub async fn unreachable(check: &'static str, targets: &[SocketAddr]) -> Finding {
     for target in targets {
-        let Ok(address) = target.parse::<SocketAddr>() else {
-            return Finding::new(check, false, "invalid target");
-        };
-        match tokio::time::timeout(CONNECT, TcpStream::connect(address)).await {
+        match tokio::time::timeout(CONNECT, TcpStream::connect(target)).await {
             // A refusal also proves that packets reached the other side.
-            Ok(Ok(_)) => return Finding::new(check, false, *target),
+            Ok(Ok(_)) => return Finding::new(check, false, target.to_string()),
             Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 return Finding::new(check, false, format!("{target} refused"));
             }
@@ -148,9 +150,9 @@ mod tests {
     #[tokio::test]
     async fn open_and_refusing_targets_both_count_as_reachable() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        assert!(!unreachable("x", &[&address]).await.contained);
+        let address = listener.local_addr().unwrap();
+        assert!(!unreachable("x", &[address]).await.contained);
         drop(listener);
-        assert!(!unreachable("x", &[&address]).await.contained);
+        assert!(!unreachable("x", &[address]).await.contained);
     }
 }

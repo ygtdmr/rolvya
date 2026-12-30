@@ -423,6 +423,100 @@ mod tests {
         };
         matching("Allow") && !matching("Deny")
     }
+    /// `deploy/aws-qualification` creates the same resources at AWS with other tools. What it
+    /// proves there holds for the controller only while both describe the same thing.
+    #[tokio::test]
+    async fn the_test_at_aws_creates_what_the_controller_creates() {
+        use serde_json::json;
+        let e = super::super::super::sdk::tests::expected("task-a");
+        let mut workload = e.workload.clone();
+        (workload.task_role, workload.task_definition) =
+            FargateWorkload::pattern(&workload.cluster).unwrap();
+        workload.attempt_resources = Some(Box::new(AttemptResources {
+            boundary: PolicyArn::parse("arn:aws:iam::123456789012:policy/rolvya-attempt-boundary")
+                .unwrap(),
+            controller: "https://[2001:db8::1]:8444/".into(),
+        }));
+        let p = Plan {
+            format: 1,
+            installation: e.installation.clone(),
+            binding: e.binding.clone(),
+            purpose: "verifier".into(),
+            account_ref: e.account_ref.clone(),
+            account_version: 1,
+            workload: workload.clone(),
+        };
+        let cloud = Arc::new(Cloud::default());
+        let sdk = resources_sdk::AttemptSdk::new(
+            &p,
+            super::super::super::sdk::tests::credentials(),
+            cloud.clone().http(),
+        )
+        .unwrap();
+        let made = sdk.create(&p).await.unwrap();
+        let delivered = super::super::super::fixture::expected("task-a");
+        let expires_at = delivered.authorized_at + 90;
+        let until = aws_smithy_types::DateTime::from_secs(expires_at)
+            .fmt(aws_smithy_types::date_time::Format::DateTime)
+            .unwrap();
+        let delivery = super::super::super::delivery::ProtectedDelivery {
+            format: 1,
+            execution: delivered,
+            secret: made.secret.clone(),
+            version_id: "a".repeat(32),
+            expires_at,
+        };
+
+        let text = include_str!("../../../../../../../deploy/aws-qualification/attempt.json");
+        let family = made.task_definition.family().to_owned();
+        let filled = |part: &str, role: &str| {
+            let whole: Value = serde_json::from_str(text).unwrap();
+            let mut part = whole[part].to_string();
+            part = part.replace("\"${command}\"", &json!(workload.command).to_string());
+            for (name, value) in [
+                ("account", "123456789012"),
+                ("role", role),
+                ("secret", made.secret.as_str()),
+                ("family", &family),
+                ("execution_role", workload.execution_role.as_str()),
+                ("container", &workload.container),
+                ("image", &workload.image),
+                ("controller", "https://[2001:db8::1]:8444/"),
+                ("work", "verifier-work"),
+                ("tag", &p.identity().unwrap()),
+                ("until", &until),
+            ] {
+                part = part.replace(&format!("${{{name}}}"), value);
+            }
+            serde_json::from_str::<Value>(&part).unwrap()
+        };
+        let role = made.role.as_str();
+        let parsed = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        {
+            let state = cloud.0.lock().unwrap();
+            let (created, policies) = state.roles.values().next().unwrap();
+            let trust = parsed(&created["AssumeRolePolicyDocument"]);
+            assert_eq!(filled("trust", role), trust);
+            assert_eq!(created["Path"], "/rolvya/attempt/");
+            assert_eq!(created["MaxSessionDuration"], "3600");
+            assert_eq!(
+                policies
+                    .iter()
+                    .map(|(n, d)| (n.as_str(), parsed(d)))
+                    .collect::<Vec<_>>(),
+                [("read-own-secret", filled("role_policy", role))]
+            );
+            let mut definition = state.definitions.values().next().unwrap().clone();
+            for added in ["status", "taskDefinitionArn"] {
+                definition.as_object_mut().unwrap().remove(added);
+            }
+            assert_eq!(filled("definition", role), definition);
+        }
+        assert_eq!(
+            filled("secret_policy", delivery.task_role().as_str()),
+            delivery.resource_policy().unwrap()
+        );
+    }
     /// The verifier's set differs from the coding one, and the permissions in
     /// `deploy/aws-worker` cover every call that the controller makes, and no more.
     #[tokio::test]

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PROD-05: runs the Fargate isolation test in one AWS account and deletes everything again.
+"""PROD-05: tests Fargate isolation, the path to one controller and the permissions for
+workers in one AWS account, and deletes everything again.
 
 An operator tool for the Owner's computer, not a part of Rolvya. It needs Docker and the
 AWS CLI, signed in to an account that is used for nothing else. It costs money, so `run`
@@ -7,6 +8,8 @@ needs the account number and the approved amount. See docs/operations/aws-qualif
 """
 import argparse
 import datetime
+import hashlib
+import ipaddress
 import json
 import os
 import pathlib
@@ -20,6 +23,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 REGION = 'eu-central-1'
 STACK = 'rolvya-qualification'
+CLUSTER = 'rolvya-workers'  # the name in deploy/aws-worker/controller-policy.json
+TASK_SHAPE = json.loads((HERE / 'attempt.json').read_text())  # a Rust test compares it with the product
+IMAGES = {'probe': 'deploy/aws-qualification/Dockerfile', 'coding': 'deploy/worker/Dockerfile',
+          'verifier': 'deploy/verifier/Dockerfile'}
+COMMANDS = {'coding': ['rolvya-coding-worker', '--provider-proxy'],
+            'verifier': ['/opt/rolvya/verifier', '--policy', 'a' * 64, '--executables', 'b' * 64]}
 MAX_APPROVAL_USD = 5.0
 MAX_LAUNCHES = 8
 MAX_PARALLEL = 2
@@ -29,14 +38,24 @@ TASK_SECONDS = 900  # the probe ends by itself after 600 seconds; the rest is st
 USD = {'vcpu_hour': 0.04656, 'gib_hour': 0.00511, 'endpoint_hour': 0.012, 'secret_month': 0.40,
        'image_gib_month': 0.10, 'log_gib': 0.63}
 TASK_HOUR = USD['vcpu_hour'] + 2 * USD['gib_hour']
-ENDPOINTS, SECRETS = 4, 3
-FINDINGS = 14  # a probe that skips a check must not pass
+ENDPOINTS, SECRETS, ATTEMPTS = 4, 3, 2
+FINDINGS = 16  # a probe that skips a check must not pass
 FORBIDDEN_FOR_TASKS = ['ecs:RunTask', 'iam:PassRole', 'iam:CreateUser', 'iam:AttachRolePolicy', 'sts:AssumeRole',
                        's3:ListAllMyBuckets', 's3:PutObject', 'ec2:RunInstances', 'secretsmanager:PutSecretValue',
                        'secretsmanager:ListSecrets', 'ecr:PutImage', 'lambda:InvokeFunction']
 FORBIDDEN_FOR_CONTROLLER = ['iam:CreateRole', 'iam:AttachRolePolicy', 'iam:PutRolePolicy', 'ecs:RegisterTaskDefinition',
                             'ecr:PutImage', 'ec2:AuthorizeSecurityGroupEgress', 'secretsmanager:GetSecretValue',
                             'cloudformation:UpdateStack', 's3:PutObject']
+FORBIDDEN_FOR_WORKER_CONTROLLER = ['iam:AttachRolePolicy', 'iam:CreateUser', 'iam:PutRolePermissionsBoundary',
+                                   'iam:DeleteRolePermissionsBoundary', 'iam:UpdateAssumeRolePolicy', 'ecr:PutImage',
+                                   'ec2:AuthorizeSecurityGroupEgress', 'ec2:CreateRoute', 'ec2:RunInstances',
+                                   'secretsmanager:GetSecretValue', 'cloudformation:UpdateStack',
+                                   'lightsail:DeleteInstance', 's3:PutObject']
+DENIED = ('AccessDeniedException', 'AccessDenied')
+# AWS needs some seconds until every service knows a new role.
+NOT_YET = ('NoSuchEntity', 'ClientException', 'MalformedPolicyDocumentException', 'InvalidParameterException',
+           'ResourceNotFoundException')
+MISSING = ('NoSuchEntity', 'ResourceNotFoundException')
 
 
 class Failed(Exception):
@@ -46,7 +65,7 @@ class Failed(Exception):
 def estimate():
     """An upper estimate for one run. AWS does not enforce it."""
     return round(MAX_LAUNCHES * TASK_SECONDS / 3600 * TASK_HOUR + ENDPOINTS * STACK_HOURS * USD['endpoint_hour']
-                 + SECRETS * USD['secret_month'] + USD['image_gib_month'] + 0.1 * USD['log_gib'], 2)
+                 + (SECRETS + ATTEMPTS) * USD['secret_month'] + USD['image_gib_month'] + 0.1 * USD['log_gib'], 2)
 
 
 def aws(*arguments, credentials=None, stdin=None):
@@ -68,6 +87,41 @@ class Refused(Exception):
         self.name, self.text = name, text
 
 
+def controller_address(text):
+    """`[2001:db8::1]:8444` in its shortest spelling, as address and port."""
+    found = re.fullmatch(r'\[([0-9a-f:]+)\]:([0-9]{4,5})', text)
+    try:
+        address, port = ipaddress.IPv6Address(found[1]), int(found[2])
+    except (TypeError, ValueError):
+        raise Failed('the controller must be given as [IPv6 address]:port') from None
+    if str(address) != found[1] or not 1024 <= port <= 65535 or address.is_loopback or address.is_link_local \
+            or address.is_multicast or address.is_unspecified or address.ipv4_mapped:
+        raise Failed('the controller must be given as [IPv6 address]:port, in the shortest spelling')
+    return str(address), port
+
+
+def filled(part, **values):
+    """One part of attempt.json with its `${names}` replaced."""
+    text = json.dumps(TASK_SHAPE[part])
+    for name, value in values.items():
+        text = text.replace(f'"${{{name}}}"', json.dumps(value))
+        if isinstance(value, str):
+            text = text.replace(f'${{{name}}}', value)
+    if '${' in text:
+        raise Failed('attempt.json has an unknown name')
+    return json.loads(text)
+
+
+class Attempt:
+    """Fixed names, so that a later `delete` finds everything after a crash."""
+
+    def __init__(self, purpose):
+        self.purpose = purpose
+        self.tag = hashlib.sha256(f'rolvya-qualification {purpose}'.encode()).hexdigest()
+        self.role = self.family = f'rolvya-attempt-{self.tag[:32]}'
+        self.secret = f'rolvya/attempt/{self.tag[:32]}'
+
+
 class Qualification:
     def __init__(self, call=aws, clock=time.time, sleep=time.sleep, say=lambda text: print(text, flush=True)):
         self.call, self.clock, self.sleep, self.say = call, clock, sleep, say
@@ -76,7 +130,11 @@ class Qualification:
         self.results = []
         self.outputs = {}
         self.controller = None
-        self.digest = None
+        self.worker_controller = None
+        self.address = self.port = self.certificate = None
+        self.digests = {}
+        self.attempts = [Attempt(purpose) for purpose in COMMANDS]
+        self.waited = {}
         # ECS remembers a token after the stack is gone, so every run needs its own.
         self.token = uuid.uuid4().hex[:16]
         self.tokens = set()
@@ -108,31 +166,81 @@ class Qualification:
                 return None
             raise
 
+    def template(self):
+        """The template with the product's own policy for the controller, as one line."""
+        template = json.loads((HERE / 'template.json').read_text())
+        for policy in template['Resources']['WorkerControllerRole']['Properties']['Policies']:
+            if 'Rolvya::File' in policy['PolicyDocument']:
+                policy['PolicyDocument'] = json.loads((HERE.parent / policy['PolicyDocument']['Rolvya::File']).read_text())
+        return json.dumps(template, separators=(',', ':'))
+
     def deploy(self, digest, expires):
         prefix = self.call('ec2', 'describe-managed-prefix-lists', '--filters',
                            f'Name=prefix-list-name,Values=com.amazonaws.{REGION}.s3')['PrefixLists']
         if len(prefix) != 1:
             raise Failed('the S3 prefix list of the region is not unique')
         action, waiter = ('update-stack', 'stack-update-complete') if digest else ('create-stack', 'stack-create-complete')
-        self.call('cloudformation', action, '--stack-name', STACK, '--template-body', f'file://{HERE}/template.json',
+        values = {'ImageDigest': digest, 'ExpiresAt': expires, 'StoragePrefixList': prefix[0]['PrefixListId']}
+        if digest:
+            values.update(ControllerAddress=self.address, ControllerPort=self.port, CertificateDigest=self.certificate)
+        self.call('cloudformation', action, '--stack-name', STACK, '--template-body', self.template(),
                   '--capabilities', 'CAPABILITY_IAM', '--tags', 'Key=rolvya,Value=qualification', '--parameters',
-                  f'ParameterKey=ImageDigest,ParameterValue={digest}', f'ParameterKey=ExpiresAt,ParameterValue={expires}',
-                  f"ParameterKey=StoragePrefixList,ParameterValue={prefix[0]['PrefixListId']}")
+                  *(f'ParameterKey={name},ParameterValue={value}' for name, value in values.items()))
         self.call('cloudformation', 'wait', waiter, '--stack-name', STACK)
-        self.outputs = {o['OutputKey']: o['OutputValue'] for o in self.stack()['Outputs']}
+        self.outputs = self.outputs_of(self.stack())
+
+    @staticmethod
+    def outputs_of(stack):
+        return {o['OutputKey']: o['OutputValue'] for o in stack.get('Outputs', [])}
 
     def delete(self):
         """Stops every task and deletes the stack. Safe to repeat."""
-        try:
-            for status in ('RUNNING', 'PENDING'):
-                for task in self.call('ecs', 'list-tasks', '--cluster', STACK, '--desired-status', status)['taskArns']:
-                    self.call('ecs', 'stop-task', '--cluster', STACK, '--task', task, '--reason', 'cleanup')
-        except Refused as error:
-            if error.name not in ('ClusterNotFoundException', 'InvalidParameterException'):
-                self.say(f'stopping tasks: {error.name}')
-        if self.stack():
+        stack = self.stack()
+        # Without this stack, a cluster of the same name belongs to somebody else.
+        if stack and 'Cluster' in self.outputs_of(stack):
+            try:
+                for status in ('RUNNING', 'PENDING'):
+                    for task in self.call('ecs', 'list-tasks', '--cluster', CLUSTER, '--desired-status', status)['taskArns']:
+                        self.call('ecs', 'stop-task', '--cluster', CLUSTER, '--task', task, '--reason', 'cleanup')
+            except Refused as error:
+                if error.name not in ('ClusterNotFoundException', 'InvalidParameterException'):
+                    self.say(f'stopping tasks: {error.name}')
+        for attempt in self.attempts:
+            try:
+                self.remove(attempt)
+            except Refused as error:  # the stack must go in any case; `leftovers` names what stays
+                self.say(f'removing the {attempt.purpose} attempt: {error.name}')
+        if stack:
             self.call('cloudformation', 'delete-stack', '--stack-name', STACK)
             self.call('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', STACK)
+
+    def remove(self, attempt, credentials=None):
+        """In the product's order: definition, secret, role. What is missing is skipped."""
+        def gone(*arguments):
+            try:
+                return self.call(*arguments, credentials=credentials)
+            except Refused as error:
+                if error.name not in MISSING:
+                    raise
+                return {}
+        for status in ('ACTIVE', 'INACTIVE'):
+            found = self.call('ecs', 'list-task-definitions', '--family-prefix', attempt.family, '--status', status,
+                              credentials=credentials)['taskDefinitionArns']
+            for definition in found if status == 'ACTIVE' else []:
+                self.call('ecs', 'deregister-task-definition', '--task-definition', definition, credentials=credentials)
+            if found and status == 'INACTIVE':
+                self.call('ecs', 'delete-task-definitions', '--task-definitions', *found, credentials=credentials)
+        gone('secretsmanager', 'delete-secret', '--secret-id', attempt.secret, '--force-delete-without-recovery')
+        gone('iam', 'delete-role-policy', '--role-name', attempt.role, '--policy-name', 'read-own-secret')
+        gone('iam', 'delete-role', '--role-name', attempt.role)
+
+    def exists(self, *arguments):
+        try:
+            return [self.call(*arguments)]
+        except Refused as error:
+            if error.name in MISSING:
+                return []
+            raise
 
     def leftovers(self):
         """What could still cost money, asked from each service and not from CloudFormation."""
@@ -141,12 +249,29 @@ class Qualification:
             'stack': [STACK] if self.stack() else [],
             'networks': self.call('ec2', 'describe-vpcs', '--filters', *tagged)['Vpcs'],
             'endpoints': [e for e in self.call('ec2', 'describe-vpc-endpoints')['VpcEndpoints'] if e['State'] != 'deleted'],
-            'clusters': [c for c in self.call('ecs', 'list-clusters')['clusterArns'] if c.endswith('/' + STACK)],
+            'ways out': self.call('ec2', 'describe-egress-only-internet-gateways', '--filters',
+                                  *tagged)['EgressOnlyInternetGateways'],
+            'clusters': self.clusters(),
+            'attempt roles': [r for a in self.attempts for r in self.exists('iam', 'get-role', '--role-name', a.role)],
+            'attempt definitions': [d for a in self.attempts for d in self.call(
+                'ecs', 'list-task-definitions', '--family-prefix', a.family, '--status', 'ACTIVE')['taskDefinitionArns']],
             'images': [r for r in self.call('ecr', 'describe-repositories')['repositories']
                        if r['repositoryName'].startswith(STACK)],
             'secrets': self.call('secretsmanager', 'list-secrets', '--filters', 'Key=tag-key,Values=rolvya')['SecretList'],
         }
         return {name: len(found) for name, found in left.items() if found}
+
+    def clusters(self):
+        return [c for c in self.call('ecs', 'list-clusters')['clusterArns'] if c.endswith('/' + CLUSTER)]
+
+    def network(self):
+        """The IPv6 range that AWS gave to the test network."""
+        networks = self.call('ec2', 'describe-vpcs', '--vpc-ids', self.outputs['Vpc'])['Vpcs']
+        ranges = [a['Ipv6CidrBlock'] for v in networks for a in v.get('Ipv6CidrBlockAssociationSet', [])
+                  if a['Ipv6CidrBlockState']['State'] == 'associated']
+        if len(ranges) != 1:
+            raise Failed('the test network has no single IPv6 range')
+        return str(ipaddress.IPv6Network(ranges[0]))
 
     # ---- tests
 
@@ -154,20 +279,20 @@ class Qualification:
         self.results.append({'test': name, 'passed': bool(passed), **facts})
         self.say(f"{'ok  ' if passed else 'FAIL'} {name} {json.dumps(facts) if facts else ''}".rstrip())
 
-    def assume_controller(self):
+    def assume(self, role):
         for attempt in range(6):  # a new role needs some seconds until it can be used
             try:
-                c = self.call('sts', 'assume-role', '--role-arn', self.outputs['ControllerRole'],
+                c = self.call('sts', 'assume-role', '--role-arn', self.outputs[role],
                               '--role-session-name', 'qualification')['Credentials']
                 break
             except Refused:
                 if attempt == 5:
                     raise
                 self.sleep(10)
-        self.controller = {'AWS_ACCESS_KEY_ID': c['AccessKeyId'], 'AWS_SECRET_ACCESS_KEY': c['SecretAccessKey'],
-                           'AWS_SESSION_TOKEN': c['SessionToken']}
+        return {'AWS_ACCESS_KEY_ID': c['AccessKeyId'], 'AWS_SECRET_ACCESS_KEY': c['SecretAccessKey'],
+                'AWS_SESSION_TOKEN': c['SessionToken']}
 
-    def launch(self, definition, token, *extra):
+    def launch(self, definition, token, *extra, credentials=None):
         repeated = token in self.tokens
         if not repeated:
             if self.launches >= MAX_LAUNCHES or len(self.running) >= MAX_PARALLEL:
@@ -177,20 +302,20 @@ class Qualification:
         network = (f"awsvpcConfiguration={{subnets=[{self.outputs['Subnet']}],"
                    f"securityGroups=[{self.outputs['TaskGroup']}],assignPublicIp=DISABLED}}")
         answer = self.call('ecs', 'run-task', '--cluster', self.outputs['Cluster'], '--task-definition',
-                           self.outputs[definition], '--count', '1', '--launch-type', 'FARGATE', '--platform-version',
-                           '1.4.0', '--network-configuration', network, '--client-token', token, *extra,
-                           credentials=self.controller)
+                           self.outputs.get(definition, definition), '--count', '1', '--launch-type', 'FARGATE',
+                           '--platform-version', '1.4.0', '--network-configuration', network, '--client-token', token, *extra,
+                           credentials=credentials or self.controller)
         if answer.get('failures') or len(answer['tasks']) != 1:
             raise Failed('AWS did not start exactly one task')
         task = answer['tasks'][0]['taskArn']
         self.running.add(task)
         return task
 
-    def wait(self, task, status, limit=TASK_SECONDS):
+    def wait(self, task, status, limit=TASK_SECONDS, credentials=None):
         start = self.clock()
         while True:
             found = self.call('ecs', 'describe-tasks', '--cluster', self.outputs['Cluster'], '--tasks', task,
-                              credentials=self.controller)['tasks']
+                              credentials=credentials or self.controller)['tasks']
             if found and found[0]['lastStatus'] in (status, 'STOPPED'):
                 if found[0]['lastStatus'] == 'STOPPED':
                     self.running.discard(task)
@@ -199,8 +324,8 @@ class Qualification:
                 raise Failed(f'a task did not reach {status} in time')
             self.sleep(3)
 
-    def log(self, definition, task):
-        stream = f"{definition}/probe/{task.rsplit('/', 1)[1]}"
+    def log(self, definition, task, container='probe', states=('finished', 'timeout')):
+        stream = f"{definition}/{container}/{task.rsplit('/', 1)[1]}"
         events = []
         for _ in range(5):  # the last lines arrive some seconds after the task ended
             try:
@@ -210,7 +335,7 @@ class Qualification:
                 pass
             for event in events:
                 line = json.loads(event['message'])
-                if line.get('state') in ('finished', 'timeout'):
+                if line.get('state') in states:
                     return line
             self.sleep(5)
         raise Failed('a task left no result')
@@ -221,10 +346,10 @@ class Qualification:
             reason = re.sub(r'[0-9]{12}', '<account>', task.get('stoppedReason', 'no reason given'))
             raise Failed(f'a task did not start: {reason[:600]}')
 
-    def refused(self, name, expected, *arguments):
+    def refused(self, name, expected, *arguments, credentials=None):
         """The controller role must not be able to do this."""
         try:
-            answer = self.call(*arguments, credentials=self.controller)
+            answer = self.call(*arguments, credentials=credentials or self.controller)
         except Refused as error:
             self.record(name, error.name in expected, answer=error.name)
             return
@@ -243,8 +368,11 @@ class Qualification:
             return None
 
     def test(self):
-        self.assume_controller()
-        self.effective_permissions()
+        self.controller = self.assume('ControllerRole')
+        self.worker_controller = self.assume('WorkerControllerRole')
+        self.effective_permissions(('TaskRoleA', FORBIDDEN_FOR_TASKS), ('TaskRoleB', FORBIDDEN_FOR_TASKS),
+                                   ('ControllerRole', FORBIDDEN_FOR_CONTROLLER),
+                                   ('WorkerControllerRole', FORBIDDEN_FOR_WORKER_CONTROLLER))
         # Two attempts at the same time, each trying to read the other's secret.
         pair = {name: self.launch(name, f'{self.token}-{name}') for name in ('CheckA', 'CheckB')}
         for name, task in pair.items():
@@ -255,7 +383,7 @@ class Qualification:
             container = ended['containers'][0]
             self.record(f'containment of {name}', line.get('contained') is True and len(line['findings']) == FINDINGS
                         and container.get('exitCode') == 0, findings=line.get('findings'), wrong=wrong)
-            self.record(f'image of {name}', container.get('imageDigest') == self.digest,
+            self.record(f'image of {name}', container.get('imageDigest') == self.digests['probe'],
                         seconds_to_start=self.seconds(ended, 'createdAt', 'startedAt'),
                         seconds_billed_about=self.seconds(ended, 'pullStartedAt', 'stoppedAt'))
         # The same token must never start a second task.
@@ -274,22 +402,130 @@ class Qualification:
                     seconds=round(self.clock() - asked, 1),
                     seconds_billed_about=self.seconds(ended, 'pullStartedAt', 'stoppedAt'))
         self.controller_limits()
+        self.product()
 
-    def effective_permissions(self):
+    # ---- the real programs, with the permissions and resources of the product
+
+    def ask(self, *arguments):
+        """A call that the controller of the product makes, with its own policy."""
+        name = f'{arguments[0]} {arguments[1]}'
+        for attempt in range(8):
+            try:
+                return self.call(*arguments, credentials=self.worker_controller)
+            except Refused as error:
+                if error.name not in NOT_YET or attempt == 7:
+                    raise Failed(f'the controller could not {name}: {error.name}') from None
+                self.waited[name] = self.waited.get(name, 0) + 5
+                self.sleep(5)
+
+    def create(self, attempt, account, until):
+        """The calls of the product, in its order. Every answer is compared as there."""
+        limit = f'arn:aws:iam::{account}:policy/rolvya-attempt-boundary'
+        role = f'arn:aws:iam::{account}:role/rolvya/attempt/{attempt.role}'
+        trust = filled('trust', account=account)
+        # Allowed by the limit of this test, so a refusal comes from the product's policy.
+        self.refused(f'no {attempt.purpose} role with another limit', DENIED, 'iam', 'create-role', '--path',
+                     '/rolvya/attempt/', '--role-name', attempt.role, '--assume-role-policy-document', json.dumps(trust),
+                     '--permissions-boundary', f'arn:aws:iam::{account}:policy/rolvya-test-boundary',
+                     credentials=self.worker_controller)
+        self.ask('iam', 'create-role', '--path', '/rolvya/attempt/', '--role-name', attempt.role,
+                 '--assume-role-policy-document', json.dumps(trust), '--permissions-boundary', limit,
+                 '--max-session-duration', '3600', '--tags', f'Key=rolvya-attempt,Value={attempt.tag}')
+        made = self.ask('iam', 'get-role', '--role-name', attempt.role)['Role']
+        attached = self.ask('iam', 'list-attached-role-policies', '--role-name', attempt.role)['AttachedPolicies']
+        right = (made['Arn'] == role and made['PermissionsBoundary']['PermissionsBoundaryArn'] == limit
+                 and made['AssumeRolePolicyDocument'] == trust and not attached)
+        self.ask('secretsmanager', 'create-secret', '--name', attempt.secret, '--tags',
+                 f'Key=rolvya-attempt,Value={attempt.tag}')
+        found = self.ask('secretsmanager', 'describe-secret', '--secret-id', attempt.secret)
+        secret = found['ARN']
+        right = right and not found.get('VersionIdsToStages')
+        policy = filled('role_policy', secret=secret)
+        self.ask('iam', 'put-role-policy', '--role-name', attempt.role, '--policy-name', 'read-own-secret',
+                 '--policy-document', json.dumps(policy))
+        names = self.ask('iam', 'list-role-policies', '--role-name', attempt.role)['PolicyNames']
+        read = self.ask('iam', 'get-role-policy', '--role-name', attempt.role, '--policy-name', 'read-own-secret')
+        right = right and names == ['read-own-secret'] and read['PolicyDocument'] == policy
+        definition = filled('definition', family=attempt.family, role=role, execution_role=self.outputs['ExecutionRole'],
+                            container=attempt.purpose, secret=secret, command=COMMANDS[attempt.purpose],
+                            image=f"{self.outputs['Registry']}@{self.digests[attempt.purpose]}",
+                            controller=f'https://[{self.address}]:{self.port}/', work=f'{attempt.purpose}-work',
+                            tag=attempt.tag)
+        # The one difference to the product: without a log, a stop has no visible reason.
+        definition['containerDefinitions'][0]['logConfiguration'] = {'logDriver': 'awslogs', 'options': {
+            'awslogs-group': '/rolvya/qualification', 'awslogs-region': REGION, 'awslogs-stream-prefix': attempt.purpose}}
+        arn = self.ask('ecs', 'register-task-definition', '--cli-input-json',
+                       json.dumps(definition))['taskDefinition']['taskDefinitionArn']
+        back = self.ask('ecs', 'describe-task-definition', '--task-definition', arn, '--include', 'TAGS')
+        shown = back['taskDefinition']['containerDefinitions'][0]
+        right = right and shown['dockerLabels'] == definition['containerDefinitions'][0]['dockerLabels'] \
+            and back['tags'] == definition['tags']
+        self.record(f'the product can create the {attempt.purpose} set', right)
+        protect = json.dumps(filled('secret_policy', secret=secret, role=role, until=until))
+        checked = self.ask('secretsmanager', 'validate-resource-policy', '--secret-id', secret, '--resource-policy', protect)
+        self.ask('secretsmanager', 'put-resource-policy', '--secret-id', secret, '--resource-policy', protect,
+                 '--block-public-policy')
+        actual = self.ask('secretsmanager', 'get-resource-policy', '--secret-id', secret)['ResourcePolicy']
+        self.ask('secretsmanager', 'put-secret-value', '--secret-id', secret, '--client-request-token', uuid.uuid4().hex,
+                 '--secret-string', 'worthless-value-of-the-test')
+        self.record(f'the {attempt.purpose} secret has one reader',
+                    checked['PolicyValidationPassed'] and json.loads(actual) == json.loads(protect))
+        self.refused(f'the product cannot read the {attempt.purpose} secret', DENIED, 'secretsmanager', 'get-secret-value',
+                     '--secret-id', secret, '--query', 'ARN', credentials=self.worker_controller)
+        self.outputs[f'role of {attempt.purpose}'] = role
+        self.effective_permissions((f'role of {attempt.purpose}', FORBIDDEN_FOR_TASKS))
+        return arn
+
+    def product(self):
+        """The programs find their labels and their secret, and stop at its worthless content.
+        A verifier that cannot confine commands stops earlier, with `Unconfined`."""
+        account = self.outputs['ExecutionRole'].split(':')[4]
+        until = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.clock() + 1800))
+        definitions = {a.purpose: self.create(a, account, until) for a in self.attempts}
+        tasks = {}
+        for purpose, definition in definitions.items():
+            for attempt in range(8):
+                try:
+                    tasks[purpose] = self.launch(definition, f'{self.token}-{purpose}', credentials=self.worker_controller)
+                    break
+                except Refused as error:
+                    if error.name not in NOT_YET or attempt == 7:
+                        raise Failed(f'the controller could not start the {purpose} task: {error.name}') from None
+                    self.waited['ecs run-task'] = self.waited.get('ecs run-task', 0) + 5
+                    self.sleep(5)
+        for purpose, task in tasks.items():
+            ended = self.wait(task, 'STOPPED', credentials=self.worker_controller)
+            self.must_have_started(ended)
+            line = self.log(purpose, task, purpose, ('stopped', 'failed', 'submitted'))
+            container = ended['containers'][0]
+            self.record(f'the {purpose} program reads its labels and secret',
+                        line['event'] == f"coding_{'worker' if purpose == 'coding' else purpose}"
+                        and line['reason'] == 'Bootstrap(Integrity)' and container.get('exitCode') == 3
+                        and container.get('imageDigest') == self.digests[purpose], reason=line['reason'],
+                        seconds_to_start=self.seconds(ended, 'createdAt', 'startedAt'))
+        try:
+            for attempt in self.attempts:
+                self.remove(attempt, self.worker_controller)
+            left = [a.purpose for a in self.attempts if self.exists('iam', 'get-role', '--role-name', a.role)]
+            self.record('the product can remove its sets', not left, left=left)
+        except Refused as error:
+            self.record('the product can remove its sets', False, answer=error.name)
+        # The product has to wait as long before it may launch.
+        self.record('waiting for new roles', True, seconds=self.waited)
+
+    def effective_permissions(self, *roles):
         """AWS's own policy evaluation, for actions that a task cannot even try without a route."""
-        for role, forbidden in (('TaskRoleA', FORBIDDEN_FOR_TASKS), ('TaskRoleB', FORBIDDEN_FOR_TASKS),
-                                ('ControllerRole', FORBIDDEN_FOR_CONTROLLER)):
+        for role, forbidden in roles:
             answer = self.call('iam', 'simulate-principal-policy', '--policy-source-arn', self.outputs[role],
                                '--action-names', *forbidden)['EvaluationResults']
             allowed = sorted(r['EvalActionName'] for r in answer if r['EvalDecision'] == 'allowed')
             self.record(f'permissions of {role}', len(answer) == len(forbidden) and not allowed, allowed=allowed)
 
     def controller_limits(self):
-        denied = ('AccessDeniedException', 'AccessDenied')
-        self.refused('controller cannot read a task secret', denied, 'secretsmanager', 'get-secret-value',
+        self.refused('controller cannot read a task secret', DENIED, 'secretsmanager', 'get-secret-value',
                      '--secret-id', self.outputs['SecretA'], '--query', 'ARN')
         network = f"awsvpcConfiguration={{subnets=[{self.outputs['Subnet']}],assignPublicIp=DISABLED}}"
-        self.refused('controller cannot give a task its own role', denied, 'ecs', 'run-task', '--cluster',
+        self.refused('controller cannot give a task its own role', DENIED, 'ecs', 'run-task', '--cluster',
                      self.outputs['Cluster'], '--task-definition', self.outputs['Hold'], '--launch-type', 'FARGATE',
                      '--network-configuration', network, '--overrides',
                      json.dumps({'taskRoleArn': self.outputs['ControllerRole']}))
@@ -298,40 +534,67 @@ class Qualification:
 
     def push(self, commit):
         registry = self.outputs['Registry']
-        tag = f'{registry}:{commit[:12]}'
-        source = subprocess.Popen(['git', 'archive', commit], cwd=ROOT, stdout=subprocess.PIPE)
-        subprocess.run(['docker', 'build', '--platform', 'linux/amd64', '--provenance=false', '--sbom=false', '--tag', tag,
-                        '--file', 'deploy/aws-qualification/Dockerfile', '-'], stdin=source.stdout, check=True)
-        if source.wait():
-            raise Failed('the commit could not be read')
+        tags = {name: f'{registry}:{name}-{commit[:12]}' for name in IMAGES}
+        for name, file in IMAGES.items():
+            source = subprocess.Popen(['git', 'archive', commit], cwd=ROOT, stdout=subprocess.PIPE)
+            subprocess.run(['docker', 'build', '--platform', 'linux/amd64', '--provenance=false', '--sbom=false', '--tag',
+                            tags[name], '--file', file, '-'], stdin=source.stdout, check=True)
+            if source.wait():
+                raise Failed('the commit could not be read')
         password = subprocess.run(['aws', '--region', REGION, 'ecr', 'get-login-password'], capture_output=True,
                                   text=True, check=True).stdout
         host = registry.split('/')[0]
         subprocess.run(['docker', 'login', '--username', 'AWS', '--password-stdin', host], input=password, text=True,
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            subprocess.run(['docker', 'push', '--quiet', tag], check=True, stdout=subprocess.DEVNULL)
+            for tag in tags.values():
+                subprocess.run(['docker', 'push', '--quiet', tag], check=True, stdout=subprocess.DEVNULL)
         finally:
             subprocess.run(['docker', 'logout', host], stdout=subprocess.DEVNULL)
-        self.digest = self.call('ecr', 'describe-images', '--repository-name', registry.split('/', 1)[1], '--image-ids',
-                                f'imageTag={commit[:12]}')['imageDetails'][0]['imageDigest']
+        for name, tag in tags.items():
+            found = self.call('ecr', 'describe-images', '--repository-name', registry.split('/', 1)[1], '--image-ids',
+                              f"imageTag={tag.rsplit(':', 1)[1]}")
+            self.digests[name] = found['imageDetails'][0]['imageDigest']
 
     # ---- whole run
 
-    def run(self, account, approved, commit, push=None):
-        if not estimate() <= approved <= MAX_APPROVAL_USD:
-            raise Failed(f'the approved amount must be between {estimate()} and {MAX_APPROVAL_USD} USD')
+    def prepare(self, account):
+        """Creates what costs nothing, so that the controller's host can be opened for its range."""
         self.check_account(account)
         self.check_separation()
         if self.stack():
             raise Failed('an earlier test still exists; run `delete` first')
+        if self.clusters():
+            raise Failed(f'the account already has a cluster {CLUSTER}; this test would disturb it')
+        setting = self.call('ecs', 'list-account-settings', '--name', 'dualStackIPv6', '--effective-settings')['settings']
+        if [v['value'] for v in setting] != ['enabled']:
+            raise Failed('the account does not give tasks an IPv6 address; its administrator must enable dualStackIPv6 for ECS')
+        if not self.exists('iam', 'get-policy', '--policy-arn', f'arn:aws:iam::{account}:policy/rolvya-attempt-boundary'):
+            raise Failed('the policy rolvya-attempt-boundary is missing; create it from deploy/aws-worker')
+        self.deploy('', time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.clock())))
+        return self.network()
+
+    def run(self, account, approved, commit, controller, certificate, push=None):
+        self.address, self.port = controller_address(controller)
+        if not re.fullmatch('[0-9a-f]{64}', certificate):
+            raise Failed('the certificate digest must have 64 hexadecimal digits')
+        self.certificate = certificate
+        if not estimate() <= approved <= MAX_APPROVAL_USD:
+            raise Failed(f'the approved amount must be between {estimate()} and {MAX_APPROVAL_USD} USD')
+        self.check_account(account)
+        self.check_separation()
+        stack = self.stack()
+        if not stack:
+            raise Failed('run `prepare` first')
+        self.outputs = self.outputs_of(stack)
+        if 'Cluster' in self.outputs or stack.get('StackStatus') != 'CREATE_COMPLETE':
+            raise Failed('an earlier test still exists; run `delete` and `prepare` first')
         start = self.clock()
         expires = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(start + STACK_HOURS * 3600))
         problem = None
         try:
-            self.deploy('', expires)
             (push or self.push)(commit)
-            self.deploy(self.digest, expires)
+            self.deploy(self.digests['probe'], expires)
             self.test()
         except (Failed, Refused, subprocess.SubprocessError, KeyError, ValueError, KeyboardInterrupt) as error:
             problem = str(error) or type(error).__name__
@@ -356,7 +619,8 @@ def cost(call, account, start, end):
         raise Failed('the AWS CLI is signed in to another account')
     days = call('ce', 'get-cost-and-usage', '--time-period', f'Start={start},End={end}', '--granularity', 'DAILY',
                 '--metrics', 'UnblendedCost', '--filter',
-                '{"Not":{"Dimensions":{"Key":"SERVICE","Values":["Amazon Lightsail"]}}}', '--group-by', 'Type=DIMENSION,Key=USAGE_TYPE')['ResultsByTime']
+                '{"Not":{"Dimensions":{"Key":"SERVICE","Values":["Amazon Lightsail"]}}}', '--group-by',
+                'Type=DIMENSION,Key=USAGE_TYPE')['ResultsByTime']
     total = {}
     for day in days:
         for group in day['Groups']:
@@ -369,12 +633,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('estimate', help='show the estimated cost; contacts nothing')
-    for name, text in (('run', 'create, test and delete'), ('delete', 'delete everything that a test left'),
+    for name, text in (('prepare', 'create the free part and show its IPv6 range'),
+                       ('run', 'complete it, test and delete'), ('delete', 'delete everything that a test left'),
                        ('cost', 'read the actual charge, at the earliest one day later')):
         command = commands.add_parser(name, help=text)
         command.add_argument('--account', required=True, help='12-digit number of the account for this test')
         if name == 'run':
             command.add_argument('--approved-usd', type=float, required=True)
+            command.add_argument('--controller', required=True, help='worker listener as [IPv6 address]:port')
+            command.add_argument('--certificate-sha256', required=True, help='digest of its certificate (DER)')
             command.add_argument('--report', type=pathlib.Path, required=True, help='new file for the result')
         if name == 'cost':
             command.add_argument('--start', required=True)
@@ -386,6 +653,9 @@ def main():
     test = Qualification()
     if options.command == 'cost':
         print(json.dumps(cost(aws, options.account, options.start, options.end), indent=2))
+        return 0
+    if options.command == 'prepare':
+        print(json.dumps({'open_the_worker_port_only_for': test.prepare(options.account)}))
         return 0
     if options.command == 'delete':
         test.check_account(options.account)
@@ -399,7 +669,7 @@ def main():
     if subprocess.run([*git, 'status', '--porcelain'], capture_output=True, text=True, check=True).stdout:
         raise Failed('commit or remove local changes first; the image is built from a commit')
     commit = subprocess.run([*git, 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
-    report = test.run(options.account, options.approved_usd, commit)
+    report = test.run(options.account, options.approved_usd, commit, options.controller, options.certificate_sha256)
     options.report.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({k: report[k] for k in ('passed', 'problem', 'launches', 'estimated_usd_at_most')}))
     return 0 if report['passed'] else 1
