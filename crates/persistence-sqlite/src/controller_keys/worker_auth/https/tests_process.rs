@@ -215,6 +215,7 @@ async fn https_process_fixture() {
             plans: None,
             secure_fargate: None,
             provider_proxy: None,
+            sources: None,
             security,
             transport,
             identity,

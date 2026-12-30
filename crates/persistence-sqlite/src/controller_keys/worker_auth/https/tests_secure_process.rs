@@ -56,8 +56,8 @@ async fn secure_aws_process_fixture() {
     )
     .await;
     let world = secure_fixture::World::new(&c.plan);
-    let service = secure_fixture::service(identity, world);
     let cert = Certificate::new("localhost", false);
+    let service = secure_fixture::service(identity, world, cert.server().pin());
     let mut security = WorkerSecurity::open(&bootstrap).await.unwrap();
     security.policy = policy;
     security.clock = clock;
@@ -90,6 +90,7 @@ async fn secure_aws_process_fixture() {
         identity: cert.server(),
         secure_fargate: Some(service),
         provider_proxy: None,
+        sources: None,
     });
     if c.prepare {
         let r = PrepareBootstrap {

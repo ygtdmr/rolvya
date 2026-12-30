@@ -13,6 +13,7 @@ pub mod coding_worker;
 mod denial;
 pub mod proxy;
 mod server;
+pub mod sources;
 pub mod verifier;
 #[cfg(feature = "offline-validation")]
 pub(crate) use server::CodingPlans;

@@ -174,6 +174,8 @@ pub(super) async fn broker_publish_verifier<D: RestrictedDistribution>(
 /// Opaque one-use material produced only by the protected resource consumer.
 /// No Clone, Serialize or secret export; Debug is redacted. Not AWS-signed attestation.
 pub struct DeliveredPossession {
+    /// The only controller certificate that the task may trust (ADR 0057).
+    controller: https::tls::CertificatePin,
     challenge: PossessionChallenge,
     secret: BootstrapSecret,
 }
@@ -184,7 +186,10 @@ impl std::fmt::Debug for DeliveredPossession {
 }
 impl DeliveredPossession {
     pub(super) fn payload(&self) -> Result<zeroize::Zeroizing<String>, AwsIdentityError> {
-        let mut body = zeroize::Zeroizing::new(String::from("{\"format\":1,\"challenge\":"));
+        let mut body = zeroize::Zeroizing::new(format!(
+            "{{\"format\":2,\"controller\":\"{}\",\"challenge\":",
+            String::from(self.controller)
+        ));
         body.push_str(
             &serde_json::to_string(&self.challenge).map_err(|_| AwsIdentityError::Integrity)?,
         );
@@ -232,22 +237,27 @@ impl DeliveredPossession {
         #[serde(deny_unknown_fields)]
         struct Payload<'a> {
             format: u16,
+            controller: https::tls::CertificatePin,
             challenge: PossessionChallenge,
             secret: &'a str,
         }
         let value: Payload<'_> =
             serde_json::from_slice(bytes).map_err(|_| AwsIdentityError::Integrity)?;
         value.challenge.validate(now)?;
-        if value.format != 1 {
+        if value.format != 2 {
             return Err(AwsIdentityError::ScopeMismatch);
         }
         Ok(Self {
+            controller: value.controller,
             challenge: value.challenge,
             secret: BootstrapSecret::parse(value.secret.to_owned()).map_err(store::auth_error)?,
         })
     }
     pub fn challenge(&self) -> &PossessionChallenge {
         &self.challenge
+    }
+    pub fn controller(&self) -> https::tls::CertificatePin {
+        self.controller
     }
     pub async fn authenticate(
         self,
@@ -271,6 +281,8 @@ impl DeliveredPossession {
 pub struct SecureFargateBootstrap {
     pub(super) identity: Arc<FargateIdentity>,
     distribution: Arc<dyn RestrictedDistribution>,
+    /// Certificate of the worker listener, delivered with every secret.
+    controller: https::tls::CertificatePin,
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -307,6 +319,7 @@ impl SecureFargateBootstrap {
     pub async fn open(
         b: &ControllerBootstrap,
         p: Arc<dyn SchedulerPolicy>,
+        controller: https::tls::CertificatePin,
     ) -> Result<Arc<Self>, AwsIdentityError> {
         let identity = FargateIdentity::open(b, p).await?;
         Ok(Arc::new(Self {
@@ -314,6 +327,7 @@ impl SecureFargateBootstrap {
                 identity: identity.clone(),
             }),
             identity,
+            controller,
         }))
     }
     /// RC-04 offline build only: the network-free distribution simulator.
@@ -321,10 +335,12 @@ impl SecureFargateBootstrap {
     pub(super) fn open_offline(
         identity: Arc<FargateIdentity>,
         distribution: Arc<dyn RestrictedDistribution>,
+        controller: https::tls::CertificatePin,
     ) -> Arc<Self> {
         Arc::new(Self {
             identity,
             distribution,
+            controller,
         })
     }
     fn now(&self) -> Result<i64, AwsIdentityError> {
@@ -1188,6 +1204,7 @@ impl SecureFargateBootstrap {
         intent.commit().await?;
         let reserved_revision = row.revision + 1;
         let material = DeliveredPossession {
+            controller: self.controller,
             challenge: row.challenge.clone(),
             secret: row.secret,
         };

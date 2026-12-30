@@ -16,6 +16,7 @@ mod schedule;
 pub(in crate::controller_keys) use rotation::rotate_fixture;
 mod tls;
 mod upgrade;
+mod worker_listener;
 pub(in crate::controller_keys) use driver::operational_browser_driver;
 async fn archived_point(f: &Fixture, class: BackupClass, days: i64) -> (String, String) {
     let current = f.op.backup(class).await.unwrap();

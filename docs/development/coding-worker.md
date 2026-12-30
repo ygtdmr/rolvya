@@ -5,14 +5,14 @@ updated: 2026-12-30
 ---
 # Coding worker program and image
 
-The program that runs inside a launched worker task: `apps/worker` builds `rolvya-coding-worker`, and `deploy/worker/Dockerfile` builds its image. It uses the existing worker protocol ([HTTPS transport](worker-https-transport.md), [possession proof](aws-fargate-bootstrap-possession.md), [model proxy](scoped-provider-proxy.md)) without changing it. **It enables nothing:** every gate that keeps the controller from starting workers or answering their model requests stays closed.
+The program that runs inside a launched worker task: `apps/worker` builds `rolvya-coding-worker`, and `deploy/worker/Dockerfile` builds its image. It uses the worker protocol ([HTTPS transport](worker-https-transport.md), [possession proof](aws-fargate-bootstrap-possession.md), [model proxy](scoped-provider-proxy.md)). **It enables nothing:** every gate that keeps the controller from starting workers or answering their model requests stays closed.
 
 ## From start to end
 
 1. The only accepted command is `rolvya-coding-worker --provider-proxy`, the one that the launch record allows. No option or variable selects a controller, secret or task.
 2. The task asks AWS's metadata address inside the container who it is, and takes the credentials of its role from there. Any other AWS credential setting in the environment stops it.
 3. It waits up to 90 seconds for its one-use secret, asking every 2 seconds. The controller can deliver only after it knows the task.
-4. It proves possession of the secret over its own TLS connection and receives its credential. Only publicly trusted certificates are accepted.
+4. It proves possession of the secret over its own TLS connection and receives its credential. The secret names the digest of the controller's certificate, and the task accepts no other ([ADR 0057](../decisions/0057-worker-listener.md)).
 5. It fetches the sealed work and the pinned source, takes the lease, and makes the changes through the controller's model proxy with three file tools. It holds no model key and runs no command or project code.
 6. It submits the changes, or reports a failure. A submitted result is untrusted until the independent verifier accepts it.
 
@@ -59,7 +59,7 @@ Tested offline, with the real worker HTTPS server, SQLite and TLS: the first rea
 Not tested:
 
 - Anything at AWS, including that Fargate shows custom labels at the metadata address. AWS documents "any labels applied to the container" but does not name these.
-- The complete program in one piece. It trusts only public certificates and AWS's real addresses, and there is no switch for a test.
+- The complete program in one piece. It asks only AWS's real addresses for its secret, and there is no switch for a test.
 - A real model. The proxy allows a call 8 seconds and a run 8 calls, which may be too little for real work; this belongs to [#59](https://github.com/ygtdmr/rolvya/issues/59).
 
-Still missing for real workers: a worker listener in the installed controller with a path that keeps the TLS connection intact, creation of role, secret and labelled task definition per attempt, and the open gates of [#58](https://github.com/ygtdmr/rolvya/issues/58) and #59.
+Still missing for real workers: the network path to the [worker listener](../operations/controller-installation.md#listener-for-workers) on a real host, the certificate digest for the separate verifier, creation of role, secret and labelled task definition per attempt, and the open gates of [#58](https://github.com/ygtdmr/rolvya/issues/58) and #59.

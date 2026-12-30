@@ -33,7 +33,7 @@ async fn protected_native_possession_uses_real_tls_and_the_existing_one_use_issu
         .unwrap();
     let plan=ProtectedDelivery{format:1,execution:expected.clone(),secret:SecretArn::parse("arn:aws:secretsmanager:eu-central-1:123456789012:secret:rolvya/bootstrap/attempt-a-AbCdEf").unwrap(),version_id:super::super::super::hex(&super::super::super::random::<16>().unwrap()[..]),expires_at:expected.authorization_until};
     let world = secure_fixture::World::new(&plan);
-    let service = secure_fixture::service(identity, world.clone());
+    let service = secure_fixture::service(identity, world.clone(), f.cert.server().pin());
     let transport = server.transport.clone();
     let s = Arc::get_mut(&mut server).unwrap();
     s.security.identity = Arc::new(native::PossessionIdentity {
@@ -119,7 +119,7 @@ impl NativeFixture {
         super::aws::registered(&identity, &expected).await;
         let plan=ProtectedDelivery{format:1,execution:expected.clone(),secret:SecretArn::parse("arn:aws:secretsmanager:eu-central-1:123456789012:secret:rolvya/bootstrap/attempt-a-AbCdEf").unwrap(),version_id:new_id().unwrap(),expires_at:expected.authorization_until};
         let world = secure_fixture::World::new(&plan);
-        let service = secure_fixture::service(identity, world.clone());
+        let service = secure_fixture::service(identity, world.clone(), f.cert.server().pin());
         let state = Arc::get_mut(&mut server).unwrap();
         state.security.identity = Arc::new(native::PossessionIdentity {
             service: service.clone(),
@@ -867,7 +867,7 @@ async fn restored_snapshot_cannot_activate_production_delivery_or_generate_new_a
     )
     .await
     .unwrap();
-    let service = SecureFargateBootstrap::open(&b, n.f.policy.clone())
+    let service = SecureFargateBootstrap::open(&b, n.f.policy.clone(), n.f.cert.server().pin())
         .await
         .unwrap();
     let r = PrepareBootstrap {
@@ -980,7 +980,7 @@ async fn key_rotation_keeps_a_pending_proof_usable_and_denies_the_older_key() {
         n.http.http(),
     )
     .await;
-    let service = secure_fixture::service(identity, n.world.clone());
+    let service = secure_fixture::service(identity, n.world.clone(), n.f.cert.server().pin());
     let state = Arc::get_mut(&mut server).unwrap();
     state.security.policy = policy;
     state.security.identity = Arc::new(native::PossessionIdentity {
@@ -1089,13 +1089,57 @@ async fn a_task_that_knows_only_itself_and_its_secret_becomes_its_worker() {
     let material = read(role, task, now).await.unwrap();
     assert_eq!(material.challenge(), &c);
     let (url, stop, join) = listen(n.server.clone()).await;
-    let mut client = n.f.cert.client(&url);
+    // The certificate comes with the secret; nothing else tells the task what to trust.
+    let mut client = WorkerHttpClient::pinned(
+        ControllerEndpoint::parse(&url).unwrap(),
+        material.controller(),
+    )
+    .unwrap();
     material
         .authenticate(&mut client, RequestId::new("first-read-claim").unwrap())
         .await
         .unwrap();
     assert_eq!(client.metadata().unwrap().binding, n.expected.binding);
     assert_eq!(n.credentials().await, 1);
+    stop.send(()).unwrap();
+    join.await.unwrap();
+}
+
+/// The installed listener shares the database with a controller that once delivered a
+/// secret, and still refuses it.
+#[tokio::test]
+async fn an_installed_listener_refuses_even_a_valid_delivered_secret() {
+    let n = NativeFixture::new().await;
+    let c = n.prepare().await;
+    let material = n.material(&c).await;
+    let sources = vec!["127.0.0.0/16".to_owned().try_into().unwrap()];
+    let server = HttpsWorkerServer::open_installed(&n.f.bootstrap, n.f.cert.server(), sources)
+        .await
+        .unwrap();
+    assert!(
+        server
+            .prepare_fargate_bootstrap(
+                &PrepareBootstrap {
+                    lease: n.expected.lease(),
+                    request_id: RequestId::new("installed-prepare").unwrap(),
+                    evidence: synthetic::e("installed-prepare-evidence"),
+                },
+                &n.plan,
+            )
+            .await
+            .is_err()
+    );
+    let (url, stop, join) = listen(server).await;
+    let endpoint = ControllerEndpoint::parse(&url).unwrap();
+    let mut client = WorkerHttpClient::pinned(endpoint, material.controller()).unwrap();
+    let refused = material
+        .authenticate(&mut client, RequestId::new("installed-claim").unwrap())
+        .await;
+    assert!(
+        matches!(refused, Err(ClientError::Rejected(_))),
+        "{refused:?}"
+    );
+    assert_eq!(n.credentials().await, 0);
     stop.send(()).unwrap();
     join.await.unwrap();
 }

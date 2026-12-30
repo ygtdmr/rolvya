@@ -383,6 +383,23 @@ async fn a_private_certificate_passes_only_behind_a_configured_proxy() {
     });
     let check = HostOperator::check_tls(&f.config).unwrap();
     assert_eq!(check.chain_certificates, 1);
+    // The worker listener has its own certificate, and `check-tls` covers it too.
+    assert!(check.worker_listener.is_none());
+    f.config.worker_listener = Some(WorkerListenerConfig {
+        listen: "0.0.0.0:8444".parse().unwrap(),
+        origin: "https://control.example.org:8444".into(),
+        certificate: f.config.certificate_chain[0].clone(),
+        tls_key: f.config.tls_key.clone(),
+        allowed_networks: vec!["10.20.0.0/24".to_owned().try_into().unwrap()],
+    });
+    let both = HostOperator::check_tls(&f.config).unwrap();
+    assert_eq!(both.worker_listener.unwrap().valid_until, both.valid_until);
+    f.config.worker_listener.as_mut().unwrap().origin = "https://other.example.org:8444".into();
+    assert_eq!(
+        HostOperator::check_tls(&f.config).err(),
+        Some(OperationError::Unauthorized)
+    );
+    f.config.worker_listener = None;
     f.config.canonical_origin = "https://other.example.org".into();
     assert_eq!(
         HostOperator::check_tls(&f.config).err(),

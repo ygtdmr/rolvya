@@ -289,7 +289,7 @@ pub struct OfflineFleet {
     host: String,
 }
 impl OfflineFleet {
-    /// `registry` backs the multi-project policy of the worker boundary; `root` is the host's offline certificate, the simulated task's only trust.
+    /// `registry` backs the multi-project policy of the worker boundary; `root` is the host's offline certificate, the verifier process's only trust.
     pub(in crate::controller_keys) async fn open(
         bootstrap: &ControllerBootstrap,
         registry: Arc<ProviderRegistry>,
@@ -307,15 +307,10 @@ impl OfflineFleet {
         let execution = FargateExecution::open_offline(bootstrap, identity.clone(), world.clone())
             .await
             .map_err(closed)?;
-        let server = HttpsWorkerServer::open_offline(
-            bootstrap,
-            policy,
-            tls,
-            aws::bootstrap(identity.clone(), world.clone()),
-            git.clone(),
-        )
-        .await
-        .map_err(closed)?;
+        let service = aws::bootstrap(identity.clone(), world.clone(), tls.pin());
+        let server = HttpsWorkerServer::open_offline(bootstrap, policy, tls, service, git.clone())
+            .await
+            .map_err(closed)?;
         Ok(Self {
             fargate: Arc::new(OfflineFargate {
                 identity,
@@ -371,11 +366,10 @@ impl OfflineFleet {
             for (lease, coding) in launched {
                 match fleet.start(&lease, coding).await {
                     Ok(task) => {
-                        let (url, root, world) =
-                            (url.clone(), fleet.root.clone(), fleet.fargate.world.clone());
+                        let (url, world) = (url.clone(), fleet.fargate.world.clone());
                         tasks.spawn(async move {
                             let arn = task.arn.clone();
-                            if run_task(&url, root, task).await.is_err() {
+                            if run_task(&url, task).await.is_err() {
                                 eprintln!("offline simulated task stopped without a result");
                             }
                             world.exited(&arn);
@@ -675,12 +669,9 @@ impl OfflineFleet {
 }
 /// Simulated container: possession proof over its own TLS channel, then the
 /// ordinary worker protocol. The script's idle waits are not simulated.
-async fn run_task(
-    url: &str,
-    root: CertificateDer<'static>,
-    task: SimulatedTask,
-) -> Result<(), ClientError> {
-    let mut client = WorkerHttpClient::offline(ControllerEndpoint::parse(url)?, root)?;
+async fn run_task(url: &str, task: SimulatedTask) -> Result<(), ClientError> {
+    let mut client =
+        WorkerHttpClient::pinned(ControllerEndpoint::parse(url)?, task.material.controller())?;
     let suffix: String = task.attempt.chars().rev().take(32).collect();
     let request =
         |kind: &str| RequestId::new(format!("{kind}-{suffix}")).map_err(|_| ClientError::Protocol);

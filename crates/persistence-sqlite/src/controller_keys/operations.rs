@@ -28,9 +28,11 @@ mod service;
 pub use backup::{
     BackupClass, BackupDestination, BackupManifest, BackupReceipt, FilesystemDestination,
 };
-pub use config::{ActivityConfig, ActivityTarget, DeploymentConfig, ReverseProxy};
+pub use config::{
+    ActivityConfig, ActivityTarget, DeploymentConfig, ReverseProxy, WorkerListenerConfig,
+};
 pub use github_intake::{GitHubAppIntake, GitHubAppReferences, StoredVersions};
-pub use host_checks::{DirectoryCheck, SqliteCheck, StorageCheck, TlsCheck};
+pub use host_checks::{DirectoryCheck, SqliteCheck, StorageCheck, TlsCheck, WorkerTlsCheck};
 pub use offsite::{OffsiteConfig, OffsitePoint, OffsiteReceipt};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};
 pub use recovery::RestoreReceipt;
