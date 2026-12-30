@@ -12,29 +12,6 @@ use aws_smithy_runtime_api::client::{
 use aws_smithy_types::body::SdkBody;
 use std::time::Duration;
 use zeroize::Zeroizing;
-pub struct VerifierTaskLoader {
-    _private: (),
-}
-impl VerifierTaskLoader {
-    pub fn from_verified_fargate() -> Result<Self, E> {
-        Err(E::SecureDeliveryUnverified)
-    }
-    pub async fn load(
-        &self,
-        p: &ProtectedDelivery,
-        now: i64,
-    ) -> Result<super::verifier::VerifierCredential, E> {
-        let source = TaskRoleSource::capture()?;
-        let http = SharedHttpConnector::new(MetadataOnly::new(source.path.clone())?);
-        let credentials = source
-            .credentials(http_client_fn(move |_, _| http.clone()))
-            .await?;
-        let bytes = super::super::secrets_sdk::SecretSdk::new(p, credentials)?
-            .fetch_payload(now)
-            .await?;
-        super::verifier::VerifierCredential::parse(p, bytes.as_bytes(), now)
-    }
-}
 struct TaskRoleSource {
     path: String,
 }
@@ -202,6 +179,8 @@ const TASK_LABEL: &str = "com.amazonaws.ecs.task-arn";
 /// Longer than the controller's launch and delivery window of 90 s would be useless.
 const DELIVERY_LIMIT: Duration = Duration::from_secs(90);
 const DELIVERY_INTERVAL: Duration = Duration::from_secs(2);
+/// Checks content against the secret, the returned version, this task and the time.
+type Parse<T> = fn(&SecretArn, &str, &TaskArn, &[u8], i64) -> Result<T, E>;
 /// What a started task needs to find its controller and its one-use secret. Everything
 /// here is public and grants nothing: the controller checks the proof, the task and its
 /// own launch record, and its production delivery gate stays closed.
@@ -255,10 +234,25 @@ impl TaskBootstrapLoader {
         &self,
         clock: &impl crate::admission::Clock,
     ) -> Result<DeliveredPossession, E> {
+        self.wait_for(clock, DeliveredPossession::parse_first).await
+    }
+    /// The same for the task of a separate verifier, whose secret has other content.
+    pub async fn wait_verifier(
+        &self,
+        clock: &impl crate::admission::Clock,
+    ) -> Result<super::verifier::VerifierCredential, E> {
+        self.wait_for(clock, super::verifier::VerifierCredential::parse_first)
+            .await
+    }
+    async fn wait_for<T>(
+        &self,
+        clock: &impl crate::admission::Clock,
+        parse: Parse<T>,
+    ) -> Result<T, E> {
         let end = tokio::time::Instant::now() + DELIVERY_LIMIT;
         loop {
             let now = clock.now().map_err(|_| E::InvalidInput)?;
-            let error = match self.read(now).await {
+            let error = match self.read(now, parse).await {
                 Err(
                     e @ (E::Transient
                     | E::Throttled
@@ -273,7 +267,7 @@ impl TaskBootstrapLoader {
             tokio::time::sleep(DELIVERY_INTERVAL).await;
         }
     }
-    async fn read(&self, now: i64) -> Result<DeliveredPossession, E> {
+    async fn read<T>(&self, now: i64, parse: Parse<T>) -> Result<T, E> {
         let connector = SharedHttpConnector::new(MetadataOnly::new(self.source.path.clone())?);
         let credentials = self
             .source
@@ -281,10 +275,9 @@ impl TaskBootstrapLoader {
             .await?;
         super::super::secrets_sdk::first_read(
             &self.secret,
-            &self.task,
             credentials,
             super::super::secrets_sdk::first_read_http(&self.secret)?,
-            now,
+            |version, bytes| parse(&self.secret, version, &self.task, bytes, now),
         )
         .await
     }

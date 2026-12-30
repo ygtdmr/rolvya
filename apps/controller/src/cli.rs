@@ -119,6 +119,14 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             .await
             .map_err(|_| OperationError::Unauthorized);
     }
+    // The verifier process starts each verification command through this program.
+    #[cfg(feature = "offline-validation")]
+    if profile == Profile::OfflineValidation {
+        let raw: Vec<_> = std::env::args_os().skip(1).collect();
+        if let Some(code) = rolvya_persistence_sqlite::offline::verifier_command(&raw) {
+            std::process::exit(i32::from(code != std::process::ExitCode::SUCCESS));
+        }
+    }
     if !(2..=4).contains(&args.len()) {
         return Err(OperationError::InvalidConfiguration);
     }

@@ -43,6 +43,9 @@ poly1305 = { version = "=0.9.1", features = ["zeroize"] }
 chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"] }
 zeroize = "=1.9.2"
 getrandom = "=0.4.4"
+# System call filter for verification commands; Linux only.
+seccompiler = { version = "=0.5.0", default-features = false }
+libc = "=0.2.192"
 rustix = { version = "=1.1.7", features = ["fs", "process"] }
 rolvya-domain = { path = "crates/domain" }
 

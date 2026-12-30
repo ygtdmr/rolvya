@@ -522,9 +522,42 @@ async fn fargate_verifier_current_account_revocation_and_tls_replay_deny_pending
     ));
     // A payload in the old format, or one that names no certificate, is refused.
     let start = payload.find(",\"controller\"").unwrap();
-    let end = payload.find(",\"launch\"").unwrap();
-    assert!(parse(&payload.replacen("\"format\":2", "\"format\":1", 1)).is_err());
+    let end = payload.find(",\"secret\"").unwrap();
+    assert!(parse(&payload.replacen("\"format\":3", "\"format\":2", 1)).is_err());
     assert!(parse(&format!("{}{}", &payload[..start], &payload[end..])).is_err());
+    // The verifier's own task knows only its secret, the returned version and itself.
+    let secret = delivery.secret.as_str();
+    let task_arn = delivery.execution.task.as_str();
+    let version = delivery.version_id.as_str();
+    let now = f.clock.now().unwrap();
+    let first = |secret: &str, version: &str, task: &str, now: i64| {
+        let body = payload.as_bytes();
+        fv::VerifierCredential::fixture_parse_first(secret, version, task, body, now)
+    };
+    let expires_at = first(secret, version, task_arn, now).unwrap().expires_at();
+    use crate::controller_keys::worker_auth::aws_fargate::AwsIdentityError as Refused;
+    let other_task = format!("{}{}", &task_arn[..task_arn.len() - 32], "0".repeat(32));
+    for (secret, version, task) in [
+        (
+            &*secret.replace("rolvya/", "rolvya/other-"),
+            version,
+            task_arn,
+        ),
+        (secret, &*"b".repeat(32), task_arn),
+        (secret, version, &other_task),
+    ] {
+        assert!(
+            matches!(
+                first(secret, version, task, now),
+                Err(Refused::ScopeMismatch)
+            ),
+            "{secret} {version} {task}"
+        );
+    }
+    assert!(matches!(
+        first(secret, version, task_arn, expires_at),
+        Err(Refused::ExpiredEvidence)
+    ));
     v.revoke_account().await;
     assert!(client.inputs(f.clock.now().unwrap()).await.is_err());
     assert_eq!(f.count("coding_verifier_reports").await, 0);

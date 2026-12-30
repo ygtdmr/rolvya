@@ -63,10 +63,11 @@ impl World {
         });
         super::super::secrets_sdk::first_read(
             &plan.secret,
-            task,
             super::super::sdk::tests::credentials(),
             http_client_fn(move |_, _| c.clone()),
-            now,
+            |version, bytes| {
+                DeliveredPossession::parse_first(&plan.secret, version, task, bytes, now)
+            },
         )
         .await
     }

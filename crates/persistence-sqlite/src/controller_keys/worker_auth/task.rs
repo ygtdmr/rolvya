@@ -1,19 +1,21 @@
-//! The coding worker of one launched task, from its start to its result. It opens no
-//! database, key file or repository, and accepts no option that selects another
-//! controller, secret or work.
+//! The coding worker or separate verifier of one launched task, from its start to its
+//! result. It opens no database, key file or repository, and accepts no option that
+//! selects another controller, secret or work.
 use super::{
     aws_fargate::{AwsIdentityError, ExpectedExecution, execution::TaskBootstrapLoader},
     https::{
         agent::{AgentError, RemoteCoding},
         client::{ClientError, ControllerEndpoint, WorkerHttpClient},
         coding_worker::{self, CodingWorker},
+        confine::Confinement,
+        verifier::{RemoteExecution, VerifierHttpClient},
     },
 };
 use crate::{
     RequestId,
     admission::{Clock, SystemClock},
 };
-use rolvya_domain::worker::FailureClass;
+use rolvya_domain::worker::{Digest, FailureClass};
 use std::{path::Path, time::Duration};
 
 /// The task definition mounts its only writable volume here.
@@ -34,10 +36,12 @@ pub enum TaskError {
     Controller(ClientError),
     Clock,
     RuntimeLimit,
+    /// Commands could not be kept away from the verifier's authority.
+    Unconfined,
 }
 impl std::fmt::Display for TaskError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "coding task: {self:?}")
+        write!(f, "task: {self:?}")
     }
 }
 impl std::error::Error for TaskError {}
@@ -73,6 +77,51 @@ pub async fn run() -> Result<TaskEnd, TaskError> {
     tokio::time::timeout(limit, work)
         .await
         .map_err(|_| TaskError::RuntimeLimit)?
+}
+/// Verifies the result that this container was launched for, once, and submits a signed
+/// report. The report says whether the commands passed; only the controller accepts a
+/// result. `policy` and `executables` come from the container's command.
+pub async fn verify(policy: Digest, executables: Digest) -> Result<(), TaskError> {
+    // Before anything secret exists in this process.
+    let confinement = Confinement::establish().map_err(|_| TaskError::Unconfined)?;
+    let loader = TaskBootstrapLoader::for_current_task().await?;
+    let endpoint = ControllerEndpoint::parse(loader.controller())?;
+    let credential = loader.wait_verifier(&SystemClock).await?;
+    let now = SystemClock.now().map_err(|_| TaskError::Clock)?;
+    let limit = u64::try_from(credential.expires_at() - now).map_err(|_| TaskError::Clock)?;
+    let client = credential.into_client(endpoint)?;
+    let work = check(
+        client,
+        Path::new(WORKSPACE),
+        (policy, executables),
+        confinement,
+    );
+    // AWS has no limit on the run time of a task, so the task limits itself too.
+    tokio::time::timeout(Duration::from_secs(limit), work)
+        .await
+        .map_err(|_| TaskError::RuntimeLimit)?
+}
+/// Fetches and re-derives everything, runs the pinned commands in a new directory
+/// below `workspace`, and submits one signed report.
+pub(super) async fn check(
+    client: VerifierHttpClient,
+    workspace: &Path,
+    (policy, executables): (Digest, Digest),
+    confinement: Confinement,
+) -> Result<(), TaskError> {
+    let now = || SystemClock.now().map_err(|_| TaskError::Clock);
+    let inputs = client.inputs(now()?).await?;
+    let host = RemoteExecution::launched(
+        workspace.join("tree"),
+        &inputs,
+        policy,
+        executables,
+        confinement,
+        now()?,
+    )?;
+    let report = client.execute(&inputs, host).await?;
+    client.submit(report).await?;
+    Ok(())
 }
 /// Takes the lease of the sealed work with an authenticated client.
 pub(super) async fn begin(

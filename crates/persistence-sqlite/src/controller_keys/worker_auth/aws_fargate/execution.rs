@@ -41,7 +41,7 @@ use model::{encode, operation_token};
 pub use resources::AttemptResources;
 use sqlx::{Row, SqliteConnection};
 use std::sync::Arc;
-pub use task_loader::{TaskBootstrapLoader, VerifierTaskLoader};
+pub use task_loader::TaskBootstrapLoader;
 /// Provider-neutral lifecycle complement to the existing R08 LaunchAdapter.
 /// Stop is derived from controller state, never worker-supplied authority.
 pub trait ExecutionAdapter: LaunchAdapter {

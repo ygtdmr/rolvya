@@ -52,6 +52,10 @@ getrandom.workspace = true
 rustix.workspace = true
 sqlx.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+seccompiler.workspace = true
+libc.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true

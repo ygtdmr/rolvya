@@ -166,7 +166,7 @@ Fail-closed behavior:
 - A process exit status grants nothing. Acceptance reads the sealed, signed report.
 
 Limitations:
-- **Not sandbox evidence.** The process runs as the same operating-system user on the same host, so it could read files that user can read. `RemoteExecution::from_verified_fargate` and `VerifierTaskLoader::from_verified_fargate` stay closed. In a production build so do launch, delivery and grants.
+- **Not sandbox evidence.** The process runs as the same operating-system user on the same host, so it could read files that user can read. Its commands run [without network and without access to other processes](coding-verifier.md#code-under-verification). In a production build launch, delivery and grants stay closed.
 - If the service stops while a command runs, the verifier process is killed, but the command's own process group is not.
 - The intake now returns five enrollments and needs `/usr/bin/dash`; without it the AWS intake is refused.
 - Failure reasons are not reported per step; the service prints one generic line.

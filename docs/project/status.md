@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Role, secret and task definition per attempt (2026-12-30; branch `feat/verifier-certificate-pin`, not merged)
+## Coding verifier program and image (2026-12-30; branch `feat/verifier-program`, not merged)
+
+Next part toward real workers. **No verifier was launched, and production launch, key delivery and grants stay closed.** Security-relevant.
+
+- `rolvya-coding-verifier` in `apps/worker` is the program of the separate verifier task, and `deploy/verifier` its image. It finds its controller and secret, rebuilds the worker's result, runs the pinned commands and submits a signed report. See [the description](../development/coding-verifier.md).
+- Found and closed: code under verification could read the address of the task role's credentials, fetch the signing key and sign its own report. Commands now run without network and without access to other processes. If that is not possible, the verifier stops before it reads a secret. The offline validation build does the same.
+- Tests that need a network, even a local web server, therefore fail. Images with the tools of real projects do not exist yet.
+- The content of the verifier's secret names its secret and version (format 3). `VerifierTaskLoader` and `RemoteExecution::from_verified_fargate`, which could never succeed, are replaced by the real task side.
+- New dependency `seccompiler` 0.5.0; `libc` 0.2.192 was already in use indirectly. No migration. Spend: none.
+
+## Role, secret and task definition per attempt (2026-12-30; merged in PR #131 at `8947eac`)
 
 Next part toward real workers. **Nothing was created at AWS, and creation, removal and launch stay closed in production.** Security-relevant, approved by the Owner: [ADR 0058](../decisions/0058-resources-per-attempt.md).
 
@@ -12,7 +22,7 @@ Next part toward real workers. **Nothing was created at AWS, and creation, remov
 - Migration `0035`; new dependency `aws-sdk-iam` 1.146.0, and `percent-encoding` 2.3.2, which was already in use indirectly.
 - Not covered: the offline validation build still uses fixed names. Resources of a launch with an unknown outcome stay until someone looks. Spend: none.
 
-## Certificate digest for the separate verifier (2026-12-30; branch `feat/verifier-certificate-pin`, not merged)
+## Certificate digest for the separate verifier (2026-12-30; merged in PR #131 at `8947eac`)
 
 Applies [ADR 0057](../decisions/0057-worker-listener.md) to the verifier. **Production launch stays closed, and no verifier has run at AWS.**
 
