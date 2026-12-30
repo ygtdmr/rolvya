@@ -26,7 +26,10 @@
         "iam:ListAttachedRolePolicies",
         "iam:ListRolePolicies"
       ],
-      "Resource": "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*"
+      "Resource": [
+        "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*",
+        "arn:aws:iam::*:role/rolvya-attempt-*"
+      ]
     },
     {
       "Sid": "TagAttemptRoles",

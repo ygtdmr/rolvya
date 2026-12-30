@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BudgetFailure } from "../api/budget";
 import type { PlanConversation, PlanConversations } from "../api/plan";
 import { humanSession } from "../auth/session";
@@ -54,12 +54,21 @@ export function Conversations(props: {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<MessageKey | null>(null);
+  // Only the newest question may answer, and only while its project is still shown.
+  const asked = useRef(0);
+  const visible = useRef<string | null>(null);
   const reload = useCallback(async () => {
+    if (visible.current !== project) return;
+    const mine = ++asked.current;
+    const outdated = () =>
+      mine !== asked.current || visible.current !== project;
     try {
       const list = await humanSession.planConversations(project);
+      if (outdated()) return;
       setLoad({ phase: "ready", list });
       onLoaded?.(list);
     } catch (error) {
+      if (outdated()) return;
       setLoad(
         error instanceof BudgetFailure && error.status === 403
           ? { phase: "forbidden" }
@@ -68,8 +77,12 @@ export function Conversations(props: {
     }
   }, [project, onLoaded]);
   useEffect(() => {
+    visible.current = project;
     void reload();
-  }, [reload, revision]);
+    return () => {
+      visible.current = null;
+    };
+  }, [project, reload, revision]);
   const act = async (
     c: PlanConversation,
     run: () => Promise<void>,

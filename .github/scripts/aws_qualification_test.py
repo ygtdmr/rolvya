@@ -13,6 +13,8 @@ ACCOUNT = '123456789012'
 DIGEST = 'sha256:' + 'a' * 64
 CONTROLLER, CERTIFICATE = '[2001:db8:1::7]:8444', 'c' * 64
 WORKER_CONTROLLER = json.loads((FOLDER.parent / 'aws-worker/controller-policy.json').read_text())['Statement']
+OPERATOR = json.loads((FOLDER / 'operator-policy.json').read_text())['Statement']
+LIMIT = json.loads((FOLDER / 'permissions-boundary.json').read_text())['Statement']
 
 
 class Template(unittest.TestCase):
@@ -158,6 +160,14 @@ class FakeAws:
                       'list-role-policies', 'list-attached-role-policies'):
             name = value('--role-name')
             if name not in self.roles:
+                # AWS does not know the path of a missing role and checks the right for the bare name.
+                policy = WORKER_CONTROLLER if by_product else OPERATOR
+                word = 'iam:' + ''.join(w.capitalize() for w in action.split('-'))
+                bare = f'arn:aws:iam::{self.account}:role/{name}'
+                for statements in (policy, LIMIT):
+                    if not any(s['Effect'] == 'Allow' and any(fnmatchcase(word, a) for a in listed(s['Action']))
+                               and any(fnmatchcase(bare, r) for r in listed(s['Resource'])) for s in statements):
+                        raise qualify.Refused('AccessDenied')
                 raise missing
             if action == 'get-role':
                 return {'Role': self.roles[name]}
