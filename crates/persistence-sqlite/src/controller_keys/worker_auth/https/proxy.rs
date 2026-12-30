@@ -298,7 +298,7 @@ impl ProxyPermit<'_> {
         Ok(())
     }
 }
-fn adapter(w: &CodingWork) -> Result<Adapter, ErrorCode> {
+pub(super) fn adapter(w: &CodingWork) -> Result<Adapter, ErrorCode> {
     let m = w
         .model_account
         .as_ref()

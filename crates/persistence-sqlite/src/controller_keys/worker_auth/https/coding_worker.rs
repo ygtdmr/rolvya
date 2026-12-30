@@ -3,7 +3,10 @@
 use super::client::{ClientError, WorkerHttpClient};
 use crate::controller_keys::github_app::PinnedSource;
 use crate::orchestration::coding::{work::CodingWork, *};
-use rolvya_domain::{ids::MessageId, worker::*};
+use rolvya_domain::{
+    ids::{CapabilityRef, MessageId},
+    worker::*,
+};
 
 pub struct CodingWorker {
     client: WorkerHttpClient,
@@ -11,6 +14,24 @@ pub struct CodingWorker {
     source: PinnedSource,
     sequence: u64,
     stopped: bool,
+}
+/// What the launched task may use: the model settings of its sealed work and the size
+/// of its own container. The controller compares this with its launch record.
+pub(in crate::controller_keys::worker_auth) fn capabilities(
+    work: &CodingWork,
+    e: &super::super::aws_fargate::ExpectedExecution,
+) -> Result<DeclaredCapabilities, ClientError> {
+    Ok(DeclaredCapabilities {
+        models: vec![work.profile.model.clone()],
+        efforts: vec![work.profile.effort],
+        access_modes: vec![work.profile.access_mode],
+        cpu_millis: e.workload.cpu_units * 1000 / 1024,
+        memory_mib: e.workload.memory_mib,
+        evidence: Some(
+            CapabilityRef::new(format!("aws-approved-{}", &e.operation_token[..32]))
+                .map_err(|_| ClientError::Protocol)?,
+        ),
+    })
 }
 impl CodingWorker {
     pub async fn proxy_request(
@@ -119,6 +140,18 @@ impl CodingWorker {
             ));
         }
         self.send(WorkerBody::Heartbeat {}, None).await?;
+        Ok(())
+    }
+    /// Reports that this attempt has no result. The controller decides what follows.
+    pub async fn fail(&mut self, class: FailureClass) -> Result<(), ClientError> {
+        self.send(
+            WorkerBody::SubmitResult {
+                outcome: ExecutionOutcome::Failed { class },
+            },
+            None,
+        )
+        .await?;
+        self.stopped = true;
         Ok(())
     }
     pub async fn submit(

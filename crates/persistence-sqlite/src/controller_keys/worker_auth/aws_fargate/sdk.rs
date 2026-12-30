@@ -17,12 +17,33 @@ use std::{fmt, time::Duration};
 use zeroize::Zeroizing;
 
 const MAX_AWS_BODY: usize = 512 * 1024;
+/// The one Secrets Manager resource that a connector may reach.
+#[derive(Clone)]
+pub(super) enum Protected {
+    Delivery(Box<ProtectedDelivery>),
+    /// Reading the current value of exactly this secret, and nothing else.
+    FirstRead(SecretArn),
+}
+impl Protected {
+    fn host(&self) -> String {
+        let secret = match self {
+            Self::Delivery(p) => &p.secret,
+            Self::FirstRead(secret) => secret,
+        };
+        format!(
+            "secretsmanager.{}.{}",
+            secret.region(),
+            secret.partition().dns_suffix()
+        )
+    }
+}
 #[derive(Clone)]
 pub(super) struct ReadOnlyHttps {
     http: reqwest::Client,
-    ecs: String,
-    sts: String,
-    protected: Option<ProtectedDelivery>,
+    /// Absent in a task, which may not ask about itself or its launch.
+    ecs: Option<String>,
+    sts: Option<String>,
+    protected: Option<Protected>,
 }
 impl fmt::Debug for ReadOnlyHttps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -33,9 +54,9 @@ fn connector_error() -> ConnectorError {
     ConnectorError::user(Box::new(E::InvalidInput))
 }
 impl ReadOnlyHttps {
-    pub(super) fn new(w: &FargateWorkload) -> Result<Self, E> {
+    fn transport() -> Result<reqwest::Client, E> {
         let tls = tls::client().map_err(|_| E::Transient)?;
-        let http = reqwest::Client::builder()
+        reqwest::Client::builder()
             .tls_backend_preconfigured(tls.as_ref().clone())
             .https_only(true)
             .http1_only()
@@ -46,20 +67,29 @@ impl ReadOnlyHttps {
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| E::Transient)?;
+            .map_err(|_| E::Transient)
+    }
+    pub(super) fn new(w: &FargateWorkload) -> Result<Self, E> {
+        let host = |service: &str| {
+            format!(
+                "{service}.{}.{}",
+                w.cluster.region(),
+                w.cluster.partition().dns_suffix()
+            )
+        };
         Ok(Self {
-            http,
+            http: Self::transport()?,
             protected: None,
-            ecs: format!(
-                "ecs.{}.{}",
-                w.cluster.region(),
-                w.cluster.partition().dns_suffix()
-            ),
-            sts: format!(
-                "sts.{}.{}",
-                w.cluster.region(),
-                w.cluster.partition().dns_suffix()
-            ),
+            ecs: Some(host("ecs")),
+            sts: Some(host("sts")),
+        })
+    }
+    pub(super) fn for_first_read(secret: &SecretArn) -> Result<Self, E> {
+        Ok(Self {
+            http: Self::transport()?,
+            protected: Some(Protected::FirstRead(secret.clone())),
+            ecs: None,
+            sts: None,
         })
     }
     pub(super) fn for_secret(w: &FargateWorkload, p: &ProtectedDelivery) -> Result<Self, E> {
@@ -68,7 +98,7 @@ impl ReadOnlyHttps {
             return Err(E::ScopeMismatch);
         }
         let mut c = Self::new(w)?;
-        c.protected = Some(p.clone());
+        c.protected = Some(Protected::Delivery(Box::new(p.clone())));
         Ok(c)
     }
     fn check(&self, request: &http::Request<SdkBody>) -> Result<url::Url, E> {
@@ -94,7 +124,7 @@ impl ReadOnlyHttps {
             return Err(E::InvalidInput);
         }
         match uri.host_str() {
-            Some(h) if h == self.ecs => {
+            Some(h) if self.ecs.as_deref() == Some(h) => {
                 match request
                     .headers()
                     .get("x-amz-target")
@@ -107,7 +137,7 @@ impl ReadOnlyHttps {
                     _ => return Err(E::LiveLaunchDisabled),
                 }
             }
-            Some(h) if h == self.sts => {
+            Some(h) if self.sts.as_deref() == Some(h) => {
                 let entries: Vec<_> = url::form_urlencoded::parse(body).collect();
                 if entries.len() != 2 {
                     return Err(E::LiveLaunchDisabled);
@@ -120,17 +150,9 @@ impl ReadOnlyHttps {
                     return Err(E::LiveLaunchDisabled);
                 }
             }
-            Some(h)
-                if self.protected.as_ref().is_some_and(|p| {
-                    h == format!(
-                        "secretsmanager.{}.{}",
-                        p.secret.region(),
-                        p.secret.partition().dns_suffix()
-                    )
-                }) =>
-            {
+            Some(h) if self.protected.as_ref().is_some_and(|p| h == p.host()) => {
                 let p = self.protected.as_ref().ok_or(E::SecureDeliveryUnverified)?;
-                super::secrets_sdk::check_request(p, request)?;
+                super::secrets_sdk::check_protected(p, request)?;
             }
             _ => return Err(E::ScopeMismatch),
         }

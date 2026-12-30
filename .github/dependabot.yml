@@ -57,7 +57,7 @@ updates:
 
   # The base images, pinned by digest.
   - package-ecosystem: docker
-    directories: [/deploy/container, /deploy/aws-qualification]
+    directories: [/deploy/container, /deploy/aws-qualification, /deploy/worker]
     # The Rust version is set in rust-toolchain.toml; only its digest may change here.
     ignore:
       - dependency-name: rust

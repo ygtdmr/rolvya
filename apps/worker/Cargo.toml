@@ -1,0 +1,21 @@
+[package]
+name = "rolvya-worker"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Runs only inside a launched worker task (deploy/worker). It is not part of the
+# controller distribution.
+[[bin]]
+name = "rolvya-coding-worker"
+path = "src/main.rs"
+
+[dependencies]
+rolvya-persistence-sqlite = { path = "../../crates/persistence-sqlite" }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -4,7 +4,7 @@ S2-06D extends the [protected bootstrap](aws-fargate-bootstrap-possession.md) li
 
 ## Implemented boundary
 
-`controller_keys::worker_auth::aws_fargate::execution` provides `FargateExecution`, the existing R08 `LaunchAdapter` implementation and its provider-neutral `ExecutionAdapter` stop/cleanup complement. `LaunchRequest`, `BootstrapAllocation`, `ExposureEnvelope`, `ExecutionStatus` and `TaskBootstrapLoader` are nonsecret contracts. No public success authority, production activation switch, ambient AWS profile or raw credential getter exists.
+`controller_keys::worker_auth::aws_fargate::execution` provides `FargateExecution`, the existing R08 `LaunchAdapter` implementation and its provider-neutral `ExecutionAdapter` stop/cleanup complement. `LaunchRequest`, `BootstrapAllocation`, `ExposureEnvelope`, `ExecutionStatus` and `TaskBootstrapLoader` are nonsecret contracts (the latter is now the task side of the [worker program](coding-worker.md)). No public success authority, production activation switch, ambient AWS profile or raw credential getter exists.
 
 Preparation rechecks the R08 command, frozen executable leaf, R06 admission/fence, current S2-05 account eligibility, registered AWS workload and exact four-category reservation. An immutable MAC-authenticated request precedes any SDK call. A separate short launch deadline never extends the live 90-second lease; the bounded execution horizon permits independently authorized heartbeat and credential renewal. Original timestamps survive preparation replay.
 

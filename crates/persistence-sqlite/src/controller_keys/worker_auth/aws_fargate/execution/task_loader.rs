@@ -60,7 +60,7 @@ impl TaskRoleSource {
         }
         let path = std::env::var("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
             .map_err(|_| E::UnverifiedControllerAuthority)?;
-        validate_path(&path)?;
+        validate_path(&path, CREDENTIALS)?;
         Ok(Self { path })
     }
     async fn credentials(
@@ -87,10 +87,10 @@ impl TaskRoleSource {
             .map_err(|_| E::UnverifiedControllerAuthority)
     }
 }
-fn validate_path(path: &str) -> Result<(), E> {
-    let id = path
-        .strip_prefix("/v2/credentials/")
-        .ok_or(E::ScopeMismatch)?;
+const CREDENTIALS: &str = "/v2/credentials/";
+const CONTAINER: &str = "/v4/";
+fn validate_path(path: &str, prefix: &str) -> Result<(), E> {
+    let id = path.strip_prefix(prefix).ok_or(E::ScopeMismatch)?;
     if id.is_empty()
         || id.len() > 128
         || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -111,7 +111,14 @@ impl std::fmt::Debug for MetadataOnly {
 }
 impl MetadataOnly {
     fn new(path: String) -> Result<Self, E> {
-        validate_path(&path)?;
+        Self::open(path, CREDENTIALS)
+    }
+    /// The task's own container description; the same address, without credentials.
+    fn container(path: String) -> Result<Self, E> {
+        Self::open(path, CONTAINER)
+    }
+    fn open(path: String, prefix: &str) -> Result<Self, E> {
+        validate_path(&path, prefix)?;
         let tls =
             crate::controller_keys::worker_auth::https::tls::client().map_err(|_| E::Transient)?;
         Ok(Self {
@@ -144,6 +151,27 @@ impl MetadataOnly {
         }
         Ok(url)
     }
+    async fn get(&self) -> Result<Zeroizing<Vec<u8>>, E> {
+        let request = http::Request::builder()
+            .uri(format!("http://169.254.170.2{}", self.path))
+            .body(SdkBody::empty())
+            .map_err(|_| E::InvalidInput)?;
+        self.send(self.check(&request)?).await
+    }
+    async fn send(&self, uri: url::Url) -> Result<Zeroizing<Vec<u8>>, E> {
+        let mut response = self.http.get(uri).send().await.map_err(|_| E::Transient)?;
+        if response.status() != 200 || response.content_length().is_some_and(|v| v > 16384) {
+            return Err(E::ResourceLimit);
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        while let Some(part) = response.chunk().await.map_err(|_| E::Transient)? {
+            if bytes.len() + part.len() > 16384 {
+                return Err(E::ResourceLimit);
+            }
+            bytes.extend_from_slice(&part)
+        }
+        Ok(bytes)
+    }
 }
 impl HttpConnector for MetadataOnly {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
@@ -151,17 +179,7 @@ impl HttpConnector for MetadataOnly {
         HttpConnectorFuture::new(async move {
             let r = request.try_into_http1x().map_err(|_| failure())?;
             let uri = c.check(&r).map_err(|_| failure())?;
-            let mut response = c.http.get(uri).send().await.map_err(|_| failure())?;
-            if response.status() != 200 || response.content_length().is_some_and(|v| v > 16384) {
-                return Err(failure());
-            }
-            let mut bytes = Zeroizing::new(Vec::new());
-            while let Some(part) = response.chunk().await.map_err(|_| failure())? {
-                if bytes.len() + part.len() > 16384 {
-                    return Err(failure());
-                }
-                bytes.extend_from_slice(&part)
-            }
+            let bytes = c.send(uri).await.map_err(|_| failure())?;
             HttpResponse::try_from(
                 http::Response::builder()
                     .status(200)
@@ -177,32 +195,98 @@ impl HttpConnector for MetadataOnly {
 fn failure() -> ConnectorError {
     ConnectorError::user(Box::new(E::UnverifiedControllerAuthority))
 }
-/// Private capability: current effective IAM/task confinement has no production
-/// verifier yet. No public request/DTO can construct or install this authority.
+/// Labels of the container in its task definition. They are addresses, not proof.
+const CONTROLLER_LABEL: &str = "rolvya.controller";
+const SECRET_LABEL: &str = "rolvya.bootstrap-secret";
+const TASK_LABEL: &str = "com.amazonaws.ecs.task-arn";
+/// Longer than the controller's launch and delivery window of 90 s would be useless.
+const DELIVERY_LIMIT: Duration = Duration::from_secs(90);
+const DELIVERY_INTERVAL: Duration = Duration::from_secs(2);
+/// What a started task needs to find its controller and its one-use secret. Everything
+/// here is public and grants nothing: the controller checks the proof, the task and its
+/// own launch record, and its production delivery gate stays closed.
 pub struct TaskBootstrapLoader {
-    plan: ProtectedDelivery,
     source: TaskRoleSource,
+    task: TaskArn,
+    secret: SecretArn,
+    controller: String,
 }
 impl TaskBootstrapLoader {
-    pub fn for_current_task(plan: &ProtectedDelivery) -> Result<Self, E> {
-        plan.validate()?;
-        let _ = TaskRoleSource::capture()?;
-        // Offline implementation cannot verify effective real-task IAM confinement.
-        Err(E::SecureDeliveryUnverified)
+    pub async fn for_current_task() -> Result<Self, E> {
+        let source = TaskRoleSource::capture()?;
+        let uri = std::env::var("ECS_CONTAINER_METADATA_URI_V4").map_err(|_| E::TaskNotVisible)?;
+        let path = uri
+            .strip_prefix("http://169.254.170.2")
+            .ok_or(E::ScopeMismatch)?;
+        let document = MetadataOnly::container(path.to_owned())?.get().await?;
+        Self::parse(source, &document)
     }
-    /// One bounded retrieval of the exact secret VERSION. ResourceNotFound is a
-    /// retryable startup observation, never fallback to AWSCURRENT/account/profile.
-    pub async fn fetch_once(&self, now: i64) -> Result<DeliveredPossession, E> {
-        self.plan.validate()?;
-        if now >= self.plan.expires_at {
-            return Err(E::ExpiredEvidence);
+    fn parse(source: TaskRoleSource, container: &[u8]) -> Result<Self, E> {
+        #[derive(serde::Deserialize)]
+        struct Container {
+            #[serde(rename = "Labels")]
+            labels: std::collections::BTreeMap<String, String>,
         }
+        let Container { labels } =
+            serde_json::from_slice(container).map_err(|_| E::TaskNotVisible)?;
+        let label = |name: &str| labels.get(name).ok_or(E::UnconfiguredAccount);
+        let task = TaskArn::parse(label(TASK_LABEL)?)?;
+        let secret = SecretArn::parse(label(SECRET_LABEL)?)?;
+        if secret.partition() != task.partition()
+            || secret.account() != task.account()
+            || secret.region() != task.region()
+        {
+            return Err(E::ScopeMismatch);
+        }
+        Ok(Self {
+            source,
+            task,
+            secret,
+            controller: label(CONTROLLER_LABEL)?.clone(),
+        })
+    }
+    pub fn controller(&self) -> &str {
+        &self.controller
+    }
+    /// The controller can deliver only after it knows the task, so the secret is
+    /// normally still empty at the first read. A value that names another task, secret
+    /// or version ends the wait at once.
+    pub async fn wait(
+        &self,
+        clock: &impl crate::admission::Clock,
+    ) -> Result<DeliveredPossession, E> {
+        let end = tokio::time::Instant::now() + DELIVERY_LIMIT;
+        loop {
+            let now = clock.now().map_err(|_| E::InvalidInput)?;
+            let error = match self.read(now).await {
+                Err(
+                    e @ (E::Transient
+                    | E::Throttled
+                    | E::ExpiredEvidence
+                    | E::UnverifiedControllerAuthority),
+                ) => e,
+                other => return other,
+            };
+            if tokio::time::Instant::now() + DELIVERY_INTERVAL >= end {
+                return Err(error);
+            }
+            tokio::time::sleep(DELIVERY_INTERVAL).await;
+        }
+    }
+    async fn read(&self, now: i64) -> Result<DeliveredPossession, E> {
         let connector = SharedHttpConnector::new(MetadataOnly::new(self.source.path.clone())?);
-        let http = http_client_fn(move |_, _| connector.clone());
-        let credentials = self.source.credentials(http).await?;
-        super::super::secrets_sdk::SecretSdk::new(&self.plan, credentials)?
-            .fetch(now)
-            .await
+        let credentials = self
+            .source
+            .credentials(http_client_fn(move |_, _| connector.clone()))
+            .await?;
+        super::super::secrets_sdk::first_read(
+            &self.secret,
+            &self.task,
+            credentials,
+            super::super::secrets_sdk::first_read_http(&self.secret)?,
+            now,
+        )
+        .await
     }
 }
 #[cfg(test)]
@@ -216,7 +300,7 @@ mod tests {
             "/v2/credentials/id?x=y",
             "https://attacker.invalid/x",
         ] {
-            assert!(validate_path(path).is_err())
+            assert!(validate_path(path, CREDENTIALS).is_err())
         }
         let c = MetadataOnly::new("/v2/credentials/fixture".into()).unwrap();
         for uri in [
@@ -236,6 +320,56 @@ mod tests {
             .body(SdkBody::empty())
             .unwrap();
         assert!(c.check(&req).is_ok());
+    }
+    const TASK: &str =
+        "arn:aws:ecs:eu-central-1:123456789012:task/rolvya/0123456789abcdef0123456789abcdef";
+    const SECRET: &str =
+        "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rolvya/bootstrap/attempt-a-AbCdEf";
+    fn container(labels: serde_json::Value) -> Result<TaskBootstrapLoader, E> {
+        let source = TaskRoleSource {
+            path: "/v2/credentials/fixture".into(),
+        };
+        let document = serde_json::json!({"DockerId":"x","Name":"worker","Labels":labels});
+        TaskBootstrapLoader::parse(source, document.to_string().as_bytes())
+    }
+    #[test]
+    fn a_task_finds_its_controller_and_its_own_secret_in_its_labels() {
+        let labels = serde_json::json!({
+            "com.amazonaws.ecs.task-arn": TASK,
+            "com.amazonaws.ecs.container-name": "worker",
+            "rolvya.controller": "https://controller.example/",
+            "rolvya.bootstrap-secret": SECRET,
+        });
+        let found = container(labels.clone()).unwrap();
+        assert_eq!(found.controller(), "https://controller.example/");
+        assert_eq!(found.task.as_str(), TASK);
+        assert_eq!(found.secret.as_str(), SECRET);
+        for name in [TASK_LABEL, SECRET_LABEL, CONTROLLER_LABEL] {
+            let mut missing = labels.clone();
+            missing.as_object_mut().unwrap().remove(name);
+            assert!(container(missing).is_err(), "{name}");
+        }
+        for (from, to) in [
+            ("eu-central-1", "eu-west-1"),
+            ("123456789012", "210987654321"),
+        ] {
+            let mut other = labels.clone();
+            other[SECRET_LABEL] = SECRET.replace(from, to).into();
+            assert!(matches!(container(other), Err(E::ScopeMismatch)));
+        }
+    }
+    #[test]
+    fn the_container_description_has_its_own_exact_address() {
+        assert!(MetadataOnly::container("/v4/0123456789abcdef-0123456789".into()).is_ok());
+        for path in [
+            "/v4/",
+            "/v4/x/task",
+            "/v2/credentials/x",
+            "/v4/x?y",
+            ".invalid/v4/x",
+        ] {
+            assert!(MetadataOnly::container(path.into()).is_err(), "{path}");
+        }
     }
     #[tokio::test]
     async fn official_ecs_provider_child() {

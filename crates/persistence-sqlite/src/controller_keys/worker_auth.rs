@@ -24,6 +24,7 @@ pub mod https;
 #[cfg(feature = "offline-validation")]
 pub(crate) mod offline;
 mod revocation;
+pub mod task;
 pub use revocation::{WorkerRevocation, WorkerRevocationReceipt};
 #[cfg(test)]
 mod tests;

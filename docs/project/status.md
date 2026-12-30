@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## AWS isolation test passed (2026-12-30; branch `fix/aws-qualification-dns`, not merged)
+## Coding worker program and image (2026-12-30; branch `feat/worker-program`, not merged)
+
+Next part toward real workers after [#58](https://github.com/ygtdmr/rolvya/issues/58). **Nothing was launched, and production launch and the model proxy stay closed.**
+
+- `apps/worker` is the program inside a worker task, and `deploy/worker` its image. It finds its controller and one-use secret, proves itself, takes the lease, edits through the controller's model proxy and submits an untrusted result or a failure. See [the description](../development/coding-worker.md).
+- Approved by the Owner on 2026-12-30: the first read of the one-use secret asks for the current value, and the task checks that the value names exactly this secret, version and task. Two labels of the task definition carry the addresses; the controller does not check them yet.
+- `TaskBootstrapLoader`, which could never succeed, is now the real task side. The controller's gates are unchanged. No migration and no new dependency.
+- Tested offline against the real worker HTTPS server and in a local container. Not run at AWS and not with a real model.
+- Still missing: a worker listener in the installed controller and a direct path to it, and the setup of role, secret and task definition per attempt. Spend: none.
+
+## AWS isolation test passed (2026-12-30; merged in PR #128 at `ae747dc`)
 
 For [#58](https://github.com/ygtdmr/rolvya/issues/58). The Owner approved up to four runs with at most 2 USD in total; two were made. **Production launch stays closed.**
 

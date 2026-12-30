@@ -46,6 +46,30 @@ impl World {
         );
         client.fetch(now).await
     }
+    /// The launched task's own first read: it knows no version and no plan.
+    pub(in crate::controller_keys::worker_auth) async fn first_read_as_role(
+        &self,
+        role: &RoleArn,
+        plan: &ProtectedDelivery,
+        task: &TaskArn,
+        now: i64,
+    ) -> Result<DeliveredPossession, AwsIdentityError> {
+        use aws_smithy_runtime_api::client::http::{SharedHttpConnector, http_client_fn};
+        let c = SharedHttpConnector::new(SecretConnector {
+            world: self.clone(),
+            plan: plan.clone(),
+            role: Some(role.clone()),
+            first: true,
+        });
+        super::super::secrets_sdk::first_read(
+            &plan.secret,
+            task,
+            super::super::sdk::tests::credentials(),
+            http_client_fn(move |_, _| c.clone()),
+            now,
+        )
+        .await
+    }
     pub(in crate::controller_keys::worker_auth) async fn verifier_as_role(
         &self,
         role: &RoleArn,
@@ -69,6 +93,7 @@ impl World {
             world: self.clone(),
             plan: p.clone(),
             role,
+            first: false,
         });
         http_client_fn(move |_, _| c.clone())
     }
@@ -177,6 +202,7 @@ struct SecretConnector {
     world: World,
     plan: ProtectedDelivery,
     role: Option<RoleArn>,
+    first: bool,
 }
 impl std::fmt::Debug for SecretConnector {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -201,7 +227,13 @@ impl aws_smithy_runtime_api::client::http::HttpConnector for SecretConnector {
                     .unwrap()
                     .starts_with("AWS4-HMAC-SHA256 ")
             );
-            super::super::secrets_sdk::check_request(&c.plan, &r).unwrap();
+            use super::super::{sdk::Protected, secrets_sdk::check_protected};
+            let scope = if c.first {
+                Protected::FirstRead(c.plan.secret.clone())
+            } else {
+                Protected::Delivery(Box::new(c.plan.clone()))
+            };
+            check_protected(&scope, &r).unwrap();
             let target = r.headers().get("x-amz-target").unwrap().to_str().unwrap();
             let b: serde_json::Value = serde_json::from_slice(r.body().bytes().unwrap()).unwrap();
             let mut status = 200;
