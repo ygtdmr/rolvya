@@ -546,13 +546,10 @@ async fn fargate_verifier_current_account_revocation_and_tls_replay_deny_pending
         (secret, &*"b".repeat(32), task_arn),
         (secret, version, &other_task),
     ] {
-        assert!(
-            matches!(
-                first(secret, version, task, now),
-                Err(Refused::ScopeMismatch)
-            ),
-            "{secret} {version} {task}"
-        );
+        assert!(matches!(
+            first(secret, version, task, now),
+            Err(Refused::ScopeMismatch)
+        ));
     }
     assert!(matches!(
         first(secret, version, task_arn, expires_at),
