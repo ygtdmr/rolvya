@@ -459,6 +459,7 @@
           {
             "Priority": 100,
             "Action": "ALLOW",
+            "FirewallDomainRedirectionAction": "TRUST_REDIRECTION_DOMAIN",
             "FirewallDomainListId": {
               "Ref": "AllowedNames"
             }

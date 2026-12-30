@@ -2,14 +2,22 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## IAM user for the AWS isolation test (2026-12-29; branch `feat/aws-iam-user`, not merged)
+## First run of the AWS isolation test (2026-12-29; branch `fix/aws-qualification-dns`, not merged)
+
+For [#58](https://github.com/ygtdmr/rolvya/issues/58), approved by the Owner with at most 2 USD. **The run was incomplete and proves nothing about isolation yet.**
+
+- The tasks could not load their image, because the DNS filter of the test blocked the name to which S3 names lead. The probe never started. This change corrects the filter, and the tool now reports why a task did not start.
+- What did work at AWS: the limited user cannot see Lightsail, other users, other regions or secrets; AWS's evaluation refused every forbidden action for the three roles; and everything was deleted, also checked separately.
+- Estimated spend: at most 0.09 USD without tax. The actual charge has not been read yet. A second run needs a new approval.
+
+## IAM user for the AWS isolation test (2026-12-29; merged in PR #127 at `7fcdc20`)
 
 For [#58](https://github.com/ygtdmr/rolvya/issues/58). The Owner decided against a separate member account: the test runs in the existing AWS account as an IAM user with limited rights. This replaces the account limit of PR #126.
 
 - A permissions boundary is the upper limit of the user and of every role that the test creates. It excludes Lightsail, servers, gateways, other users and access keys. The template sets it on all roles, and a role without it cannot be created.
 - The tool stops before it creates anything if its sign-in can see the account's Lightsail servers.
 - Other systems share the account, so a mistake in a policy could reach them. [The runbook](../operations/aws-qualification.md) names this risk and has the setup steps.
-- Tested offline only. No AWS user exists yet. Spend: none.
+- This change was tested offline only. Spend: none.
 
 ## Narrow access for the AWS isolation test (2026-12-29; merged in PR #126 at `bcfe629`; replaced by the section above)
 

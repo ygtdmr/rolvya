@@ -1,6 +1,6 @@
 ---
 title: AWS Fargate isolation test
-status: Tool and template tested offline; no AWS account has been used
+status: First run at AWS stopped before the probe started; everything was deleted
 updated: 2026-12-29
 ---
 # AWS Fargate isolation test
@@ -33,7 +33,7 @@ Not tested: attacks on the Fargate platform itself, traffic between two tasks (t
 
 ## Cost
 
-`python3 deploy/aws-qualification/qualify.py estimate` prints an upper estimate, currently **1.62 USD** without tax. It uses the [public price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonECS/current/eu-central-1/index.json) for Frankfurt of 2026-12-29 and counts the secrets as a full month. A normal run should cost less.
+`python3 deploy/aws-qualification/qualify.py estimate` prints an upper estimate, currently **1.62 USD** without tax. It uses the [public price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonECS/current/eu-central-1/index.json) for Frankfurt of 2026-12-29 and counts the secrets as a full month. A normal run should cost less. The DNS filter is not in the estimate; [its price](https://aws.amazon.com/route53/pricing/) is below one cent for a run.
 
 **AWS does not enforce this amount.** [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) reports hours later and stops nothing in time. The tool therefore limits itself: at most 8 launches, 2 tasks at once, and tasks that end by themselves after 10 minutes. The real risk is a stack that stays: its endpoints cost about 35 USD per month.
 
@@ -50,7 +50,15 @@ Whoever can create roles could give a role more rights than their own. Therefore
 
 Before it creates anything, the tool tries to list the Lightsail servers. It continues only if AWS refuses.
 
-Remaining risks: the user can create networks and tasks of any size within Frankfurt, so the policies do not limit the cost. Neither policy has been used at AWS yet. A missing right can stop the test or its deletion.
+Remaining risks: the user can create networks and tasks of any size within Frankfurt, so the policies do not limit the cost. A missing right can stop the test or its deletion.
+
+## Results
+
+| Date | Commit | Result | Estimated cost |
+| --- | --- | --- | --- |
+| 2026-12-29 | `7fcdc20` | **Incomplete, says nothing about isolation.** The tasks could not load their image: S3 names lead to a shared name of AWS, which the DNS filter blocked. AWS's evaluation of forbidden actions passed for all three roles, the policies of the user worked, and everything was deleted. | At most 0.09 USD |
+
+The filter now [trusts where an allowed name leads](https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_FirewallRule.html). All allowed names belong to AWS; every other name stays blocked.
 
 ## Before the test
 

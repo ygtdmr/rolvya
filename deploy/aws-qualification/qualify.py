@@ -10,6 +10,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -214,6 +215,12 @@ class Qualification:
             self.sleep(5)
         raise Failed('a task left no result')
 
+    @staticmethod
+    def must_have_started(task):
+        if 'startedAt' not in task:
+            reason = re.sub(r'[0-9]{12}', '<account>', task.get('stoppedReason', 'no reason given'))
+            raise Failed(f'a task did not start: {reason[:600]}')
+
     def refused(self, name, expected, *arguments):
         """The controller role must not be able to do this."""
         try:
@@ -242,6 +249,7 @@ class Qualification:
         pair = {name: self.launch(name, f'{self.token}-{name}') for name in ('CheckA', 'CheckB')}
         for name, task in pair.items():
             ended = self.wait(task, 'STOPPED')
+            self.must_have_started(ended)
             line = self.log(name, task)
             wrong = [f for f in line.get('findings', []) if not f['contained']]
             container = ended['containers'][0]
@@ -254,7 +262,9 @@ class Qualification:
         first = self.launch('Hold', f'{self.token}-hold')
         again = self.launch('Hold', f'{self.token}-hold')
         self.record('repeated launch starts nothing new', first == again)
-        if self.wait(first, 'RUNNING')['lastStatus'] != 'RUNNING':
+        held = self.wait(first, 'RUNNING')
+        if held['lastStatus'] != 'RUNNING':
+            self.must_have_started(held)
             raise Failed('the holding task ended early')
         asked = self.clock()
         self.call('ecs', 'stop-task', '--cluster', self.outputs['Cluster'], '--task', first, '--reason', 'test',
