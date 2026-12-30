@@ -1,7 +1,7 @@
 ---
 title: AWS Fargate isolation test
-status: First run at AWS stopped before the probe started; everything was deleted
-updated: 2026-12-29
+status: Passed at AWS on 2026-12-30; everything was deleted
+updated: 2026-12-30
 ---
 # AWS Fargate isolation test
 
@@ -57,8 +57,24 @@ Remaining risks: the user can create networks and tasks of any size within Frank
 | Date | Commit | Result | Estimated cost |
 | --- | --- | --- | --- |
 | 2026-12-29 | `7fcdc20` | **Incomplete, says nothing about isolation.** The tasks could not load their image: S3 names lead to a shared name of AWS, which the DNS filter blocked. AWS's evaluation of forbidden actions passed for all three roles, the policies of the user worked, and everything was deleted. | At most 0.09 USD |
+| 2026-12-30 | `2cd4a50` | **Passed.** Details below. | At most 0.10 USD |
 
-The filter now [trusts where an allowed name leads](https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_FirewallRule.html). All allowed names belong to AWS; every other name stays blocked.
+The commits of the runs are on the branch of the pull request that records them; the squash merge gives them another id.
+
+Second run, two tasks at the same time, each with all 14 findings as required:
+
+- No root, no capabilities, no write to the image. No connection to the internet or the instance metadata address, and no answer for outside names.
+- Each task read its own secret. AWS refused the other task's secret, the expired secret, a change of the own secret and the list of secrets with `AccessDeniedException`, and the public bucket with `AccessDenied`. The container service was unreachable.
+- AWS's evaluation refused every forbidden action for both task roles and the controller's role. The controller's role could not read a task secret or give a task its own role.
+- The tasks ran the exact image digest. A repeated launch request started nothing new.
+- From request to start 15.5 and 22.9 seconds; about 29 and 37 seconds billed. Stopping a running task took 24.9 seconds.
+- Three tasks were started. The whole run took about 9 minutes. Afterwards the tool and separate queries to each service found nothing left.
+
+This shows the isolation of this environment. It does not show that a real worker proves its identity to the controller at AWS: no worker program exists yet. A worker also needs a path to the controller, which this network does not have; the test must then be repeated with that path.
+
+**Actual cost:** on 2026-12-30 AWS showed 0.0033 USD for 2026-12-29, without tax. That is not final, because the hours of the private endpoints were still missing. The final amounts will be added on [#58](https://github.com/ygtdmr/rolvya/issues/58).
+
+After the first run, the filter [trusts where an allowed name leads](https://docs.aws.amazon.com/Route53/latest/APIReference/API_route53resolver_FirewallRule.html). All allowed names belong to AWS; every other name stays blocked.
 
 ## Before the test
 

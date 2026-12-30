@@ -2,13 +2,15 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## First run of the AWS isolation test (2026-12-29; branch `fix/aws-qualification-dns`, not merged)
+## AWS isolation test passed (2026-12-30; branch `fix/aws-qualification-dns`, not merged)
 
-For [#58](https://github.com/ygtdmr/rolvya/issues/58), approved by the Owner with at most 2 USD. **The run was incomplete and proves nothing about isolation yet.**
+For [#58](https://github.com/ygtdmr/rolvya/issues/58). The Owner approved up to four runs with at most 2 USD in total; two were made. **Production launch stays closed.**
 
-- The tasks could not load their image, because the DNS filter of the test blocked the name to which S3 names lead. The probe never started. This change corrects the filter, and the tool now reports why a task did not start.
-- What did work at AWS: the limited user cannot see Lightsail, other users, other regions or secrets; AWS's evaluation refused every forbidden action for the three roles; and everything was deleted, also checked separately.
-- Estimated spend: at most 0.09 USD without tax. The actual charge has not been read yet. A second run needs a new approval.
+- The first run on 2026-12-29 stopped before the probe started: the DNS filter of the test blocked the name to which S3 names lead. This change corrects the filter, and the tool now reports why a task did not start.
+- The second run passed. Two tasks at the same time could not escape in any of the listed ways or read each other's secret; repeated launch, stop, image digest and the limits of the controller's role were as required. [Results and measurements](../operations/aws-qualification.md#results).
+- Everything was deleted after both runs, also checked separately in each service.
+- Not shown: a real worker that proves its identity at AWS, because no worker program exists, and a network path from a worker to the controller.
+- Estimated spend: at most 0.19 USD for both runs, without tax. AWS's figures are not final yet, so #58 stays open until the actual cost is recorded.
 
 ## IAM user for the AWS isolation test (2026-12-29; merged in PR #127 at `7fcdc20`)
 

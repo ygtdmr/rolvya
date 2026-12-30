@@ -95,7 +95,7 @@ Limits: the environment of a CI job is the trust root, as for **Required checks*
 | Owner approvals | Existing action-bound Owner authority remains mandatory; prefix enrollment cannot grant project or budget authority. RC-03 adds first plan activation as an exact Owner action and closes the legacy `owner_actor` plan path for human-bound projects. The browser cannot record an initial budget ceiling (`expectedVersion` 0 is refused). |
 | Financial hard budget | Existing integer ledger and holds remain authoritative; no new billable gate opens. |
 | Multi-account provider authority | Separate API/CLI connections remain; genuine account-specific permissions and hosted CLI eligibility remain absent. |
-| AWS isolation | Static/SDK fixtures do not establish effective IAM/network/runtime containment. An [isolation test](../operations/aws-qualification.md) is prepared; it has not run at AWS. |
+| AWS isolation | Static/SDK fixtures do not establish effective IAM/network/runtime containment. An [isolation test](../operations/aws-qualification.md#results) with a probe passed at AWS on 2026-12-30. A real worker, its identity proof and its path to the controller remain absent. |
 | External charging bounds | Provider stopping/billing evidence remains absent; estimates are not enforceable bounds. |
 | Restore/reconciliation | Actual encrypted prefix restore retains a permanent hold; external state is never assumed rolled back. |
 | Email delivery | Synthetic signed delivery fixtures and the offline journey's loopback receiver are not genuine operational delivery or an identity issuer. |
