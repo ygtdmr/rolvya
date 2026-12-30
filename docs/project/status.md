@@ -2,14 +2,24 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## IAM user for the AWS isolation test (2026-12-29; branch `feat/aws-iam-user`, not merged)
+## AWS isolation test passed (2026-12-30; branch `fix/aws-qualification-dns`, not merged)
+
+For [#58](https://github.com/ygtdmr/rolvya/issues/58). The Owner approved up to four runs with at most 2 USD in total; two were made. **Production launch stays closed.**
+
+- The first run on 2026-12-29 stopped before the probe started: the DNS filter of the test blocked the name to which S3 names lead. This change corrects the filter, and the tool now reports why a task did not start.
+- The second run passed. Two tasks at the same time could not escape in any of the listed ways or read each other's secret; repeated launch, stop, image digest and the limits of the controller's role were as required. [Results and measurements](../operations/aws-qualification.md#results).
+- Everything was deleted after both runs, also checked separately in each service.
+- Not shown: a real worker that proves its identity at AWS, because no worker program exists, and a network path from a worker to the controller.
+- Estimated spend: at most 0.19 USD for both runs, without tax. AWS's figures are not final yet, so #58 stays open until the actual cost is recorded.
+
+## IAM user for the AWS isolation test (2026-12-29; merged in PR #127 at `7fcdc20`)
 
 For [#58](https://github.com/ygtdmr/rolvya/issues/58). The Owner decided against a separate member account: the test runs in the existing AWS account as an IAM user with limited rights. This replaces the account limit of PR #126.
 
 - A permissions boundary is the upper limit of the user and of every role that the test creates. It excludes Lightsail, servers, gateways, other users and access keys. The template sets it on all roles, and a role without it cannot be created.
 - The tool stops before it creates anything if its sign-in can see the account's Lightsail servers.
 - Other systems share the account, so a mistake in a policy could reach them. [The runbook](../operations/aws-qualification.md) names this risk and has the setup steps.
-- Tested offline only. No AWS user exists yet. Spend: none.
+- This change was tested offline only. Spend: none.
 
 ## Narrow access for the AWS isolation test (2026-12-29; merged in PR #126 at `bcfe629`; replaced by the section above)
 

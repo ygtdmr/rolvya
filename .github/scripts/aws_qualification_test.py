@@ -31,7 +31,14 @@ class Template(unittest.TestCase):
         egress = self.of('AWS::EC2::SecurityGroupEgress')
         self.assertEqual([r['DestinationSecurityGroupId'] for r in egress.values()], [{'Ref': 'EndpointGroup'}])
         rules = self.of('AWS::Route53Resolver::FirewallRuleGroup')['NameRules']['FirewallRules']
-        self.assertEqual([r['Action'] for r in sorted(rules, key=lambda r: r['Priority'])], ['ALLOW', 'BLOCK'])
+        allow, block = sorted(rules, key=lambda r: r['Priority'])
+        self.assertEqual((allow['Action'], block['Action']), ('ALLOW', 'BLOCK'))
+        # S3 names lead to a shared name of AWS. Without this, tasks cannot load their image.
+        self.assertEqual(allow['FirewallDomainRedirectionAction'], 'TRUST_REDIRECTION_DOMAIN')
+        self.assertNotIn('FirewallDomainRedirectionAction', block)
+        names = self.of('AWS::Route53Resolver::FirewallDomainList')
+        self.assertTrue(all(name.endswith('.eu-central-1.amazonaws.com') for name in names['AllowedNames']['Domains']))
+        self.assertEqual(names['AllNames']['Domains'], ['*'])
 
     def test_endpoints_serve_only_this_account_and_image_layers(self):
         endpoints = self.of('AWS::EC2::VPCEndpoint')
@@ -86,8 +93,8 @@ class Template(unittest.TestCase):
 class FakeAws:
     """Answers like AWS for one account; remembers what exists."""
 
-    def __init__(self, account=ACCOUNT, arn='assumed-role/admin/me', leak=None, broken=None, wide=False):
-        self.wide = wide
+    def __init__(self, account=ACCOUNT, arn='assumed-role/admin/me', leak=None, broken=None, wide=False, stuck=None):
+        self.wide, self.stuck = wide, stuck
         self.account, self.arn, self.leak, self.broken = account, arn, leak, broken
         self.stack, self.tasks, self.tokens, self.calls, self.operator = False, {}, {}, [], set()
 
@@ -129,8 +136,11 @@ class FakeAws:
             return {'tasks': [{'taskArn': arn}], 'failures': []}
         if action == 'stop-task':
             self.tasks[value('--task')] = 'STOPPED'
+        if action == 'describe-tasks' and self.stuck:
+            return {'tasks': [{'lastStatus': 'STOPPED', 'stopCode': 'TaskFailedToStart', 'stoppedReason': self.stuck}]}
         if action == 'describe-tasks':
             return {'tasks': [{'lastStatus': self.tasks[value('--tasks')], 'stopCode': 'UserInitiated',
+                               'startedAt': '2026-12-29T12:00:00+00:00',
                                'containers': [{'exitCode': 0, 'imageDigest': DIGEST}]}]}
         if action == 'list-tasks':
             return {'taskArns': [a for a, s in self.tasks.items() if s == value('--desired-status')]}
@@ -240,6 +250,14 @@ class Runner(unittest.TestCase):
         fake = FakeAws(leak='5')
         _, report = self.run_with(fake)
         self.assertFalse(report['passed'])
+        self.assertFalse(fake.stack)
+
+    def test_a_task_that_cannot_start_is_explained_without_the_account(self):
+        fake = FakeAws(stuck=f'CannotPullContainerError: {ACCOUNT}.dkr.ecr: no such host')
+        _, report = self.run_with(fake)
+        self.assertFalse(report['passed'])
+        self.assertIn('no such host', report['problem'])
+        self.assertNotIn(ACCOUNT, json.dumps(report))
         self.assertFalse(fake.stack)
 
     def test_every_interruption_still_deletes_everything(self):
