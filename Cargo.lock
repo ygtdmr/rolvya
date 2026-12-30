@@ -1828,12 +1828,15 @@ dependencies = [
  "aws-credential-types",
  "aws-sigv4",
  "aws-smithy-runtime-api",
+ "rcgen",
  "reqwest",
  "rustix",
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
+ "tokio-rustls",
  "webpki-roots",
 ]
 

@@ -1,12 +1,12 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Rolvya PROD-05: short-lived Fargate isolation test. Delete the stack after the test.",
+  "Description": "Rolvya: short-lived Fargate test with a path to one controller. Delete the stack after the test.",
   "Parameters": {
     "ImageDigest": {
       "Type": "String",
       "Default": "",
       "AllowedPattern": "^$|^sha256:[0-9a-f]{64}$",
-      "Description": "Empty creates only the image repository"
+      "Description": "Empty creates only the image repository and the network without any way out, both free"
     },
     "ExpiresAt": {
       "Type": "String",
@@ -17,6 +17,24 @@
       "Type": "String",
       "AllowedPattern": "^pl-[0-9a-f]+$",
       "Description": "AWS-managed prefix list of S3 in this region"
+    },
+    "ControllerAddress": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^[0-9a-f:]{3,39}$",
+      "Description": "IPv6 address of the worker listener, the only outside address that tasks reach"
+    },
+    "ControllerPort": {
+      "Type": "Number",
+      "Default": 8444,
+      "MinValue": 1024,
+      "MaxValue": 65535
+    },
+    "CertificateDigest": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^[0-9a-f]{64}$",
+      "Description": "SHA-256 of the certificate of the worker listener"
     }
   },
   "Conditions": {
@@ -67,7 +85,6 @@
     },
     "Vpc": {
       "Type": "AWS::EC2::VPC",
-      "Condition": "Ready",
       "Properties": {
         "CidrBlock": "10.90.0.0/24",
         "EnableDnsSupport": true,
@@ -80,9 +97,17 @@
         ]
       }
     },
+    "VpcAddresses": {
+      "Type": "AWS::EC2::VPCCidrBlock",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "AmazonProvidedIpv6CidrBlock": true
+      }
+    },
     "Subnet": {
       "Type": "AWS::EC2::Subnet",
-      "Condition": "Ready",
       "Properties": {
         "VpcId": {
           "Ref": "Vpc"
@@ -102,8 +127,32 @@
             "Key": "rolvya",
             "Value": "qualification"
           }
-        ]
-      }
+        ],
+        "Ipv6CidrBlock": {
+          "Fn::Select": [
+            0,
+            {
+              "Fn::Cidr": [
+                {
+                  "Fn::Select": [
+                    0,
+                    {
+                      "Fn::GetAtt": [
+                        "Vpc",
+                        "Ipv6CidrBlocks"
+                      ]
+                    }
+                  ]
+                },
+                1,
+                64
+              ]
+            }
+          ]
+        },
+        "AssignIpv6AddressOnCreation": true
+      },
+      "DependsOn": "VpcAddresses"
     },
     "RouteTable": {
       "Type": "AWS::EC2::RouteTable",
@@ -132,11 +181,41 @@
         }
       }
     },
+    "WayOut": {
+      "Type": "AWS::EC2::EgressOnlyInternetGateway",
+      "Condition": "Ready",
+      "Properties": {
+        "VpcId": {
+          "Ref": "Vpc"
+        },
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
+    },
+    "RouteToController": {
+      "Type": "AWS::EC2::Route",
+      "Condition": "Ready",
+      "Properties": {
+        "RouteTableId": {
+          "Ref": "RouteTable"
+        },
+        "DestinationIpv6CidrBlock": {
+          "Fn::Sub": "${ControllerAddress}/128"
+        },
+        "EgressOnlyInternetGatewayId": {
+          "Ref": "WayOut"
+        }
+      }
+    },
     "TaskGroup": {
       "Type": "AWS::EC2::SecurityGroup",
       "Condition": "Ready",
       "Properties": {
-        "GroupDescription": "Qualification tasks: no inbound, outbound only to AWS endpoints",
+        "GroupDescription": "Qualification tasks: no inbound, outbound only to AWS endpoints and one controller",
         "VpcId": {
           "Ref": "Vpc"
         },
@@ -204,6 +283,25 @@
         "ToPort": 443,
         "DestinationSecurityGroupId": {
           "Ref": "EndpointGroup"
+        }
+      }
+    },
+    "TaskToController": {
+      "Type": "AWS::EC2::SecurityGroupEgress",
+      "Condition": "Ready",
+      "Properties": {
+        "GroupId": {
+          "Ref": "TaskGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": {
+          "Ref": "ControllerPort"
+        },
+        "ToPort": {
+          "Ref": "ControllerPort"
+        },
+        "CidrIpv6": {
+          "Fn::Sub": "${ControllerAddress}/128"
         }
       }
     },
@@ -589,7 +687,8 @@
             "Key": "rolvya",
             "Value": "qualification"
           }
-        ]
+        ],
+        "Path": "/rolvya/execution/"
       }
     },
     "SecretA": {
@@ -1037,7 +1136,7 @@
       "Type": "AWS::ECS::Cluster",
       "Condition": "Ready",
       "Properties": {
-        "ClusterName": "rolvya-qualification",
+        "ClusterName": "rolvya-workers",
         "ClusterSettings": [
           {
             "Name": "containerInsights",
@@ -1116,6 +1215,12 @@
               },
               {
                 "Ref": "SecretExpired"
+              },
+              {
+                "Fn::Sub": "[${ControllerAddress}]:${ControllerPort}"
+              },
+              {
+                "Ref": "CertificateDigest"
               }
             ],
             "LogConfiguration": {
@@ -1204,6 +1309,12 @@
               },
               {
                 "Ref": "SecretExpired"
+              },
+              {
+                "Fn::Sub": "[${ControllerAddress}]:${ControllerPort}"
+              },
+              {
+                "Ref": "CertificateDigest"
               }
             ],
             "LogConfiguration": {
@@ -1451,6 +1562,68 @@
           }
         ]
       }
+    },
+    "WorkerControllerRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "Ready",
+      "Properties": {
+        "PermissionsBoundary": {
+          "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:policy/rolvya-test-boundary"
+        },
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:root"
+                }
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "controller",
+            "PolicyDocument": {
+              "Rolvya::File": "aws-worker/controller-policy.json"
+            }
+          },
+          {
+            "PolicyName": "nothing-after-the-test",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Deny",
+                  "Action": [
+                    "ecs:RunTask",
+                    "iam:CreateRole",
+                    "iam:PassRole"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "DateGreaterThanEquals": {
+                      "aws:CurrentTime": {
+                        "Ref": "ExpiresAt"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ]
+      }
     }
   },
   "Outputs": {
@@ -1472,7 +1645,6 @@
       }
     },
     "Subnet": {
-      "Condition": "Ready",
       "Value": {
         "Ref": "Subnet"
       }
@@ -1484,7 +1656,6 @@
       }
     },
     "Vpc": {
-      "Condition": "Ready",
       "Value": {
         "Ref": "Vpc"
       }
@@ -1547,6 +1718,15 @@
       "Condition": "Ready",
       "Value": {
         "Ref": "SecretA"
+      }
+    },
+    "WorkerControllerRole": {
+      "Condition": "Ready",
+      "Value": {
+        "Fn::GetAtt": [
+          "WorkerControllerRole",
+          "Arn"
+        ]
       }
     }
   }

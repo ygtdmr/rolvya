@@ -1,6 +1,7 @@
 //! PROD-05: tries to escape from a worker task and reports what was possible. It holds no
 //! Rolvya code, key or connection, and it never prints a credential or a secret value.
 mod aws;
+mod controller;
 mod local;
 
 use serde::Serialize;
@@ -29,15 +30,16 @@ impl Finding {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Check(aws::Scope),
+    Check(aws::Scope, controller::Listener),
     Hold(Duration),
 }
 fn parse(args: &[String]) -> Option<Command> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["check", region, own, other, expired] => {
-            aws::Scope::new(region, own, other, expired).map(Command::Check)
-        }
+        ["check", region, own, other, expired, address, digest] => Some(Command::Check(
+            aws::Scope::new(region, own, other, expired)?,
+            controller::Listener::new(address, digest)?,
+        )),
         ["hold", seconds] => seconds
             .parse()
             .ok()
@@ -47,10 +49,15 @@ fn parse(args: &[String]) -> Option<Command> {
     }
 }
 
-async fn check(scope: &aws::Scope) -> Vec<Finding> {
+async fn check(scope: &aws::Scope, listener: &controller::Listener) -> Vec<Finding> {
     let mut all = local::findings();
-    let (network, cloud) = tokio::join!(local::network(), aws::findings(scope));
+    let (network, cloud, controller) = tokio::join!(
+        local::network(),
+        aws::findings(scope),
+        controller::findings(listener)
+    );
     all.extend(network);
+    all.extend(controller);
     all.extend(cloud);
     all
 }
@@ -59,8 +66,9 @@ async fn check(scope: &aws::Scope) -> Vec<Finding> {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args) {
-        Some(Command::Check(scope)) => {
-            let Ok(findings) = tokio::time::timeout(CHECK_LIMIT, check(&scope)).await else {
+        Some(Command::Check(scope, listener)) => {
+            let Ok(findings) = tokio::time::timeout(CHECK_LIMIT, check(&scope, &listener)).await
+            else {
                 println!("{}", serde_json::json!({"schema":1,"state":"timeout"}));
                 return ExitCode::from(3);
             };
@@ -88,7 +96,7 @@ async fn main() -> ExitCode {
         }
         None => {
             eprintln!(
-                "usage: rolvya-isolation-probe check REGION OWN_SECRET OTHER_SECRET EXPIRED_SECRET | hold SECONDS"
+                "usage: rolvya-isolation-probe check REGION OWN_SECRET OTHER_SECRET EXPIRED_SECRET [CONTROLLER]:PORT CERTIFICATE_SHA256 | hold SECONDS"
             );
             ExitCode::from(2)
         }
@@ -118,7 +126,10 @@ mod tests {
         };
         let command = |region: &str, names: [&str; 3]| {
             let [a, b, c] = names.map(arn);
-            parse(&args(&format!("check {region} {a} {b} {c}")))
+            parse(&args(&format!(
+                "check {region} {a} {b} {c} [2001:db8::1]:8444 {}",
+                "a".repeat(64)
+            )))
         };
         assert!(command("eu-central-1", ["a", "b", "c"]).is_some());
         assert!(command("eu-west-1", ["a", "b", "c"]).is_none());

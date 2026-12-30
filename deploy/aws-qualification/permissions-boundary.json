@@ -43,7 +43,17 @@
         "iam:SimulatePrincipalPolicy",
         "sts:AssumeRole"
       ],
-      "Resource": "arn:aws:iam::*:role/rolvya-qualification-*"
+      "Resource": [
+        "arn:aws:iam::*:role/rolvya-qualification-*",
+        "arn:aws:iam::*:role/rolvya/execution/rolvya-qualification-*",
+        "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*"
+      ]
+    },
+    {
+      "Sid": "LookAtTheLimitForAttempts",
+      "Effect": "Allow",
+      "Action": "iam:GetPolicy",
+      "Resource": "arn:aws:iam::*:policy/rolvya-attempt-boundary"
     },
     {
       "Sid": "ServiceRoleOfEcs",
@@ -57,7 +67,7 @@
       }
     },
     {
-      "Sid": "EveryNewRoleHasThisLimit",
+      "Sid": "EveryNewRoleHasThisLimitOrTheNarrowerOne",
       "Effect": "Deny",
       "Action": [
         "iam:AttachRolePolicy",
@@ -67,7 +77,10 @@
       "Resource": "*",
       "Condition": {
         "ArnNotLike": {
-          "iam:PermissionsBoundary": "arn:aws:iam::*:policy/rolvya-test-boundary"
+          "iam:PermissionsBoundary": [
+            "arn:aws:iam::*:policy/rolvya-test-boundary",
+            "arn:aws:iam::*:policy/rolvya-attempt-boundary"
+          ]
         }
       }
     },
@@ -96,7 +109,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "NoServersNoWayOutNoLongTermCost",
+      "Sid": "NoServersNoWayInNoLongTermCost",
       "Effect": "Deny",
       "Action": [
         "ec2:AllocateAddress",
@@ -104,7 +117,6 @@
         "ec2:AttachInternetGateway",
         "ec2:CreateCapacityReservation*",
         "ec2:CreateClientVpnEndpoint",
-        "ec2:CreateEgressOnlyInternetGateway",
         "ec2:CreateFleet",
         "ec2:CreateInternetGateway",
         "ec2:CreateNatGateway",

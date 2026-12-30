@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Coding verifier program and image (2026-12-30; branch `feat/verifier-program`, not merged)
+## Test of the worker network at AWS (2026-12-30; branch `feat/worker-network-test`, not merged)
+
+Next part toward real workers, for [#58](https://github.com/ygtdmr/rolvya/issues/58). **Written and tested against a simulated AWS only. Nothing was created at AWS, no host was changed, and production launch stays closed.** Security-relevant.
+
+- [The AWS test](../operations/aws-qualification.md) now gives its closed network one way out, to the worker port of one controller, and checks that nothing else can be reached.
+- It starts the real worker and verifier programs with a worthless secret, using the controller's own permissions and one role, secret and task definition per attempt. That shows whether Fargate allows the filter for verification commands. A Rust test compares the description of these resources with what the controller creates.
+- Found and corrected: `deploy/aws-worker/attempt-boundary.json` forbade the decryption that AWS performs with the reader's rights. No attempt could have read its secret.
+- The policies of the test user changed and must be replaced in the account before a run. The upper cost estimate is 2.42 USD; a run needs the Owner's approval, a controller with the listener, and its port open for the test network.
+- Not covered: a worker that proves its identity to the controller. The installed listener refuses everyone. No migration, no new library in the product. Spend: none.
+
+## Coding verifier program and image (2026-12-30; merged in PR #132 at `a2cb0fb`)
 
 Next part toward real workers. **No verifier was launched, and production launch, key delivery and grants stay closed.** Security-relevant.
 

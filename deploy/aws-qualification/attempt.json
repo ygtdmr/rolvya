@@ -1,0 +1,127 @@
+{
+  "trust": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Principal": {
+          "Service": "ecs-tasks.amazonaws.com"
+        },
+        "Action": "sts:AssumeRole",
+        "Condition": {
+          "StringEquals": {
+            "aws:SourceAccount": "${account}"
+          },
+          "ArnLike": {
+            "aws:SourceArn": "arn:aws:ecs:eu-central-1:${account}:*"
+          }
+        }
+      }
+    ]
+  },
+  "role_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Effect": "Allow",
+        "Action": "secretsmanager:GetSecretValue",
+        "Resource": "${secret}"
+      }
+    ]
+  },
+  "secret_policy": {
+    "Version": "2012-10-17",
+    "Statement": [
+      {
+        "Sid": "DenyOtherRoleReaders",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "secretsmanager:GetSecretValue",
+        "Resource": "${secret}",
+        "Condition": {
+          "ArnNotEquals": {
+            "aws:PrincipalArn": "${role}"
+          }
+        }
+      },
+      {
+        "Sid": "DenyExpiredReads",
+        "Effect": "Deny",
+        "Principal": "*",
+        "Action": "secretsmanager:GetSecretValue",
+        "Resource": "${secret}",
+        "Condition": {
+          "DateGreaterThanEquals": {
+            "aws:CurrentTime": "${until}"
+          }
+        }
+      },
+      {
+        "Sid": "AllowExclusiveAttemptRole",
+        "Effect": "Allow",
+        "Principal": {
+          "AWS": "${role}"
+        },
+        "Action": "secretsmanager:GetSecretValue",
+        "Resource": "${secret}"
+      }
+    ]
+  },
+  "definition": {
+    "family": "${family}",
+    "taskRoleArn": "${role}",
+    "executionRoleArn": "${execution_role}",
+    "networkMode": "awsvpc",
+    "requiresCompatibilities": [
+      "FARGATE"
+    ],
+    "cpu": "1024",
+    "memory": "2048",
+    "runtimePlatform": {
+      "cpuArchitecture": "X86_64",
+      "operatingSystemFamily": "LINUX"
+    },
+    "containerDefinitions": [
+      {
+        "name": "${container}",
+        "image": "${image}",
+        "essential": true,
+        "user": "10001:10001",
+        "privileged": false,
+        "readonlyRootFilesystem": true,
+        "command": "${command}",
+        "dockerLabels": {
+          "rolvya.controller": "${controller}",
+          "rolvya.bootstrap-secret": "${secret}"
+        },
+        "linuxParameters": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "initProcessEnabled": true
+        },
+        "mountPoints": [
+          {
+            "sourceVolume": "${work}",
+            "containerPath": "/workspace",
+            "readOnly": false
+          }
+        ],
+        "cpu": 0
+      }
+    ],
+    "volumes": [
+      {
+        "name": "${work}"
+      }
+    ],
+    "tags": [
+      {
+        "key": "rolvya-attempt",
+        "value": "${tag}"
+      }
+    ]
+  }
+}
