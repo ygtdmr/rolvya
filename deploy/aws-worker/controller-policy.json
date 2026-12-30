@@ -1,0 +1,158 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AttemptRolesOnlyWithTheLimit",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:DeleteRole",
+        "iam:DeleteRolePolicy",
+        "iam:PutRolePolicy"
+      ],
+      "Resource": "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*",
+      "Condition": {
+        "ArnLike": {
+          "iam:PermissionsBoundary": "arn:aws:iam::*:policy/rolvya-attempt-boundary"
+        }
+      }
+    },
+    {
+      "Sid": "LookAtAttemptRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies"
+      ],
+      "Resource": "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*"
+    },
+    {
+      "Sid": "TagAttemptRoles",
+      "Effect": "Allow",
+      "Action": "iam:TagRole",
+      "Resource": "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*",
+      "Condition": {
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": "rolvya-attempt"
+        }
+      }
+    },
+    {
+      "Sid": "GiveRolesOnlyToTasks",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*",
+        "arn:aws:iam::*:role/rolvya/execution/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ecs-tasks.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "AttemptSecretsWithoutReadingThem",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:CreateSecret",
+        "secretsmanager:DeleteSecret",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:PutSecretValue",
+        "secretsmanager:TagResource",
+        "secretsmanager:ValidateResourcePolicy"
+      ],
+      "Resource": "arn:aws:secretsmanager:eu-central-1:*:secret:rolvya/attempt/*"
+    },
+    {
+      "Sid": "NoPublicSecret",
+      "Effect": "Allow",
+      "Action": "secretsmanager:PutResourcePolicy",
+      "Resource": "arn:aws:secretsmanager:eu-central-1:*:secret:rolvya/attempt/*",
+      "Condition": {
+        "Bool": {
+          "secretsmanager:BlockPublicPolicy": "true"
+        }
+      }
+    },
+    {
+      "Sid": "AttemptDefinitions",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DeleteTaskDefinitions",
+        "ecs:RegisterTaskDefinition",
+        "ecs:TagResource"
+      ],
+      "Resource": "arn:aws:ecs:eu-central-1:*:task-definition/rolvya-attempt-*"
+    },
+    {
+      "Sid": "AwsOffersNoNarrowerResourceHere",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DeregisterTaskDefinition",
+        "ecs:DescribeTaskDefinition",
+        "ecs:ListTaskDefinitions"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "eu-central-1"
+        }
+      }
+    },
+    {
+      "Sid": "StartAttemptsInTheWorkerCluster",
+      "Effect": "Allow",
+      "Action": "ecs:RunTask",
+      "Resource": "arn:aws:ecs:eu-central-1:*:task-definition/rolvya-attempt-*",
+      "Condition": {
+        "ArnLike": {
+          "ecs:cluster": "arn:aws:ecs:eu-central-1:*:cluster/rolvya-workers"
+        }
+      }
+    },
+    {
+      "Sid": "LookAtAndStopTasks",
+      "Effect": "Allow",
+      "Action": [
+        "ecs:DescribeTasks",
+        "ecs:StopTask"
+      ],
+      "Resource": "arn:aws:ecs:eu-central-1:*:task/rolvya-workers/*"
+    },
+    {
+      "Sid": "FindTasksOfTheWorkerCluster",
+      "Effect": "Allow",
+      "Action": "ecs:ListTasks",
+      "Resource": "*",
+      "Condition": {
+        "ArnLike": {
+          "ecs:cluster": "arn:aws:ecs:eu-central-1:*:cluster/rolvya-workers"
+        }
+      }
+    },
+    {
+      "Sid": "WhoAmI",
+      "Effect": "Allow",
+      "Action": "sts:GetCallerIdentity",
+      "Resource": "*"
+    },
+    {
+      "Sid": "NobodyLiftsTheLimitOrReadsASecret",
+      "Effect": "Deny",
+      "Action": [
+        "iam:*PolicyVersion*",
+        "iam:AttachRolePolicy",
+        "iam:DeletePolicy",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:PutRolePermissionsBoundary",
+        "iam:UpdateAssumeRolePolicy",
+        "secretsmanager:GetSecretValue"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

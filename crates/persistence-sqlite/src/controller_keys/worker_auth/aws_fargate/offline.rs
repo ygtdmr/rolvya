@@ -213,6 +213,7 @@ pub(in crate::controller_keys) fn workload(
     let review = || EvidenceRef::new("offline-simulated-review").map_err(|_| E::InvalidInput);
     let w = FargateWorkload {
         coding_isolation: None,
+        attempt_resources: None,
         format: 1,
         cluster: ClusterArn::parse(&format!("arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/offline"))?,
         task_definition: TaskDefinitionArn::parse(&format!(

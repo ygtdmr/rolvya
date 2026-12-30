@@ -292,7 +292,7 @@ impl FargateExecution {
             return Ok(LaunchResult::Observed(self.observation(cmd, &old)?));
         }
         let now = clock.now().map_err(|_| E::ExpiredEvidence)?;
-        self.authority(&mut tx, &r, cmd, now).await?;
+        Box::pin(self.authority(&mut tx, &r, cmd, now)).await?;
         let (_, state, _) = worker_control::command(&mut tx, &l)
             .await
             .map_err(worker_error)?;
@@ -344,7 +344,9 @@ impl FargateExecution {
         if current.kind != "submitting" {
             return Err(E::Conflict);
         }
-        let valid = self.authority(&mut tx, &r, cmd, end).await.is_ok();
+        let valid = Box::pin(self.authority(&mut tx, &r, cmd, end))
+            .await
+            .is_ok();
         let receipt = result.as_ref().ok();
         let task = receipt.and_then(|v| v.task.clone());
         let s = match task {

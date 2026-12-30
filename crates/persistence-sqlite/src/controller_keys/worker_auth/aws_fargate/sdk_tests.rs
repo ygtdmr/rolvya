@@ -14,6 +14,7 @@ pub(in crate::controller_keys::worker_auth) const T: i64 = 1_800_000_000;
 pub(in crate::controller_keys::worker_auth) fn expected(task_id: &str) -> ExpectedExecution {
     let w = FargateWorkload {
         coding_isolation: None,
+        attempt_resources: None,
         format: 1,
         cluster: ClusterArn::parse("arn:aws:ecs:eu-central-1:123456789012:cluster/rolvya").unwrap(),
         task_definition: TaskDefinitionArn::parse(

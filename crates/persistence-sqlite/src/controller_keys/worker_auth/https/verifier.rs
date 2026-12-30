@@ -33,8 +33,10 @@ pub struct VerificationInputs {
     pub files: Vec<crate::controller_keys::github_app::SourceFile>,
 }
 impl VerifierHttpClient {
-    pub fn new(
+    /// Connects only to the controller that holds exactly this certificate.
+    pub fn pinned(
         endpoint: ControllerEndpoint,
+        pin: tls::CertificatePin,
         execution: String,
         pkcs8: Zeroizing<Vec<u8>>,
     ) -> Result<Self, ClientError> {
@@ -42,7 +44,7 @@ impl VerifierHttpClient {
             endpoint,
             execution,
             pkcs8,
-            tls::client().map_err(|_| ClientError::TlsOrNetwork)?,
+            tls::pinned_client(pin).map_err(|_| ClientError::TlsOrNetwork)?,
         )
     }
     pub(in crate::controller_keys) fn with_tls(

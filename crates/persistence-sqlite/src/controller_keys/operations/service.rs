@@ -133,9 +133,6 @@ impl ControllerService {
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .ok_or(OperationError::InvalidConfiguration)?;
-        let root = certificate_chain(&operator.config.certificate_chain)?
-            .pop()
-            .ok_or(OperationError::InvalidConfiguration)?;
         let git = std::sync::Arc::new(
             OfflineGit::open(
                 &operator.bootstrap,
@@ -155,7 +152,6 @@ impl ControllerService {
             billing,
             git.clone(),
             offline_tls_identity(&operator.config)?,
-            root,
             host,
         )
         .await

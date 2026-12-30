@@ -197,6 +197,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-iam"
+version = "1.146.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecc127ed096eb79f9e207f4d6074e30f134654e0b31f16bcb38eaece8c7ef03d"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-query",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-smithy-xml",
+ "aws-types",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-secretsmanager"
 version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1819,6 +1845,7 @@ dependencies = [
  "aws-config",
  "aws-credential-types",
  "aws-sdk-ecs",
+ "aws-sdk-iam",
  "aws-sdk-secretsmanager",
  "aws-sdk-sts",
  "aws-sigv4",
@@ -1832,6 +1859,7 @@ dependencies = [
  "http",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "poly1305",
  "rcgen",
  "reqwest",

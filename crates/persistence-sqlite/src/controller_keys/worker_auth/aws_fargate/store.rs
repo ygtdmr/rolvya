@@ -621,7 +621,7 @@ impl FargateIdentity {
             || a.project != e.binding.task.plan.project_id
             || a.account_ref != e.account_ref
             || a.version != e.account_version
-            || a.workload != e.workload
+            || !a.workload.approves(&e.workload)
         {
             return Err(E::ScopeMismatch);
         }

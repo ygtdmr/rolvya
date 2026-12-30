@@ -11,6 +11,8 @@ repository = "https://github.com/ygtdmr/rolvya"
 [workspace.dependencies]
 aws-config = { version = "=1.15.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-ecs = { version = "=1.167.0", default-features = false, features = ["rt-tokio"] }
+percent-encoding = "=2.3.2"
+aws-sdk-iam = { version = "=1.146.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-secretsmanager = { version = "=1.134.0", default-features = false, features = ["rt-tokio"] }
 aws-sdk-sts = { version = "=1.135.0", default-features = false, features = ["rt-tokio"] }
 aws-credential-types = "=1.4.0"

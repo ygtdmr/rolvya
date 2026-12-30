@@ -63,68 +63,9 @@ impl EcsSdk {
             .await
             .map_err(|_| E::UnknownExecution)?;
         let d = out.task_definition().ok_or(E::TaskDefinitionMismatch)?;
-        let w = &r.workload;
-        if d.task_definition_arn() != Some(w.task_definition.as_str())
-            || d.status().map(|s| s.as_str()) != Some("ACTIVE")
-            || d.network_mode().map(|v| v.as_str()) != Some("awsvpc")
-            || !d
-                .requires_compatibilities()
-                .iter()
-                .any(|v| v.as_str() == "FARGATE")
-            || d.cpu() != Some(w.cpu_units.to_string().as_str())
-            || d.memory() != Some(w.memory_mib.to_string().as_str())
-            || d.ephemeral_storage().map(|s| s.size_in_gib()).unwrap_or(20)
-                != w.ephemeral_gib as i32
-        {
-            return Err(E::TaskDefinitionMismatch);
-        }
-        if d.task_role_arn() != Some(w.task_role.as_str())
-            || d.execution_role_arn() != Some(w.execution_role.as_str())
-        {
-            return Err(E::RoleMismatch);
-        }
-        if d.pid_mode().is_some()
-            || d.ipc_mode().is_some()
-            || (r.verifier.is_none() && w.coding_isolation.is_none() && !d.volumes().is_empty())
-            || d.runtime_platform().is_none_or(|p| {
-                p.operating_system_family().map(|s| s.as_str()) != Some("LINUX")
-                    || p.cpu_architecture().map(|s| s.as_str()) != Some(w.architecture.as_str())
-            })
-            || d.container_definitions().len() != 1
-        {
-            return Err(E::IsolationMismatch);
-        }
-        let c = &d.container_definitions()[0];
-        if c.name() != Some(w.container.as_str())
-            || c.image() != Some(w.image.as_str())
-            || c.user() != Some(w.user.as_str())
-            || c.privileged() == Some(true)
-            || c.readonly_root_filesystem() != Some(true)
-            || !c.entry_point().is_empty()
-            || c.command() != w.command
-            || !c.port_mappings().is_empty()
-            || (r.verifier.is_none()
-                && w.coding_isolation.is_none()
-                && !c.mount_points().is_empty())
-            || !c.volumes_from().is_empty()
-            || !c.secrets().is_empty()
-            || !c.environment().is_empty()
-            || !c.environment_files().is_empty()
-            || c.repository_credentials().is_some()
-            || c.firelens_configuration().is_some()
-            || c.linux_parameters().is_some_and(|p| {
-                !p.devices().is_empty()
-                    || !p.tmpfs().is_empty()
-                    || p.shared_memory_size().is_some()
-                    || p.capabilities().is_some_and(|c| !c.add().is_empty())
-            })
-        {
-            return Err(E::IsolationMismatch);
-        }
-        if (r.verifier.is_some() && !super::super::inspection::verifier_workspace(d, c))
-            || (w.coding_isolation.is_some() && !super::super::inspection::coding_workspace(d, c))
-        {
-            return Err(E::IsolationMismatch);
+        check_definition(d, &r.workload, r.verifier.is_some())?;
+        if r.workload.attempt_resources.is_some() {
+            check_labels(d, &r.workload, &r.bootstrap.secret)?;
         }
         Ok(())
     }
@@ -302,6 +243,87 @@ impl EcsSdk {
         }
         Ok(())
     }
+}
+/// The registered definition is exactly the approved workload.
+pub(super) fn check_definition(
+    d: &TaskDefinition,
+    w: &FargateWorkload,
+    verifier: bool,
+) -> Result<(), E> {
+    if d.task_definition_arn() != Some(w.task_definition.as_str())
+        || d.status().map(|s| s.as_str()) != Some("ACTIVE")
+        || d.network_mode().map(|v| v.as_str()) != Some("awsvpc")
+        || !d
+            .requires_compatibilities()
+            .iter()
+            .any(|v| v.as_str() == "FARGATE")
+        || d.cpu() != Some(w.cpu_units.to_string().as_str())
+        || d.memory() != Some(w.memory_mib.to_string().as_str())
+        || d.ephemeral_storage().map(|s| s.size_in_gib()).unwrap_or(20) != w.ephemeral_gib as i32
+    {
+        return Err(E::TaskDefinitionMismatch);
+    }
+    if d.task_role_arn() != Some(w.task_role.as_str())
+        || d.execution_role_arn() != Some(w.execution_role.as_str())
+    {
+        return Err(E::RoleMismatch);
+    }
+    if d.pid_mode().is_some()
+        || d.ipc_mode().is_some()
+        || (!verifier && w.coding_isolation.is_none() && !d.volumes().is_empty())
+        || d.runtime_platform().is_none_or(|p| {
+            p.operating_system_family().map(|s| s.as_str()) != Some("LINUX")
+                || p.cpu_architecture().map(|s| s.as_str()) != Some(w.architecture.as_str())
+        })
+        || d.container_definitions().len() != 1
+    {
+        return Err(E::IsolationMismatch);
+    }
+    let c = &d.container_definitions()[0];
+    if c.name() != Some(w.container.as_str())
+        || c.image() != Some(w.image.as_str())
+        || c.user() != Some(w.user.as_str())
+        || c.privileged() == Some(true)
+        || c.readonly_root_filesystem() != Some(true)
+        || !c.entry_point().is_empty()
+        || c.command() != w.command
+        || !c.port_mappings().is_empty()
+        || (!verifier && w.coding_isolation.is_none() && !c.mount_points().is_empty())
+        || !c.volumes_from().is_empty()
+        || !c.secrets().is_empty()
+        || !c.environment().is_empty()
+        || !c.environment_files().is_empty()
+        || c.repository_credentials().is_some()
+        || c.firelens_configuration().is_some()
+        || c.linux_parameters().is_some_and(|p| {
+            !p.devices().is_empty()
+                || !p.tmpfs().is_empty()
+                || p.shared_memory_size().is_some()
+                || p.capabilities().is_some_and(|c| !c.add().is_empty())
+        })
+    {
+        return Err(E::IsolationMismatch);
+    }
+    if (verifier && !super::super::inspection::verifier_workspace(d, c))
+        || (w.coding_isolation.is_some() && !super::super::inspection::coding_workspace(d, c))
+    {
+        return Err(E::IsolationMismatch);
+    }
+    Ok(())
+}
+/// Its labels send the task to this controller and to this attempt's secret.
+pub(super) fn check_labels(
+    d: &TaskDefinition,
+    w: &FargateWorkload,
+    secret: &SecretArn,
+) -> Result<(), E> {
+    let expected = resources_sdk::labels(w, secret)?;
+    if d.container_definitions().len() != 1
+        || d.container_definitions()[0].docker_labels() != Some(&expected)
+    {
+        return Err(E::TaskDefinitionMismatch);
+    }
+    Ok(())
 }
 fn check_task_scope(r: &LaunchRequest, t: &TaskArn) -> Result<(), E> {
     let c = &r.workload.cluster;

@@ -79,6 +79,7 @@ impl FargateExecution {
         &self,
         co: SyntheticCoordinator,
         configuration: verifier::VerifierConfiguration,
+        controller: crate::controller_keys::worker_auth::https::tls::CertificatePin,
     ) -> Result<Self, E> {
         let mut execution = Self {
             identity: self.identity.clone(),
@@ -87,6 +88,7 @@ impl FargateExecution {
             purpose: "coding",
             coordinator: None,
             verifier_configuration: None,
+            controller: None,
             offline: self.offline.clone(),
             #[cfg(test)]
             fixture: None,
@@ -95,7 +97,7 @@ impl FargateExecution {
             #[cfg(test)]
             hook: Box::new(|_| Ok(())),
         };
-        execution.configure_verifier(co, configuration)?;
+        execution.configure_verifier(co, configuration, controller)?;
         Ok(execution)
     }
     /// The durable MAC-checked request of this execution's purpose.

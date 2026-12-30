@@ -96,7 +96,7 @@ impl InfrastructureAuthority for ReviewedInfrastructure {
                 }
                 AdministrativeOperation::Bind(r) => {
                     if approved.enrollment.expected_version + 1 != r.expected.account_version
-                        || approved.enrollment.workload != r.expected.workload
+                        || !approved.enrollment.workload.approves(&r.expected.workload)
                     {
                         return Err(E::ScopeMismatch);
                     }

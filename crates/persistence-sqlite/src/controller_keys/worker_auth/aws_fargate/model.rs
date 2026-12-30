@@ -38,6 +38,13 @@ impl Partition {
         }
         Ok(())
     }
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Aws => "aws",
+            Self::AwsCn => "aws-cn",
+            Self::AwsUsGov => "aws-us-gov",
+        }
+    }
     pub(crate) fn dns_suffix(self) -> &'static str {
         if self == Self::AwsCn {
             "amazonaws.com.cn"
@@ -177,6 +184,14 @@ arn!(RoleArn, "iam", false, |r: &str| r
             && s.bytes().all(
                 |b| b.is_ascii_alphanumeric() || b"_+=,.@-".contains(&b)
             ))));
+arn!(PolicyArn, "iam", false, |r: &str| r
+    .strip_prefix("policy/")
+    .is_some_and(|r| !r.is_empty()
+        && r.len() <= 512
+        && r.split('/').all(|s| !s.is_empty()
+            && s.bytes().all(
+                |b| b.is_ascii_alphanumeric() || b"_+=,.@-".contains(&b)
+            ))));
 arn!(AssumedRoleArn, "sts", false, |r: &str| {
     let v: Vec<_> = r.splitn(4, '/').collect();
     v.len() == 3
@@ -236,6 +251,14 @@ impl TaskArn {
     }
 }
 impl TaskDefinitionArn {
+    pub fn family(&self) -> &str {
+        self.parts()
+            .resource
+            .strip_prefix("task-definition/")
+            .and_then(|r| r.split_once(':'))
+            .expect("validated task definition")
+            .0
+    }
     pub fn region(&self) -> &str {
         self.parts().region
     }
@@ -290,6 +313,9 @@ pub enum CodingIsolation {
 pub struct FargateWorkload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coding_isolation: Option<CodingIsolation>,
+    /// The controller creates role, secret and task definition per attempt (ADR 0058).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_resources: Option<Box<super::execution::AttemptResources>>,
     pub format: u16,
     pub cluster: ClusterArn,
     pub task_definition: TaskDefinitionArn,
@@ -314,7 +340,66 @@ pub struct FargateWorkload {
     pub iam_review: EvidenceRef,
     pub runtime_seconds: u32,
 }
+/// Names of everything that exists for one attempt; the rest is 32 hex digits.
+pub(super) const ATTEMPT_PREFIX: &str = "rolvya-attempt-";
+/// Stands in an approved workload for the names that do not exist yet.
+const PATTERN: &str = "pattern";
+fn attempt_name(name: &str) -> Option<&str> {
+    name.strip_prefix(ATTEMPT_PREFIX).filter(|n| {
+        *n == PATTERN
+            || (n.len() == 32
+                && n.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    })
+}
 impl FargateWorkload {
+    fn with_resources(&self, role: &RoleArn, definition: &TaskDefinitionArn) -> Self {
+        let mut w = self.clone();
+        w.task_role = role.clone();
+        w.task_definition = definition.clone();
+        w
+    }
+    /// Role and definition that an approval names when each attempt gets its own.
+    pub fn pattern(cluster: &ClusterArn) -> Result<(RoleArn, TaskDefinitionArn), E> {
+        let (partition, account) = (cluster.partition().id(), cluster.account());
+        let (region, account) = (cluster.region(), account.as_str());
+        Ok((
+            RoleArn::parse(&format!(
+                "arn:{partition}:iam::{account}:role/rolvya/attempt/{ATTEMPT_PREFIX}{PATTERN}"
+            ))?,
+            TaskDefinitionArn::parse(&format!(
+                "arn:{partition}:ecs:{region}:{account}:task-definition/{ATTEMPT_PREFIX}{PATTERN}:1"
+            ))?,
+        ))
+    }
+    /// A pattern is an approval only. Nothing by that name may be launched.
+    pub(super) fn is_pattern(&self) -> bool {
+        self.attempt_resources.is_some()
+            && attempt_name(self.task_role.role_name()) == Some(PATTERN)
+    }
+    pub(super) fn for_attempt(
+        &self,
+        role: &RoleArn,
+        definition: &TaskDefinitionArn,
+    ) -> Result<Self, E> {
+        let w = self.with_resources(role, definition);
+        w.validate()?;
+        if !self.is_pattern() || w.is_pattern() {
+            return Err(E::RoleMismatch);
+        }
+        Ok(w)
+    }
+    /// Whether this approved workload covers the used one: the same, or a pattern filled in
+    /// with one attempt's own role and definition. Which attempt they belong to is recorded
+    /// with the attempt's resources.
+    pub(super) fn approves(&self, used: &Self) -> bool {
+        if !self.is_pattern() {
+            return self == used;
+        }
+        !used.is_pattern()
+            && used.validate().is_ok()
+            && *self == used.with_resources(&self.task_role, &self.task_definition)
+    }
     pub fn validate(&self) -> Result<(), E> {
         if self.coding_isolation.is_some()
             && self.command != ["rolvya-coding-worker", "--provider-proxy"]
@@ -339,6 +424,16 @@ impl FargateWorkload {
             || self.execution_role == self.controller_role
         {
             return Err(E::RoleMismatch);
+        }
+        if let Some(r) = &self.attempt_resources {
+            r.validate(&self.cluster)?;
+            let role = attempt_name(self.task_role.role_name());
+            if role.is_none()
+                || role != attempt_name(self.task_definition.family())
+                || !self.task_role.as_str().contains(":role/rolvya/attempt/")
+            {
+                return Err(E::RoleMismatch);
+            }
         }
         let digest = self
             .image_digest

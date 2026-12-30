@@ -9,6 +9,8 @@ use super::*;
 use crate::PrincipalId;
 use crate::worker_control::{DispatchState, OutboxDispatcher};
 use std::sync::atomic::Ordering;
+#[path = "tests_lifecycle_resources.rs"]
+mod resources;
 struct FixtureRun {
     f: Fixture<AwsAuthority>,
     identity: Arc<FargateIdentity>,

@@ -132,7 +132,7 @@ pub(in crate::controller_keys) async fn require_model_operation_in(
                 .account(c, &w.binding.task.plan.project_id, &r.account_ref)
                 .await?;
             if account.version != r.account_version
-                || account.workload != r.workload
+                || !account.workload.approves(&r.workload)
                 || account.revoked
                 || now >= account.valid_until
             {
@@ -258,7 +258,7 @@ async fn current_model_infrastructure(
     )
     .await?;
     if consent.enrollment.expected_version + 1 != r.account_version
-        || consent.enrollment.workload != r.workload
+        || !consent.enrollment.workload.approves(&r.workload)
     {
         return Err(E::Revoked);
     }
