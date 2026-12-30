@@ -70,7 +70,7 @@ Second run, two tasks at the same time, each with all 14 findings as required:
 - From request to start 15.5 and 22.9 seconds; about 29 and 37 seconds billed. Stopping a running task took 24.9 seconds.
 - Three tasks were started. The whole run took about 9 minutes. Afterwards the tool and separate queries to each service found nothing left.
 
-This shows the isolation of this environment. It does not show that a real worker proves its identity to the controller at AWS: no worker program exists yet. A worker also needs a path to the controller, which this network does not have; the test must then be repeated with that path.
+This shows the isolation of this environment. It does not show that a real worker proves its identity to the controller at AWS: [the worker program](../development/coding-worker.md) has not run there. A worker also needs a path to the controller, which this network does not have; the test must then be repeated with that path.
 
 **Actual cost:** on 2026-12-30 AWS showed 0.0033 USD for 2026-12-29, without tax. That is not final, because the hours of the private endpoints were still missing. The final amounts will be added on [#58](https://github.com/ygtdmr/rolvya/issues/58).
 

@@ -1053,3 +1053,49 @@ async fn native_envelope_is_bound_to_actual_key_scope_and_independent_randomness
     }
     n.f.store.check_integrity().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_task_that_knows_only_itself_and_its_secret_becomes_its_worker() {
+    let n = NativeFixture::new().await;
+    let role = &n.expected.workload.task_role;
+    let task = &n.expected.task;
+    let now = n.f.clock.now().unwrap();
+    // Nothing is delivered yet, so the task waits and asks again.
+    assert_eq!(
+        n.world
+            .first_read_as_role(role, &n.plan, task, now)
+            .await
+            .unwrap_err(),
+        AwsIdentityError::UnverifiedControllerAuthority
+    );
+    let c = n.prepare().await;
+    let resource = NativeFixture::resource(&c);
+    let read = async |role: &RoleArn, task: &TaskArn, now: i64| {
+        n.world.first_read_as_role(role, &resource, task, now).await
+    };
+    assert_eq!(
+        read(role, &native::fixture::expected("task-b").task, now)
+            .await
+            .unwrap_err(),
+        AwsIdentityError::ScopeMismatch
+    );
+    assert_eq!(
+        read(role, task, c.expires_at).await.unwrap_err(),
+        AwsIdentityError::ExpiredEvidence
+    );
+    let other = RoleArn::parse("arn:aws:iam::123456789012:role/unrelated/task").unwrap();
+    assert!(read(&other, task, now).await.is_err());
+    assert_eq!(n.credentials().await, 0);
+    let material = read(role, task, now).await.unwrap();
+    assert_eq!(material.challenge(), &c);
+    let (url, stop, join) = listen(n.server.clone()).await;
+    let mut client = n.f.cert.client(&url);
+    material
+        .authenticate(&mut client, RequestId::new("first-read-claim").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(client.metadata().unwrap().binding, n.expected.binding);
+    assert_eq!(n.credentials().await, 1);
+    stop.send(()).unwrap();
+    join.await.unwrap();
+}

@@ -563,3 +563,43 @@ async fn coding_proxy_workspace_is_explicit_and_sdk_inspected() {
             .contains("coding_isolation")
     );
 }
+
+#[test]
+fn a_task_connector_reaches_nothing_but_the_first_read_of_its_own_secret() {
+    let secret =
+        "arn:aws:secretsmanager:eu-central-1:123456789012:secret:rolvya/bootstrap/attempt-a-AbCdEf";
+    let client = ReadOnlyHttps::for_first_read(&SecretArn::parse(secret).unwrap()).unwrap();
+    let allowed = |host: &str, target: &str, body: Value| {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{host}.amazonaws.com/"))
+            .header("x-amz-target", target)
+            .body(SdkBody::from(body.to_string()))
+            .unwrap();
+        client.check(&request).is_ok()
+    };
+    let (host, read) = (
+        "secretsmanager.eu-central-1",
+        "secretsmanager.GetSecretValue",
+    );
+    assert!(allowed(host, read, json!({"SecretId":secret})));
+    assert!(!allowed(host, read, json!({"SecretId":"arn:other"})));
+    assert!(!allowed(
+        host,
+        read,
+        json!({"SecretId":secret,"VersionStage":"AWSPREVIOUS"})
+    ));
+    for target in ["DescribeSecret", "PutSecretValue", "PutResourcePolicy"] {
+        let target = format!("secretsmanager.{target}");
+        assert!(!allowed(host, &target, json!({"SecretId":secret})));
+    }
+    let task = "AmazonEC2ContainerServiceV20141113.DescribeTasks";
+    for host in [
+        "ecs.eu-central-1",
+        "sts.eu-central-1",
+        "secretsmanager.eu-west-1",
+    ] {
+        assert!(!allowed(host, task, json!({})), "{host}");
+        assert!(!allowed(host, read, json!({"SecretId":secret})), "{host}");
+    }
+}

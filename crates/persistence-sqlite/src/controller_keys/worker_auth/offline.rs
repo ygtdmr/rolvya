@@ -17,7 +17,6 @@ use super::{
     https::{
         HttpsWorkerServer,
         client::{ClientError, ControllerEndpoint, WorkerHttpClient},
-        coding_worker::CodingWorker,
         tls::ServerIdentity,
         verifier::RemoteExecution,
     },
@@ -43,8 +42,8 @@ use crate::{
     worker_simulation::{FakeBehavior, FakeWorker, SimulatedInput, WorkerError},
 };
 use rolvya_domain::{
-    ids::{CapabilityRef, ProjectId},
-    worker::{DeclaredCapabilities, Digest, ExecutionOutcome, WorkerBody, WorkerMessage},
+    ids::ProjectId,
+    worker::{Digest, ExecutionOutcome, WorkerBody, WorkerMessage},
 };
 use rolvya_plan_validator::Limits;
 use rustls::pki_types::CertificateDer;
@@ -717,26 +716,7 @@ async fn run_task(
 /// Simulated coding container: sealed work and pinned source over HTTPS, one
 /// deterministic edit, and an untrusted result. No model and no repository access.
 async fn run_coding(client: WorkerHttpClient, e: &ExpectedExecution) -> Result<(), ClientError> {
-    let now = || SystemClock.now().map_err(|_| ClientError::Protocol);
-    // Same request identity as `CodingWorker::begin`: an idempotent replay.
-    let work = client
-        .coding_work(
-            RequestId::new("coding-work-v1").map_err(|_| ClientError::Protocol)?,
-            now()?,
-        )
-        .await?;
-    let capabilities = DeclaredCapabilities {
-        models: vec![work.profile.model.clone()],
-        efforts: vec![work.profile.effort],
-        access_modes: vec![work.profile.access_mode],
-        cpu_millis: e.workload.cpu_units * 1000 / 1024,
-        memory_mib: e.workload.memory_mib,
-        evidence: Some(
-            CapabilityRef::new(format!("aws-approved-{}", &e.operation_token[..32]))
-                .map_err(|_| ClientError::Protocol)?,
-        ),
-    };
-    let mut worker = CodingWorker::begin(client, capabilities, now()?).await?;
+    let mut worker = super::task::begin(client, e, &SystemClock).await?;
     let mut changes = Vec::new();
     for path in &worker.work().context.paths {
         let file = worker

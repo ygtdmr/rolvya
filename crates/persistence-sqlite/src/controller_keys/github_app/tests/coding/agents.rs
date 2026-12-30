@@ -1020,3 +1020,53 @@ async fn qualified_model_proxy_checks_real_scope_and_revocation_before_the_next_
     provider.abort();
     s.close().await;
 }
+
+/// The worker program from its accepted lease to its end, against the real server.
+async fn launched(answer: bool) -> (Fixture, crate::controller_keys::worker_auth::task::TaskEnd) {
+    let s = Session::open_proxy(Some(0), true).await;
+    let mut provider = None;
+    if answer {
+        let (endpoint, task, _) =
+            agent::fixture::proxy_provider(s.worker.work(), Adapter::OpenAiApi).await;
+        crate::controller_keys::worker_auth::https::proxy::fixture_route(
+            &s.server,
+            s.worker.work(),
+            endpoint,
+        );
+        provider = Some(task);
+    }
+    let before = s.f.store.financial_snapshot(&s.f.project).await.unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let now = s.f.clock.now().unwrap();
+    let end = task::finish(s.worker, workspace.path(), now).await.unwrap();
+    assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
+    let after = s.f.store.financial_snapshot(&s.f.project).await.unwrap();
+    assert_eq!(before.held, after.held);
+    assert_eq!(s.f.count("task_acceptances").await, 0);
+    let _ = s.stop.send(());
+    s.serving.await.unwrap();
+    if let Some(p) = provider {
+        p.abort();
+    }
+    (s.f, end)
+}
+#[tokio::test]
+async fn the_worker_program_submits_untrusted_changes_made_through_the_proxy() {
+    let (f, end) = launched(true).await;
+    assert_eq!(end, task::TaskEnd::Submitted);
+    assert_eq!(f.count("coding_artifacts").await, 1);
+    assert!(f.count("coding_agent_calls").await > 1);
+}
+#[tokio::test]
+async fn the_worker_program_reports_failure_when_the_controller_refuses_the_model() {
+    let (f, end) = launched(false).await;
+    assert_eq!(end, task::TaskEnd::Reported(agent::AgentError::Scope));
+    assert_eq!(f.count("coding_artifacts").await, 0);
+    assert_eq!(f.count("coding_agent_calls").await, 0);
+    let phase: String =
+        sqlx::query_scalar("SELECT json_extract(state,'$.phase') FROM worker_sessions WHERE json_extract(state,'$.result') IS NOT NULL")
+            .fetch_one(&f.store.pool)
+            .await
+            .unwrap();
+    assert_eq!(phase, "Failed");
+}

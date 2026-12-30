@@ -163,6 +163,35 @@ impl RemoteCoding {
         let _ = (bootstrap, request, adapter, work);
         Err(AgentError::Unavailable)
     }
+    /// The worker's own side of the controller's model proxy. It holds no key and
+    /// reaches no provider: for every step the controller alone checks qualification,
+    /// scope and spending, and refuses all of them while its gates are closed.
+    pub(in crate::controller_keys::worker_auth) fn through_controller(
+        work: &CodingWork,
+        directory: PathBuf,
+    ) -> Result<Self, AgentError> {
+        let model = work.model_account.as_ref().ok_or(AgentError::Scope)?;
+        let adapter = super::proxy::adapter(work).map_err(|_| AgentError::Scope)?;
+        Ok(Self {
+            work: work.identity.clone(),
+            adapter,
+            connection: work.connection.clone(),
+            account: model.account.clone(),
+            provider: model.provider.clone(),
+            model: work.profile.model.as_str().into(),
+            effort: work.profile.effort,
+            mode: work.profile.access_mode,
+            directory,
+            account_home: cli::runtime_identity(work, adapter)?,
+            max_steps: 8,
+            max_context: 65536,
+            max_output: 65536,
+            max_output_tokens: 8192,
+            #[cfg(test)]
+            api: None,
+            cli: None,
+        })
+    }
     fn validate(&self, w: &CodingWork, now: i64) -> Result<(), AgentError> {
         w.validate(&w.binding, now).map_err(|_| AgentError::Scope)?;
         let model_account = w.model_account.as_ref().ok_or(AgentError::Scope)?;

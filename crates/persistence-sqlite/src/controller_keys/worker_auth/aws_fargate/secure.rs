@@ -193,11 +193,38 @@ impl DeliveredPossession {
         body.push_str("\"}");
         Ok(body)
     }
+    #[cfg(any(test, feature = "offline-validation"))]
     pub(super) fn parse(
         plan: &ProtectedDelivery,
         bytes: &[u8],
         now: i64,
     ) -> Result<Self, AwsIdentityError> {
+        let value = Self::open(bytes, now)?;
+        if proof_delivery(&value.challenge) != *plan {
+            return Err(AwsIdentityError::ScopeMismatch);
+        }
+        Ok(value)
+    }
+    /// For a task that knows only its own ARN and secret, see `secrets_sdk::first_read`.
+    pub(super) fn parse_first(
+        secret: &SecretArn,
+        version: &str,
+        task: &TaskArn,
+        bytes: &[u8],
+        now: i64,
+    ) -> Result<Self, AwsIdentityError> {
+        let value = Self::open(bytes, now)?;
+        let c = &value.challenge;
+        if c.operation != PossessionOperation::Bootstrap
+            || c.secret != *secret
+            || c.secret_version != version
+            || c.execution.task != *task
+        {
+            return Err(AwsIdentityError::ScopeMismatch);
+        }
+        Ok(value)
+    }
+    fn open(bytes: &[u8], now: i64) -> Result<Self, AwsIdentityError> {
         if bytes.len() > 16384 {
             return Err(AwsIdentityError::ResourceLimit);
         }
@@ -211,7 +238,7 @@ impl DeliveredPossession {
         let value: Payload<'_> =
             serde_json::from_slice(bytes).map_err(|_| AwsIdentityError::Integrity)?;
         value.challenge.validate(now)?;
-        if value.format != 1 || proof_delivery(&value.challenge) != *plan {
+        if value.format != 1 {
             return Err(AwsIdentityError::ScopeMismatch);
         }
         Ok(Self {

@@ -2,7 +2,7 @@
 //! create/launch/delete operations. Publication requires the sealed effective-IAM
 //! gate before this capability is constructed. Existing resources start empty.
 use super::{
-    sdk::{ReadOnlyHttps, service_error},
+    sdk::{Protected, ReadOnlyHttps, service_error},
     secure::DeliveredPossession,
     *,
 };
@@ -35,25 +35,8 @@ impl SecretSdk {
         http: SharedHttpClient,
     ) -> Result<Self, AwsIdentityError> {
         plan.validate()?;
-        use aws_sdk_secretsmanager::config::{
-            BehaviorVersion, Region, retry::RetryConfig, timeout::TimeoutConfig,
-        };
-        let conf = aws_sdk_secretsmanager::config::Builder::new()
-            .region(Region::new(plan.secret.region().to_owned()))
-            .credentials_provider(credentials)
-            .http_client(http)
-            .behavior_version(BehaviorVersion::latest())
-            .retry_config(RetryConfig::disabled())
-            .timeout_config(
-                TimeoutConfig::builder()
-                    .connect_timeout(std::time::Duration::from_secs(2))
-                    .read_timeout(std::time::Duration::from_secs(4))
-                    .operation_timeout(std::time::Duration::from_secs(6))
-                    .build(),
-            )
-            .build();
         Ok(Self {
-            client: aws_sdk_secretsmanager::Client::from_conf(conf),
+            client: client(&plan.secret, credentials, http),
             plan: plan.clone(),
         })
     }
@@ -163,9 +146,9 @@ impl SecretSdk {
         }
         Ok(())
     }
-    /// Task-role consumption is intentionally private until trusted remote task
-    /// credential loading and effective isolation can be established. Tests use
-    /// the real SDK wire codec with an independently scoped private role fixture.
+    /// Reads the exact version of a known plan with a simulated task role. A launched
+    /// task starts with `first_read` instead.
+    #[cfg(any(test, feature = "offline-validation"))]
     pub(super) async fn fetch(&self, now: i64) -> Result<DeliveredPossession, AwsIdentityError> {
         let bytes = self.fetch_payload(now).await?;
         DeliveredPossession::parse(&self.plan, bytes.as_bytes(), now)
@@ -208,17 +191,90 @@ impl SecretSdk {
         Self::with_http(p, c, http).unwrap()
     }
 }
-pub(super) fn check_request(
-    p: &ProtectedDelivery,
-    r: &http::Request<SdkBody>,
-) -> Result<(), AwsIdentityError> {
+fn client(
+    secret: &SecretArn,
+    credentials: Credentials,
+    http: SharedHttpClient,
+) -> aws_sdk_secretsmanager::Client {
+    use aws_sdk_secretsmanager::config::{
+        BehaviorVersion, Region, retry::RetryConfig, timeout::TimeoutConfig,
+    };
+    aws_sdk_secretsmanager::Client::from_conf(
+        aws_sdk_secretsmanager::config::Builder::new()
+            .region(Region::new(secret.region().to_owned()))
+            .credentials_provider(credentials)
+            .http_client(http)
+            .behavior_version(BehaviorVersion::latest())
+            .retry_config(RetryConfig::disabled())
+            .timeout_config(
+                TimeoutConfig::builder()
+                    .connect_timeout(std::time::Duration::from_secs(2))
+                    .read_timeout(std::time::Duration::from_secs(4))
+                    .operation_timeout(std::time::Duration::from_secs(6))
+                    .build(),
+            )
+            .build(),
+    )
+}
+pub(super) fn first_read_http(secret: &SecretArn) -> Result<SharedHttpClient, AwsIdentityError> {
+    let connector = SharedHttpConnector::new(ReadOnlyHttps::for_first_read(secret)?);
+    Ok(http_client_fn(move |_, _| connector.clone()))
+}
+/// The first read of a task that does not know its secret's version: the version
+/// follows from the launch request, which already contains the task definition. The
+/// value itself must name this secret, the returned version and this exact task.
+pub(super) async fn first_read(
+    secret: &SecretArn,
+    task: &TaskArn,
+    credentials: Credentials,
+    http: SharedHttpClient,
+    now: i64,
+) -> Result<DeliveredPossession, AwsIdentityError> {
+    let mut reply = client(secret, credentials, http)
+        .get_secret_value()
+        .secret_id(secret.as_str())
+        .send()
+        .await
+        .map_err(|e| service_error(e.as_service_error().and_then(|e| e.meta().code())))?;
+    let bytes = Zeroizing::new(
+        reply
+            .secret_string
+            .take()
+            .ok_or(AwsIdentityError::Integrity)?,
+    );
+    if reply.arn() != Some(secret.as_str()) || reply.secret_binary().is_some() {
+        return Err(AwsIdentityError::ScopeMismatch);
+    }
+    let version = reply.version_id().ok_or(AwsIdentityError::ScopeMismatch)?;
+    DeliveredPossession::parse_first(secret, version, task, bytes.as_bytes(), now)
+}
+fn target_and_body(r: &http::Request<SdkBody>) -> Result<(&str, Value), AwsIdentityError> {
     let target = r
         .headers()
         .get("x-amz-target")
         .and_then(|v| v.to_str().ok())
         .ok_or(AwsIdentityError::InvalidInput)?;
-    let b: Value = serde_json::from_slice(r.body().bytes().ok_or(AwsIdentityError::InvalidInput)?)
+    let body = serde_json::from_slice(r.body().bytes().ok_or(AwsIdentityError::InvalidInput)?)
         .map_err(|_| AwsIdentityError::InvalidInput)?;
+    Ok((target, body))
+}
+pub(super) fn check_protected(
+    p: &Protected,
+    r: &http::Request<SdkBody>,
+) -> Result<(), AwsIdentityError> {
+    match p {
+        Protected::Delivery(p) => check_request(p, r),
+        Protected::FirstRead(secret) => match target_and_body(r)? {
+            ("secretsmanager.GetSecretValue", b) if b == json!({"SecretId":secret}) => Ok(()),
+            _ => Err(AwsIdentityError::LiveLaunchDisabled),
+        },
+    }
+}
+pub(super) fn check_request(
+    p: &ProtectedDelivery,
+    r: &http::Request<SdkBody>,
+) -> Result<(), AwsIdentityError> {
+    let (target, b) = target_and_body(r)?;
     if b.get("SecretId").and_then(Value::as_str) != Some(p.secret.as_str()) {
         return Err(AwsIdentityError::ScopeMismatch);
     }
