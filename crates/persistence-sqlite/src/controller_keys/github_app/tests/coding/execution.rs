@@ -227,14 +227,11 @@ async fn coding_execution_process() {
                 serde_json::from_value(config["delivery"].clone()).unwrap();
             let credential=crate::controller_keys::worker_auth::aws_fargate::execution::verifier::VerifierCredential::fixture_parse(&plan,config["protected"].as_str().unwrap().as_bytes(),now).unwrap();
             credential
-                .fixture_tls(
+                .into_client(
                     crate::controller_keys::worker_auth::https::client::ControllerEndpoint::parse(
                         url,
                     )
                     .unwrap(),
-                    crate::controller_keys::worker_auth::https::tls::fixture_client(
-                        rustls::pki_types::CertificateDer::from(ca),
-                    ),
                 )
                 .unwrap()
         } else {
@@ -330,6 +327,7 @@ async fn coding_proxy_concurrent_openai_anthropic_r09_git() {
     )
     .await;
 }
+// Boxed: the scenario is one very large future, close to the default stack.
 async fn coding_work_end_to_end_proxy(
     fargate: bool,
     agents: Option<(
@@ -338,7 +336,10 @@ async fn coding_work_end_to_end_proxy(
     )>,
     proxy: bool,
 ) {
-    coding_work_end_to_end_qualified(fargate, agents, proxy, false).await;
+    Box::pin(coding_work_end_to_end_qualified(
+        fargate, agents, proxy, false,
+    ))
+    .await;
 }
 async fn coding_work_end_to_end_qualified(
     fargate: bool,
@@ -527,6 +528,8 @@ async fn coding_work_end_to_end_qualified(
                 .launch_verifier(l, f.clock.as_ref())
                 .await
                 .unwrap();
+            // The separate process learns this certificate only from its secret.
+            execution.trust(&net.ca);
             execution.distribution(l).await;
             execution.adapter.authorize_verifier(l).await.unwrap();
             assert!(
@@ -907,11 +910,12 @@ async fn ready_inputs_mode(
         candidate: r,
         files,
     };
-    let client = VerifierHttpClient::new(
+    let client = VerifierHttpClient::pinned(
         crate::controller_keys::worker_auth::https::client::ControllerEndpoint::parse(
             "https://localhost/",
         )
         .unwrap(),
+        crate::controller_keys::worker_auth::https::tls::CertificatePin::of(&vec![0].into()),
         g.execution,
         Zeroizing::new(key),
     )
@@ -1861,11 +1865,11 @@ async fn fargate_verifier_timeout_terminates_ordinary_descendant_group() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn qualified_simulation_api_proxy_independent_fargate_r09_and_git() {
     use crate::controller_keys::worker_auth::https::agent::Adapter;
-    coding_work_end_to_end_qualified(
+    Box::pin(coding_work_end_to_end_qualified(
         true,
         Some((Adapter::OpenAiApi, Adapter::AnthropicApi)),
         true,
         true,
-    )
+    ))
     .await;
 }

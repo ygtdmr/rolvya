@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AtMostTheOneUseSecrets",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": "arn:aws:secretsmanager:eu-central-1:*:secret:rolvya/attempt/*"
+    },
+    {
+      "Sid": "NothingElseEver",
+      "Effect": "Deny",
+      "NotAction": "secretsmanager:GetSecretValue",
+      "Resource": "*"
+    }
+  ]
+}

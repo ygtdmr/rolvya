@@ -14,6 +14,8 @@ pub(in crate::controller_keys) enum InfrastructureOperation {
     LaunchExecution,
     StopExecution,
     ReconcileExecution,
+    CreateAttemptResources,
+    RemoveAttemptResources,
 }
 impl InfrastructureOperation {
     pub(in crate::controller_keys) fn name(self) -> &'static str {
@@ -24,6 +26,8 @@ impl InfrastructureOperation {
             Self::LaunchExecution => "launch_execution",
             Self::StopExecution => "stop_execution",
             Self::ReconcileExecution => "reconcile_execution",
+            Self::CreateAttemptResources => "create_attempt_resources",
+            Self::RemoveAttemptResources => "remove_attempt_resources",
         }
     }
 }
@@ -86,6 +90,12 @@ impl VerifiedInfrastructureUse {
                 | InfrastructureOperation::ReconcileExecution
         ) {
             "aws_lifecycle_credential_uses"
+        } else if matches!(
+            self.operation,
+            InfrastructureOperation::CreateAttemptResources
+                | InfrastructureOperation::RemoveAttemptResources
+        ) {
+            "aws_attempt_credential_uses"
         } else {
             "aws_credential_uses"
         };

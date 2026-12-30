@@ -36,7 +36,7 @@ The launch record allows no environment variables and one fixed command, so the 
 | `rolvya.controller` | Address of the worker listener, `https://host:port/` |
 | `rolvya.bootstrap-secret` | Full ARN of this attempt's secret, in the task's own account and region |
 
-Labels are addresses, not proof. Whoever may register task definitions can already choose the image and the role, so labels give that person nothing new. The controller does not check the labels yet; it must do so before it launches real workers.
+Labels are addresses, not proof. Whoever may register task definitions can already choose the image and the role, so labels give that person nothing new. With [resources per attempt](../decisions/0058-resources-per-attempt.md) the controller writes both labels itself and compares them with its record immediately before launch.
 
 **Approved by the Owner on 2026-12-30:** the first read asks for the secret's current value instead of an exact version, which differs from the [earlier rule](aws-fargate-bootstrap-possession.md). The exact version cannot be known: it follows from the launch request, and that request already contains the task definition. In exchange, the task accepts a value only if it names this secret, the version that AWS returned and this very task, is not expired and is a first proof. The controller still checks everything against its own records. Renewals name their exact version.
 
@@ -62,4 +62,4 @@ Not tested:
 - The complete program in one piece. It asks only AWS's real addresses for its secret, and there is no switch for a test.
 - A real model. The proxy allows a call 8 seconds and a run 8 calls, which may be too little for real work; this belongs to [#59](https://github.com/ygtdmr/rolvya/issues/59).
 
-Still missing for real workers: the network path to the [worker listener](../operations/controller-installation.md#listener-for-workers) on a real host, the certificate digest for the separate verifier, creation of role, secret and labelled task definition per attempt, and the open gates of [#58](https://github.com/ygtdmr/rolvya/issues/58) and #59.
+Still missing for real workers: the network path to the [worker listener](../operations/controller-installation.md#listener-for-workers) on a real host, the AWS account setup for [resources per attempt](../decisions/0058-resources-per-attempt.md), and the open gates of [#58](https://github.com/ygtdmr/rolvya/issues/58) and #59.

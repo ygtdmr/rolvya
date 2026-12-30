@@ -196,8 +196,8 @@ fn failure() -> ConnectorError {
     ConnectorError::user(Box::new(E::UnverifiedControllerAuthority))
 }
 /// Labels of the container in its task definition. They are addresses, not proof.
-const CONTROLLER_LABEL: &str = "rolvya.controller";
-const SECRET_LABEL: &str = "rolvya.bootstrap-secret";
+pub(super) const CONTROLLER_LABEL: &str = "rolvya.controller";
+pub(super) const SECRET_LABEL: &str = "rolvya.bootstrap-secret";
 const TASK_LABEL: &str = "com.amazonaws.ecs.task-arn";
 /// Longer than the controller's launch and delivery window of 90 s would be useless.
 const DELIVERY_LIMIT: Duration = Duration::from_secs(90);

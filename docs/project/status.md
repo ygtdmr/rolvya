@@ -2,7 +2,25 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Listener for workers in the installed controller (2026-12-30; branch `feat/worker-listener`, not merged)
+## Role, secret and task definition per attempt (2026-12-30; branch `feat/verifier-certificate-pin`, not merged)
+
+Next part toward real workers. **Nothing was created at AWS, and creation, removal and launch stay closed in production.** Security-relevant, approved by the Owner: [ADR 0058](../decisions/0058-resources-per-attempt.md).
+
+- For an account approved this way, the controller creates one role, one empty secret and one labelled task definition per attempt and purpose, compares what AWS returns, and deletes them once no task can use them. A crash or a lost answer leads to no second set.
+- Immediately before launch it compares the task definition and its labels with its own record.
+- `deploy/aws-worker` contains the limit of every such role and the permissions of the controller. A test compares them with the calls that the code makes. They have not been checked by AWS.
+- Migration `0035`; new dependency `aws-sdk-iam` 1.146.0, and `percent-encoding` 2.3.2, which was already in use indirectly.
+- Not covered: the offline validation build still uses fixed names. Resources of a launch with an unknown outcome stay until someone looks. Spend: none.
+
+## Certificate digest for the separate verifier (2026-12-30; branch `feat/verifier-certificate-pin`, not merged)
+
+Applies [ADR 0057](../decisions/0057-worker-listener.md) to the verifier. **Production launch stays closed, and no verifier has run at AWS.**
+
+- The verifier's protected payload now names the digest of the controller's certificate (format 2), and the verifier trusts only that one instead of public certificates.
+- The offline validation build no longer passes its certificate to the simulated verifier separately; the verifier learns it only from its payload, as at AWS.
+- No migration and no new dependency. Spend: none.
+
+## Listener for workers in the installed controller (2026-12-30; merged in PR #130 at `146555b`)
 
 Next part toward real workers. **The listener is off by default and refuses every worker; production launch and the model proxy stay closed.** Security-relevant, approved by the Owner: [ADR 0057](../decisions/0057-worker-listener.md).
 
@@ -10,7 +28,7 @@ Next part toward real workers. **The listener is off by default and refuses ever
 - The one-use secret now names the digest of the controller's certificate, and a worker trusts only that one. The format of the secret's content changed from 1 to 2; no secret was ever delivered in production.
 - A failed accept, for example because a peer hung up, no longer ends the worker listener.
 - No migration and no new dependency. Tested on loopback only. Not verified: that a Fargate task reaches the listener over IPv6.
-- Still missing: the network path on a real host, the digest for the separate verifier, and the setup of role, secret and task definition per attempt. Spend: none.
+- Still missing: the network path on a real host. Spend: none.
 
 ## Coding worker program and image (2026-12-30; merged in PR #129 at `6648ad0`)
 

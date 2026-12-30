@@ -504,6 +504,27 @@ async fn fargate_verifier_current_account_revocation_and_tls_replay_deny_pending
     let client = client(&f, &l, &v, &net, &url).await;
     client.inputs(f.clock.now().unwrap()).await.unwrap();
     assert!(client.fixture_wrong_tls().await.is_err());
+    // This delivery names another certificate, so the same address is not trusted.
+    let (delivery, payload) = v.task_payload(&l, f.clock.now().unwrap()).await;
+    let parse = |body: &str| {
+        fv::VerifierCredential::fixture_parse(&delivery, body.as_bytes(), f.clock.now().unwrap())
+    };
+    let stranger = parse(&payload)
+        .unwrap()
+        .into_client(
+            crate::controller_keys::worker_auth::https::client::ControllerEndpoint::parse(&url)
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        stranger.inputs(f.clock.now().unwrap()).await,
+        Err(crate::controller_keys::worker_auth::https::client::ClientError::TlsOrNetwork)
+    ));
+    // A payload in the old format, or one that names no certificate, is refused.
+    let start = payload.find(",\"controller\"").unwrap();
+    let end = payload.find(",\"launch\"").unwrap();
+    assert!(parse(&payload.replacen("\"format\":2", "\"format\":1", 1)).is_err());
+    assert!(parse(&format!("{}{}", &payload[..start], &payload[end..])).is_err());
     v.revoke_account().await;
     assert!(client.inputs(f.clock.now().unwrap()).await.is_err());
     assert_eq!(f.count("coding_verifier_reports").await, 0);
@@ -766,6 +787,7 @@ async fn fargate_verifier_sigkill_preparation_effect_receipt_and_grant_reopen() 
             VerifierConfiguration {
                 executables: vec![],
             },
+            crate::controller_keys::worker_auth::https::tls::CertificatePin::of(&vec![0].into()),
         )
         .await
         .unwrap();

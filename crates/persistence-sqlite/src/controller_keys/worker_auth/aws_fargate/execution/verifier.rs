@@ -2,6 +2,7 @@
 //! authority. No public activation or caller-installed identity verifier exists.
 use super::*;
 use crate::BeginImmediate as _;
+use crate::controller_keys::worker_auth::https::tls::CertificatePin;
 use crate::orchestration::{
     SyntheticCoordinator,
     coding::{
@@ -119,15 +120,17 @@ impl FargateExecution {
         p: Arc<dyn SchedulerPolicy>,
         co: SyntheticCoordinator,
         configuration: VerifierConfiguration,
+        controller: CertificatePin,
     ) -> Result<Self, E> {
         let mut a = Self::open(b, p).await?;
-        a.configure_verifier(co, configuration)?;
+        a.configure_verifier(co, configuration, controller)?;
         Ok(a)
     }
     pub(super) fn configure_verifier(
         &mut self,
         co: SyntheticCoordinator,
         configuration: VerifierConfiguration,
+        controller: CertificatePin,
     ) -> Result<(), E> {
         if co.coding_installation().map_err(|_| E::KeyUnavailable)?
             != self.identity.guard.controller().installation
@@ -136,6 +139,7 @@ impl FargateExecution {
         }
         self.coordinator = Some(Arc::new(co));
         self.verifier_configuration = Some(configuration);
+        self.controller = Some(controller);
         self.purpose = "verifier";
         Ok(())
     }
@@ -468,7 +472,7 @@ pub(crate) async fn grant_in(
                 || a.project != g.binding.task.plan.project_id
                 || a.account_ref != r.account_ref
                 || a.version != r.account_version
-                || a.workload != r.workload
+                || !a.workload.approves(&r.workload)
                 || a.revoked
                 || now >= a.valid_until
             {
@@ -490,7 +494,7 @@ pub(crate) async fn grant_in(
             if offline || a.origin_is_reviewed() {
                 let consent =
                     super::super::consent::current(c, k, &a.project, &a.account_ref, now).await?;
-                if consent.enrollment.workload != r.workload
+                if !consent.enrollment.workload.approves(&r.workload)
                     || consent.enrollment.expected_version + 1 != r.account_version
                 {
                     return Err(E::Revoked);
@@ -566,7 +570,7 @@ impl FargateExecution {
         let (cmd, _, _) = worker_control::command(&mut tx, l)
             .await
             .map_err(worker_error)?;
-        self.authority(&mut tx, &r, &cmd, now).await?;
+        Box::pin(self.authority(&mut tx, &r, &cmd, now)).await?;
         let (_, current) = self.verifier_plan_in(&mut tx, l).await?;
         if current != p || now < started {
             return Err(E::Conflict);
@@ -661,14 +665,15 @@ impl FargateExecution {
         }
         // Activation stays sealed. Even a restored fixture record is rejected by
         // the production grant validator. No raw signing key is persisted here.
-        let payload = VerifierCredential::payload(&g, &r.digest()?, &pkcs)?;
+        let controller = self.controller.ok_or(E::UnverifiedControllerAuthority)?;
+        let payload = VerifierCredential::payload(controller, &g, &r.digest()?, &pkcs)?;
         tx.commit().await?;
         self.distribution.publish_verifier(&p, payload).await?;
         let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let end = self.identity.now()?;
         fact.check(&p, end)?;
         self.distribution.current(&p, end)?;
-        self.authority(&mut tx, &r, &cmd, end).await?;
+        Box::pin(self.authority(&mut tx, &r, &cmd, end)).await?;
         self.coordinator
             .as_ref()
             .ok_or(E::UnverifiedControllerAuthority)?
@@ -692,10 +697,12 @@ impl FargateExecution {
 /// ```compile_fail
 /// use rolvya_persistence_sqlite::controller_keys::worker_auth::aws_fargate::execution::verifier::VerifierCredential;
 /// fn forge(grant: rolvya_persistence_sqlite::orchestration::coding::execution::VerifierExecution) {
-///     let credential = VerifierCredential { grant, pkcs: Default::default() };
+///     let credential = VerifierCredential { controller: todo!(), grant, pkcs: Default::default() };
 /// }
 /// ```
 pub struct VerifierCredential {
+    /// The only controller certificate that the verifier may trust (ADR 0057).
+    controller: CertificatePin,
     grant: VerifierExecution,
     pkcs: Zeroizing<Vec<u8>>,
 }
@@ -705,10 +712,18 @@ impl std::fmt::Debug for VerifierCredential {
     }
 }
 impl VerifierCredential {
-    fn payload(g: &VerifierExecution, launch: &str, key: &[u8]) -> Result<Zeroizing<String>, E> {
+    fn payload(
+        controller: CertificatePin,
+        g: &VerifierExecution,
+        launch: &str,
+        key: &[u8],
+    ) -> Result<Zeroizing<String>, E> {
         use base64::Engine;
         // JSON credential bytes remain only in a zeroizing delivery buffer.
-        let mut s = Zeroizing::new(format!("{{\"format\":1,\"launch\":\"{launch}\",\"grant\":"));
+        let mut s = Zeroizing::new(format!(
+            "{{\"format\":2,\"controller\":\"{}\",\"launch\":\"{launch}\",\"grant\":",
+            String::from(controller)
+        ));
         s.push_str(&serde_json::to_string(g).map_err(|_| E::Integrity)?);
         s.push_str(",\"pkcs8\":\"");
         let encoded = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(key));
@@ -722,6 +737,7 @@ impl VerifierCredential {
         #[serde(deny_unknown_fields)]
         struct Payload<'a> {
             format: u16,
+            controller: CertificatePin,
             launch: &'a str,
             grant: VerifierExecution,
             pkcs8: &'a str,
@@ -730,7 +746,7 @@ impl VerifierCredential {
             return Err(E::ExpiredEvidence);
         }
         let data: Payload<'_> = serde_json::from_slice(body).map_err(|_| E::Integrity)?;
-        if data.format != 1
+        if data.format != 2
             || data.launch.len() != 64
             || data
                 .grant
@@ -759,6 +775,7 @@ impl VerifierCredential {
             return Err(E::Integrity);
         }
         Ok(Self {
+            controller: data.controller,
             grant: data.grant,
             pkcs,
         })
@@ -770,8 +787,9 @@ impl VerifierCredential {
         crate::controller_keys::worker_auth::https::verifier::VerifierHttpClient,
         crate::controller_keys::worker_auth::https::client::ClientError,
     > {
-        crate::controller_keys::worker_auth::https::verifier::VerifierHttpClient::new(
+        crate::controller_keys::worker_auth::https::verifier::VerifierHttpClient::pinned(
             endpoint,
+            self.controller,
             self.grant.execution,
             self.pkcs,
         )
@@ -787,22 +805,6 @@ impl VerifierCredential {
         now: i64,
     ) -> Result<Self, E> {
         Self::parse(p, body, now)
-    }
-    pub(in crate::controller_keys::worker_auth) fn offline_client(
-        self,
-        endpoint: crate::controller_keys::worker_auth::https::client::ControllerEndpoint,
-        root: rustls::pki_types::CertificateDer<'static>,
-    ) -> Result<
-        crate::controller_keys::worker_auth::https::verifier::VerifierHttpClient,
-        crate::controller_keys::worker_auth::https::client::ClientError,
-    > {
-        use crate::controller_keys::worker_auth::https::{client::ClientError, tls, verifier};
-        verifier::VerifierHttpClient::with_tls(
-            endpoint,
-            self.grant.execution,
-            self.pkcs,
-            tls::offline_client(root).map_err(|_| ClientError::TlsOrNetwork)?,
-        )
     }
 }
 
@@ -893,7 +895,15 @@ pub(crate) mod fixture {
             co: SyntheticCoordinator,
             configuration: VerifierConfiguration,
         ) {
-            self.adapter.configure_verifier(co, configuration).unwrap();
+            // No controller holds this certificate; see `trust`.
+            let nobody = CertificatePin::of(&vec![0].into());
+            self.adapter
+                .configure_verifier(co, configuration, nobody)
+                .unwrap();
+        }
+        /// Delivers the digest of this certificate from now on.
+        pub(crate) fn trust(&mut self, certificate: &[u8]) {
+            self.adapter.controller = Some(CertificatePin::of(&certificate.into()));
         }
         pub(crate) fn allocation(&self, now: i64) -> BootstrapAllocation {
             let suffix = &coding::commitment(&self.expected).unwrap().as_str()[..24].to_owned();

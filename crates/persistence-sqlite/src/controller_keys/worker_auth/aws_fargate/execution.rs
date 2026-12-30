@@ -5,6 +5,8 @@ mod cost;
 mod model;
 mod qualification;
 mod reconciliation;
+mod resources;
+mod resources_sdk;
 pub(crate) use reconciliation::inspect_journal;
 pub use reconciliation::{
     JournalCursor, JournalPurpose, ReconciledExecution, ReconciledFinance, ReconciliationPage,
@@ -36,6 +38,7 @@ pub use cost::{ExposureEnvelope, UnitRate};
 use model::digest;
 pub use model::{BootstrapAllocation, ExecutionStatus, LaunchRequest, StopReason};
 use model::{encode, operation_token};
+pub use resources::AttemptResources;
 use sqlx::{Row, SqliteConnection};
 use std::sync::Arc;
 pub use task_loader::{TaskBootstrapLoader, VerifierTaskLoader};
@@ -61,6 +64,8 @@ pub struct FargateExecution {
     distribution: Arc<dyn super::secure::RestrictedDistribution>,
     coordinator: Option<Arc<crate::orchestration::SyntheticCoordinator>>,
     verifier_configuration: Option<verifier::VerifierConfiguration>,
+    /// Certificate of the worker listener, delivered to the verifier (ADR 0057).
+    controller: Option<super::super::https::tls::CertificatePin>,
     /// RC-04 network-free simulator; the field does not exist in production.
     #[cfg(feature = "offline-validation")]
     offline: Option<Arc<offline::OfflineSeam>>,
@@ -121,6 +126,7 @@ impl FargateExecution {
             purpose: "coding",
             coordinator: None,
             verifier_configuration: None,
+            controller: None,
             #[cfg(feature = "offline-validation")]
             offline: None,
             #[cfg(test)]
@@ -160,27 +166,7 @@ impl FargateExecution {
     ) -> Result<LaunchRequest, E> {
         let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let now = self.identity.now()?;
-        let (cmd, _, _) = worker_control::command(&mut tx, lease)
-            .await
-            .map_err(worker_error)?;
-        worker_control::current(&mut tx, &cmd, self.identity.guard.policy.as_ref(), now)
-            .await
-            .map_err(worker_error)?;
-        let a = self
-            .identity
-            .account(&mut tx, &lease.task.plan.project_id, account)
-            .await?;
-        let admission = crate::admission::live(&mut tx, lease, now)
-            .await
-            .map_err(|_| E::Revoked)?;
-        if (self.purpose == "coding"
-            && (admission.permit.provider.as_str() != AWS_PROVIDER
-                || admission.permit.account != *account))
-            || a.revoked
-            || now >= a.valid_until
-        {
-            return Err(E::Revoked);
-        }
+        let (cmd, a, admission) = Box::pin(self.admitted(&mut tx, lease, account, now)).await?;
         if let Some(old) = self.load_optional(&mut tx, lease).await? {
             if old.account_ref != *account
                 || old.bootstrap != *bootstrap
@@ -188,10 +174,11 @@ impl FargateExecution {
             {
                 return Err(E::Conflict);
             }
-            self.authority(&mut tx, &old, &cmd, now).await?;
+            Box::pin(self.authority(&mut tx, &old, &cmd, now)).await?;
             tx.commit().await?;
             return Ok(old);
         }
+        let workload = Box::pin(self.attempt_workload(&mut tx, lease, &a, bootstrap)).await?;
         let (verifier, pkcs) = self.verifier_proposal(&mut tx, lease, &a, now).await?;
         let mut r = LaunchRequest {
             verifier,
@@ -202,7 +189,7 @@ impl FargateExecution {
             binding: cmd.binding().clone(),
             command_digest: rolvya_domain::worker::Digest::new(cmd.digest().map_err(worker_error)?)
                 .map_err(|_| E::Integrity)?,
-            workload: a.workload.clone(),
+            workload: workload.clone(),
             bootstrap: bootstrap.clone(),
             exposure: exposure.clone(),
             maximum: cmd.reserved(),
@@ -214,7 +201,7 @@ impl FargateExecution {
                 cmd.binding(),
                 &rolvya_domain::worker::Digest::new(cmd.digest().map_err(worker_error)?)
                     .map_err(|_| E::Integrity)?,
-                &a.workload,
+                &workload,
             )?,
             authorized_at: now,
             launch_until: bootstrap
@@ -239,7 +226,7 @@ impl FargateExecution {
             r.client_token = r.expected_token()?;
         }
         r.validate(now)?;
-        self.authority(&mut tx, &r, &cmd, now).await?;
+        Box::pin(self.authority(&mut tx, &r, &cmd, now)).await?;
         let text = encode(&r)?;
         let mac = super::consent::mac(
             &self.identity.guard.key,
@@ -279,11 +266,48 @@ impl FargateExecution {
         )
         .await?;
         self.checkpoint(Checkpoint::BeforePrepare)?;
-        self.authority(&mut tx, &r, &cmd, self.identity.now()?)
-            .await?;
+        Box::pin(self.authority(&mut tx, &r, &cmd, self.identity.now()?)).await?;
         tx.commit().await?;
         self.checkpoint(Checkpoint::AfterPrepare)?;
         Ok(r)
+    }
+    /// A live attempt of this account, whose approval is still current.
+    async fn admitted(
+        &self,
+        c: &mut SqliteConnection,
+        lease: &LeaseRef,
+        account: &EvidenceRef,
+        now: i64,
+    ) -> Result<
+        (
+            LaunchCommand,
+            AccountRecord,
+            crate::admission::AdmissionRequest,
+        ),
+        E,
+    > {
+        let (cmd, _, _) = worker_control::command(c, lease)
+            .await
+            .map_err(worker_error)?;
+        worker_control::current(c, &cmd, self.identity.guard.policy.as_ref(), now)
+            .await
+            .map_err(worker_error)?;
+        let a = self
+            .identity
+            .account(c, &lease.task.plan.project_id, account)
+            .await?;
+        let admission = crate::admission::live(c, lease, now)
+            .await
+            .map_err(|_| E::Revoked)?;
+        if (self.purpose == "coding"
+            && (admission.permit.provider.as_str() != AWS_PROVIDER
+                || admission.permit.account != *account))
+            || a.revoked
+            || now >= a.valid_until
+        {
+            return Err(E::Revoked);
+        }
+        Ok((cmd, a, admission))
     }
     async fn authority(
         &self,
@@ -318,7 +342,8 @@ impl FargateExecution {
             .await?;
         if a.installation != r.installation
             || a.version != r.account_version
-            || a.workload != r.workload
+            // Boxed: this check is part of many deep call chains.
+|| r.workload != Box::pin(self.attempt_workload(c, &r.lease(), &a, &r.bootstrap)).await?
             || a.revoked
             || now >= a.valid_until
         {
@@ -341,7 +366,7 @@ impl FargateExecution {
         let approved =
             super::consent::current(c, &self.identity.guard.key, &a.project, &a.account_ref, now)
                 .await?;
-        if approved.enrollment.workload != r.workload
+        if !approved.enrollment.workload.approves(&r.workload)
             || approved.enrollment.expected_version + 1 != r.account_version
         {
             return Err(E::Revoked);
@@ -364,6 +389,23 @@ impl FargateExecution {
                 Some(f.http(r)),
             ));
         }
+        let credentials = self
+            .control_credentials(&r.binding.task.plan.project_id, &r.account_ref, op)
+            .await?;
+        Ok(sdk::EcsSdk::new(
+            r,
+            credentials,
+            #[cfg(any(test, feature = "offline-validation"))]
+            self.transport(r),
+        ))
+    }
+    /// Loads the controller's AWS credential for one recorded operation.
+    async fn control_credentials(
+        &self,
+        project: &rolvya_domain::ids::ProjectId,
+        account: &EvidenceRef,
+        op: super::credential_use::InfrastructureOperation,
+    ) -> Result<aws_credential_types::Credentials, E> {
         let now = self.identity.now()?;
         let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let request = RequestId::new(format!(
@@ -374,8 +416,8 @@ impl FargateExecution {
         let scope = super::credential_use::VerifiedInfrastructureUse::authorize(
             &mut tx,
             &self.identity.guard.key,
-            &r.binding.task.plan.project_id,
-            &r.account_ref,
+            project,
+            account,
             &request,
             op,
             now,
@@ -389,12 +431,7 @@ impl FargateExecution {
         )
         .await?;
         tx.commit().await?;
-        Ok(sdk::EcsSdk::new(
-            r,
-            loaded.credentials,
-            #[cfg(any(test, feature = "offline-validation"))]
-            self.transport(r),
-        ))
+        Ok(loaded.credentials)
     }
     /// `None` keeps the `Disabled` mutating transport.
     #[cfg(any(test, feature = "offline-validation"))]
@@ -494,5 +531,7 @@ fn worker_error(e: crate::worker_simulation::WorkerError) -> E {
 }
 #[cfg(test)]
 pub(in crate::controller_keys::worker_auth) mod fixture;
+#[cfg(test)]
+pub(in crate::controller_keys::worker_auth) mod resources_fixture;
 
 pub(super) use store::verify_receipt;

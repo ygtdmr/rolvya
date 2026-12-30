@@ -74,6 +74,9 @@ impl LaunchRequest {
     pub fn validate(&self, now: i64) -> Result<(), E> {
         self.workload.validate()?;
         self.binding.validate().map_err(|_| E::InvalidInput)?;
+        if self.workload.is_pattern() {
+            return Err(E::RoleMismatch);
+        }
         if self.format != 1
             || self.installation.len() != 32
             || !self

@@ -17,7 +17,7 @@ use super::{
     https::{
         HttpsWorkerServer,
         client::{ClientError, ControllerEndpoint, WorkerHttpClient},
-        tls::ServerIdentity,
+        tls::{CertificatePin, ServerIdentity},
         verifier::RemoteExecution,
     },
 };
@@ -46,7 +46,6 @@ use rolvya_domain::{
     worker::{Digest, ExecutionOutcome, WorkerBody, WorkerMessage},
 };
 use rolvya_plan_validator::Limits;
-use rustls::pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::Row;
@@ -141,7 +140,6 @@ fn attempt(tries: &mut BTreeMap<(ProjectId, String), u8>, key: &(ProjectId, Stri
 #[serde(deny_unknown_fields)]
 struct VerifierInput<'a> {
     url: &'a str,
-    root: &'a str,
     delivery: ProtectedDelivery,
     /// Base64, so that parsing never copies the payload into a plain buffer.
     payload: &'a str,
@@ -156,7 +154,6 @@ struct VerifierProcess {
 impl VerifierProcess {
     async fn start(
         url: &str,
-        root: &CertificateDer<'static>,
         delivery: &ProtectedDelivery,
         payload: &Zeroizing<String>,
     ) -> Result<Self, WorkerError> {
@@ -168,7 +165,6 @@ impl VerifierProcess {
         let input = Zeroizing::new(
             serde_json::to_vec(&VerifierInput {
                 url,
-                root: &base64.encode(root),
                 delivery: delivery.clone(),
                 payload: &encoded,
             })
@@ -237,7 +233,6 @@ pub async fn run_verifier_process(input: &[u8]) -> Result<(), WorkerError> {
     let base64 = base64::engine::general_purpose::STANDARD;
     let input: VerifierInput<'_> = serde_json::from_slice(input).map_err(closed)?;
     let now = || SystemClock.now().map_err(closed);
-    let root = base64.decode(input.root).map_err(closed)?;
     let payload = Zeroizing::new(base64.decode(input.payload).map_err(closed)?);
     // The launched command pins policy and executables, whatever TLS replies.
     let [_, policy_flag, policy, image_flag, image] =
@@ -250,10 +245,7 @@ pub async fn run_verifier_process(input: &[u8]) -> Result<(), WorkerError> {
     }
     let client = VerifierCredential::offline_parse(&input.delivery, &payload, now()?)
         .map_err(closed)?
-        .offline_client(
-            ControllerEndpoint::parse(input.url).map_err(closed)?,
-            CertificateDer::from(root),
-        )
+        .into_client(ControllerEndpoint::parse(input.url).map_err(closed)?)
         .map_err(closed)?;
     let inputs = client.inputs(now()?).await.map_err(closed)?;
     let host = RemoteExecution::offline(
@@ -285,18 +277,17 @@ pub struct OfflineFleet {
     git: Arc<OfflineGit>,
     registry: Arc<ProviderRegistry>,
     billing: Arc<OfflineBilling>,
-    root: CertificateDer<'static>,
+    controller: CertificatePin,
     host: String,
 }
 impl OfflineFleet {
-    /// `registry` backs the multi-project policy of the worker boundary; `root` is the host's offline certificate, the verifier process's only trust.
+    /// `registry` backs the multi-project policy of the worker boundary.
     pub(in crate::controller_keys) async fn open(
         bootstrap: &ControllerBootstrap,
         registry: Arc<ProviderRegistry>,
         billing: Arc<OfflineBilling>,
         git: Arc<OfflineGit>,
         tls: ServerIdentity,
-        root: CertificateDer<'static>,
         host: String,
     ) -> Result<Self, WorkerError> {
         let world = Arc::new(OfflineAws::default());
@@ -307,7 +298,8 @@ impl OfflineFleet {
         let execution = FargateExecution::open_offline(bootstrap, identity.clone(), world.clone())
             .await
             .map_err(closed)?;
-        let service = aws::bootstrap(identity.clone(), world.clone(), tls.pin());
+        let controller = tls.pin();
+        let service = aws::bootstrap(identity.clone(), world.clone(), controller);
         let server = HttpsWorkerServer::open_offline(bootstrap, policy, tls, service, git.clone())
             .await
             .map_err(closed)?;
@@ -323,7 +315,7 @@ impl OfflineFleet {
             git,
             registry,
             billing,
-            root,
+            controller,
             host,
         })
     }
@@ -484,6 +476,7 @@ impl OfflineFleet {
                             .await
                             .map_err(closed)?,
                         aws::verifier_configuration(&l.task.task_id).map_err(closed)?,
+                        self.controller,
                     )
                     .map_err(closed)?,
             )
@@ -555,7 +548,11 @@ impl OfflineFleet {
         let co = self.git.coordinator(project).await.map_err(closed)?;
         let verifier = f
             .execution
-            .offline_verifier(co, aws::verifier_configuration(task).map_err(closed)?)
+            .offline_verifier(
+                co,
+                aws::verifier_configuration(task).map_err(closed)?,
+                self.controller,
+            )
             .map_err(closed)?;
         f.world
             .register(&l.task, Purpose::Verifier)
@@ -594,7 +591,7 @@ impl OfflineFleet {
                 )
                 .await
                 .map_err(closed)?;
-            let mut process = VerifierProcess::start(url, &self.root, &delivery, &payload).await?;
+            let mut process = VerifierProcess::start(url, &delivery, &payload).await?;
             let deadline = tokio::time::Instant::now() + VERIFIER_LIMIT;
             // Each verifier request needs a provider inspection younger than 15 s.
             while !process.finished(REINSPECT).await? {
@@ -776,7 +773,6 @@ pub(in crate::controller_keys) mod process_tests {
             delivery.execution.workload.command = command.into_iter().map(str::to_owned).collect();
             let input = serde_json::to_vec(&super::VerifierInput {
                 url: "https://localhost:1/",
-                root: "AA==",
                 delivery,
                 payload: "e30=",
             })

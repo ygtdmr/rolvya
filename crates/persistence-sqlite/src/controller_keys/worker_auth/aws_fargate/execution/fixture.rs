@@ -24,6 +24,8 @@ pub(in crate::controller_keys::worker_auth) struct World {
     pub behavior: AtomicU8,
     pub status: Mutex<String>,
     pub requests: Mutex<Vec<Value>>,
+    /// Stateful IAM, Secrets Manager and task definitions, where a test needs them.
+    pub resources: Mutex<Option<Arc<super::resources_fixture::Cloud>>>,
 }
 impl World {
     pub(in crate::controller_keys::worker_auth) async fn new(
@@ -52,6 +54,7 @@ impl World {
             behavior: AtomicU8::new(0),
             status: Mutex::new("RUNNING".into()),
             requests: Mutex::new(Vec::new()),
+            resources: Mutex::new(None),
         })
     }
     pub(in crate::controller_keys::worker_auth) async fn stop_count(&self) -> i64 {
@@ -89,6 +92,10 @@ impl World {
             return Err(E::ExpiredEvidence);
         }
         Ok(())
+    }
+    pub(super) fn resource_http(&self) -> Result<SharedHttpClient, E> {
+        let cloud = self.resources.lock().unwrap().clone();
+        Ok(cloud.ok_or(E::LiveLaunchDisabled)?.http())
     }
     pub(super) fn http(self: &Arc<Self>, r: &LaunchRequest) -> SharedHttpClient {
         let connector = SharedHttpConnector::new(Connector {
@@ -162,7 +169,11 @@ impl HttpConnector for Connector {
                     if mode == 8 {
                         d["taskRoleArn"] = json!(e.workload.execution_role)
                     }
-                    json!({"taskDefinition":d})
+                    let cloud = c.world.resources.lock().unwrap().clone();
+                    match cloud {
+                        Some(cloud) => cloud.definition(&b).1,
+                        None => json!({"taskDefinition":d}),
+                    }
                 }
                 "AmazonEC2ContainerServiceV20141113.RunTask" => {
                     assert_eq!(b["clientToken"], c.request.client_token);
