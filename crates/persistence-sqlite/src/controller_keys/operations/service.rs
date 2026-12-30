@@ -1,6 +1,6 @@
 use super::super::{
     human_auth::sessions::https::{BrowserAssets, HumanBrowserServer, asset_kind},
-    worker_auth::https::tls::ServerIdentity,
+    worker_auth::https::{HttpsWorkerServer, tls::ServerIdentity},
 };
 use super::*;
 use crate::orchestration::planning::PlanningAuthority;
@@ -51,6 +51,8 @@ pub struct ControllerService {
     operator: HostOperator,
     server: std::sync::Arc<HumanBrowserServer>,
     runtime: RuntimeLauncher,
+    /// ADR 0057; admits no worker.
+    worker: Option<(std::sync::Arc<HttpsWorkerServer>, std::net::SocketAddr)>,
     /// RC-04 simulated worker infrastructure; absent from production builds.
     #[cfg(feature = "offline-validation")]
     fleet: Option<super::super::worker_auth::offline::OfflineFleet>,
@@ -75,7 +77,28 @@ impl ControllerService {
         drop(key);
         let assets = validated_assets(&operator.config).await?;
         let identity = tls_identity(&operator.config)?;
-        Self::build(operator, identity, assets, None, None).await
+        Self::build(operator, identity, assets, None, None)
+            .await?
+            .with_worker_listener()
+            .await
+    }
+    /// ADR 0057: adds the configured worker listener, if any.
+    pub(super) async fn with_worker_listener(mut self) -> Result<Self, OperationError> {
+        let config = &self.operator.config;
+        if let Some(worker) = &config.worker_listener {
+            let (chain, key, host) = worker_tls_files(worker)?;
+            let identity = ServerIdentity::from_own_der(chain, key, &host)
+                .map_err(|_| OperationError::Unauthorized)?;
+            let server = HttpsWorkerServer::open_installed(
+                &self.operator.bootstrap,
+                identity,
+                worker.allowed_networks.clone(),
+            )
+            .await
+            .map_err(|_| OperationError::Unavailable)?;
+            self.worker = Some((server, worker.listen));
+        }
+        Ok(self)
     }
     /// RC-04 offline-validation composition. Exists only in the offline build.
     /// Loopback-only TLS without WebPKI trust, the offline planner, and the
@@ -110,7 +133,7 @@ impl ControllerService {
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .ok_or(OperationError::InvalidConfiguration)?;
-        let root = certificate_chain(&operator.config)?
+        let root = certificate_chain(&operator.config.certificate_chain)?
             .pop()
             .ok_or(OperationError::InvalidConfiguration)?;
         let git = std::sync::Arc::new(
@@ -246,6 +269,7 @@ impl ControllerService {
             operator,
             server,
             runtime,
+            worker: None,
             #[cfg(feature = "offline-validation")]
             fleet: None,
         })
@@ -266,10 +290,26 @@ impl ControllerService {
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<(), OperationError> {
+        // Bound first, so that a wrong worker address stops the start instead of being missed.
+        let worker = match self.worker {
+            Some((server, address)) => Some((
+                server,
+                tokio::net::TcpListener::bind(address)
+                    .await
+                    .map_err(|_| OperationError::Unavailable)?,
+            )),
+            None => None,
+        };
         println!(
             "{{\"event\":\"human_https_listener_bound\",\"billable_execution_allowed\":false}}"
         );
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let worker = worker.map(|(server, listener)| {
+            println!(
+                "{{\"event\":\"worker_https_listener_bound\",\"billable_execution_allowed\":false}}"
+            );
+            tokio::spawn(server.serve(listener, std::future::pending()))
+        });
         let (mode, mut runtime) = (self.runtime)(stop.subscribe());
         println!(
             "{{\"event\":\"control_loop_started\",\"mode\":\"{}\",\"billable_execution_allowed\":false}}",
@@ -313,6 +353,11 @@ impl ControllerService {
             .await
             .map_err(|_| OperationError::Unavailable);
         let _ = stop.send(true);
+        // Nobody is admitted there, so no connection is worth waiting for.
+        if let Some(worker) = worker {
+            worker.abort();
+            let _ = worker.await;
+        }
         // Durable state is transactional, so aborting a stuck fleet loses no
         // authority; an unfinished attempt is fenced by its lease.
         #[cfg(feature = "offline-validation")]
@@ -481,7 +526,7 @@ fn persistent_storage(config: &DeploymentConfig) -> Result<bool, OperationError>
 fn tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationError> {
     let (chain, key, host) = tls_files(config)?;
     if config.reverse_proxy.is_some() {
-        ServerIdentity::from_proxied_der(chain, key, &host)
+        ServerIdentity::from_own_der(chain, key, &host)
     } else {
         ServerIdentity::from_der(chain, key, &host)
     }
@@ -492,10 +537,10 @@ const MAX_CHAIN: usize = 8;
 /// Every configured certificate, leaf first. One file holds one or more DER certificates
 /// back to back, so a renewal may change the chain length without a configuration change.
 fn certificate_chain(
-    config: &DeploymentConfig,
+    files: &[PathBuf],
 ) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>, OperationError> {
     let mut chain = Vec::new();
-    for path in &config.certificate_chain {
+    for path in files {
         let bytes = files::private_file(path, 16384)?;
         let mut rest = &bytes[..];
         // An empty file is an error, not an absent certificate.
@@ -526,40 +571,56 @@ fn der_sequence(bytes: &[u8]) -> Option<usize> {
     let length = header + content;
     (length <= bytes.len()).then_some(length)
 }
+type TlsFiles = (
+    Vec<rustls::pki_types::CertificateDer<'static>>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+    String,
+);
 /// The configured certificate chain, private key and canonical host name, as read by `serve`.
-pub(super) fn tls_files(
-    config: &DeploymentConfig,
-) -> Result<
-    (
-        Vec<rustls::pki_types::CertificateDer<'static>>,
-        rustls::pki_types::PrivateKeyDer<'static>,
-        String,
-    ),
-    OperationError,
-> {
-    use rustls::pki_types::PrivateKeyDer;
-    let chain = certificate_chain(config)?;
-    let key_bytes = files::private_file(&config.tls_key, 16384)?;
-    let key = PrivateKeyDer::try_from(&key_bytes[..])
-        .map_err(|_| OperationError::InvalidConfiguration)?
-        .clone_key();
-    let origin = url::Url::parse(&config.canonical_origin)
-        .map_err(|_| OperationError::InvalidConfiguration)?;
+pub(super) fn tls_files(config: &DeploymentConfig) -> Result<TlsFiles, OperationError> {
+    identity_files(
+        &config.certificate_chain,
+        &config.tls_key,
+        &config.canonical_origin,
+    )
+}
+/// The same for the worker listener, which has exactly one certificate.
+pub(super) fn worker_tls_files(worker: &WorkerListenerConfig) -> Result<TlsFiles, OperationError> {
+    let files = identity_files(
+        std::slice::from_ref(&worker.certificate),
+        &worker.tls_key,
+        &worker.origin,
+    )?;
+    if files.0.len() != 1 {
+        return Err(OperationError::InvalidConfiguration);
+    }
+    Ok(files)
+}
+fn identity_files(
+    certificates: &[PathBuf],
+    key: &Path,
+    origin: &str,
+) -> Result<TlsFiles, OperationError> {
+    let chain = certificate_chain(certificates)?;
+    let key = private_key(key)?;
+    let origin = url::Url::parse(origin).map_err(|_| OperationError::InvalidConfiguration)?;
     let host = origin
         .host_str()
         .ok_or(OperationError::InvalidConfiguration)?
         .to_owned();
     Ok((chain, key, host))
 }
+fn private_key(path: &Path) -> Result<rustls::pki_types::PrivateKeyDer<'static>, OperationError> {
+    let bytes = files::private_file(path, 16384)?;
+    Ok(rustls::pki_types::PrivateKeyDer::try_from(&bytes[..])
+        .map_err(|_| OperationError::InvalidConfiguration)?
+        .clone_key())
+}
 #[cfg(feature = "offline-validation")]
 fn offline_tls_identity(config: &DeploymentConfig) -> Result<ServerIdentity, OperationError> {
-    use rustls::pki_types::PrivateKeyDer;
-    let chain = certificate_chain(config)?;
-    let key_bytes = files::private_file(&config.tls_key, 16384)?;
-    let key = PrivateKeyDer::try_from(&key_bytes[..])
-        .map_err(|_| OperationError::InvalidConfiguration)?
-        .clone_key();
-    ServerIdentity::offline(chain, key).map_err(|_| OperationError::InvalidConfiguration)
+    let chain = certificate_chain(&config.certificate_chain)?;
+    ServerIdentity::offline(chain, private_key(&config.tls_key)?)
+        .map_err(|_| OperationError::InvalidConfiguration)
 }
 async fn validated_assets(config: &DeploymentConfig) -> Result<BrowserAssets, OperationError> {
     if asset_digest(&config.assets)? != config.asset_sha256 {

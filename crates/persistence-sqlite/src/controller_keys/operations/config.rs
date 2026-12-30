@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller_keys::worker_auth::https::sources::AddressRange;
 /// RC-06 activity archive. It names no private key: the signing seed is an argument
 /// of the host command that uses it.
 #[derive(Clone, Serialize, Deserialize)]
@@ -47,6 +48,36 @@ impl ReverseProxy {
             })
     }
 }
+/// ADR 0057: a second listener for workers alone, on its own port and with its own
+/// certificate. Workers reach it directly, because their proof is bound to the TLS
+/// connection that ends in this process.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerListenerConfig {
+    pub listen: std::net::SocketAddr,
+    /// The address that workers use, such as `https://[2001:db8::1]:8444`.
+    pub origin: String,
+    /// One self-signed certificate. Workers learn its digest with their one-use secret.
+    pub certificate: PathBuf,
+    pub tls_key: PathBuf,
+    /// The worker networks. Connections from elsewhere are closed before TLS.
+    pub allowed_networks: Vec<AddressRange>,
+}
+const MAX_WORKER_NETWORKS: usize = 4;
+impl WorkerListenerConfig {
+    fn valid(&self, panel: std::net::SocketAddr) -> bool {
+        let Ok(origin) = url::Url::parse(&self.origin) else {
+            return false;
+        };
+        origin.scheme() == "https"
+            && origin.origin().ascii_serialization() == self.origin
+            // Nothing in between may translate the port.
+            && origin.port_or_known_default() == Some(self.listen.port())
+            && self.listen.port() >= 1024
+            && self.listen.port() != panel.port()
+            && (1..=MAX_WORKER_NETWORKS).contains(&self.allowed_networks.len())
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeploymentConfig {
@@ -76,6 +107,9 @@ pub struct DeploymentConfig {
     /// Absent: browsers connect directly and every forwarded header is refused.
     #[serde(default)]
     pub reverse_proxy: Option<ReverseProxy>,
+    /// ADR 0057. Absent: no port is opened for workers.
+    #[serde(default)]
+    pub worker_listener: Option<WorkerListenerConfig>,
     /// ADR 0055. Absent: backups stay on this host only.
     #[serde(default)]
     pub offsite_backup: Option<OffsiteConfig>,
@@ -149,11 +183,19 @@ impl DeploymentConfig {
                 || self.github.is_some()
                 || self.reverse_proxy.is_some()
                 || self.offsite_backup.is_some()
+                || self.worker_listener.is_some()
             {
                 return Err(invalid);
             }
         }
         if self.reverse_proxy.as_ref().is_some_and(|p| !p.valid()) {
+            return Err(invalid);
+        }
+        if self
+            .worker_listener
+            .as_ref()
+            .is_some_and(|w| !w.valid(self.listen))
+        {
             return Err(invalid);
         }
         if let Some(github) = &self.github {
@@ -221,6 +263,13 @@ impl DeploymentConfig {
         }
         if let Some(email) = &self.email {
             for path in [&email.credential_file, &email.delivery_public_key] {
+                if !normalized(path) || dirs.iter().any(|d| path.starts_with(d)) {
+                    return Err(invalid);
+                }
+            }
+        }
+        if let Some(w) = &self.worker_listener {
+            for path in [&w.certificate, &w.tls_key] {
                 if !normalized(path) || dirs.iter().any(|d| path.starts_with(d)) {
                     return Err(invalid);
                 }

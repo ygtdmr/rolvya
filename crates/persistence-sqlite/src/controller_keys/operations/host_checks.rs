@@ -21,6 +21,15 @@ pub struct TlsCheck {
     pub valid_until: i64,
     pub remaining_seconds: i64,
     pub renewal_due: bool,
+    /// The worker listener's own certificate, if one is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_listener: Option<WorkerTlsCheck>,
+}
+#[derive(Debug, Serialize)]
+pub struct WorkerTlsCheck {
+    pub host: String,
+    pub valid_until: i64,
+    pub remaining_seconds: i64,
 }
 #[derive(Debug, Serialize)]
 pub struct StorageCheck {
@@ -64,13 +73,27 @@ impl HostOperator {
         let (chain, key, host) = service::tls_files(config)?;
         let chain_certificates = chain.len();
         let until = if config.reverse_proxy.is_some() {
-            ServerIdentity::proxied_validity(&chain, key, &host)
+            ServerIdentity::own_validity(&chain, key, &host)
         } else {
             ServerIdentity::public_validity(&chain, key, &host)
         }
         .map_err(|_| OperationError::Unauthorized)?;
         let valid_until = i64::try_from(until).map_err(|_| OperationError::Integrity)?;
         let remaining_seconds = valid_until - now()?;
+        let worker_listener = match &config.worker_listener {
+            Some(worker) => {
+                let (chain, key, host) = service::worker_tls_files(worker)?;
+                let until = ServerIdentity::own_validity(&chain, key, &host)
+                    .map_err(|_| OperationError::Unauthorized)?;
+                let valid_until = i64::try_from(until).map_err(|_| OperationError::Integrity)?;
+                Some(WorkerTlsCheck {
+                    host,
+                    valid_until,
+                    remaining_seconds: valid_until - now()?,
+                })
+            }
+            None => None,
+        };
         Ok(TlsCheck {
             version: 1,
             host,
@@ -78,6 +101,7 @@ impl HostOperator {
             valid_until,
             remaining_seconds,
             renewal_due: remaining_seconds <= RENEWAL_WINDOW_SECONDS,
+            worker_listener,
         })
     }
     /// Probes every authoritative directory and a WAL-mode SQLite commit in the database

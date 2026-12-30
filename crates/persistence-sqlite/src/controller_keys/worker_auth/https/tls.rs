@@ -3,13 +3,51 @@
 use super::wire::ErrorCode;
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
-    client::{WebPkiServerVerifier, danger::ServerCertVerifier},
+    client::{
+        WebPkiServerVerifier,
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    },
+    crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime},
 };
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub struct ServerIdentity {
     pub(in crate::controller_keys) config: Arc<ServerConfig>,
+    pin: CertificatePin,
+}
+/// ADR 0057: SHA-256 of one exact certificate. A worker reads it together with its
+/// one-use secret and then accepts no other controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CertificatePin([u8; 32]);
+impl CertificatePin {
+    pub fn of(certificate: &CertificateDer<'_>) -> Self {
+        Self(Sha256::digest(certificate).into())
+    }
+}
+impl TryFrom<String> for CertificatePin {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        const INVALID: &str = "invalid certificate pin";
+        let mut pin = Self([0; 32]);
+        for (i, byte) in pin.0.iter_mut().enumerate() {
+            let digits = value.get(2 * i..2 * i + 2).ok_or(INVALID)?;
+            *byte = u8::from_str_radix(digits, 16).map_err(|_| INVALID)?;
+        }
+        // Exactly one spelling: no sign, capital letter or further digit.
+        if String::from(pin) != value {
+            return Err(INVALID);
+        }
+        Ok(pin)
+    }
+}
+impl From<CertificatePin> for String {
+    fn from(pin: CertificatePin) -> Self {
+        crate::hex(pin.0)
+    }
 }
 fn roots() -> RootCertStore {
     RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
@@ -51,11 +89,11 @@ impl ServerIdentity {
     ) -> Result<u64, ErrorCode> {
         checked_validity(roots(), chain, key, name, now()?)
     }
-    /// ADR 0052: the identity shown only to a trusted reverse proxy, which is configured to
-    /// trust exactly this certificate. Browsers never see it, so it may come from the host
-    /// itself. Name, dates, chain and key are checked as for a public one, with the last
+    /// The identity shown only to a trusted reverse proxy (ADR 0052) or to workers (ADR
+    /// 0057), which trust exactly this certificate. Browsers never see it, so it may come
+    /// from the host itself. Name, dates, chain and key are checked as for a public one, with the last
     /// configured certificate as the root.
-    pub fn from_proxied_der(
+    pub fn from_own_der(
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
         name: &str,
@@ -63,8 +101,8 @@ impl ServerIdentity {
         public_validity_with(own_root(&chain)?, &chain, name, now()?)?;
         Self::build(chain, key)
     }
-    /// [`Self::public_validity`] for the chain of [`Self::from_proxied_der`].
-    pub fn proxied_validity(
+    /// [`Self::public_validity`] for the chain of [`Self::from_own_der`].
+    pub fn own_validity(
         chain: &[CertificateDer<'static>],
         key: PrivateKeyDer<'static>,
         name: &str,
@@ -75,6 +113,7 @@ impl ServerIdentity {
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> Result<Self, ErrorCode> {
+        let pin = CertificatePin::of(chain.first().ok_or(ErrorCode::InvalidProtocol)?);
         let mut config = ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(&protocols())
             .map_err(|_| ErrorCode::Unavailable)?
@@ -85,7 +124,11 @@ impl ServerIdentity {
         config.max_early_data_size = 0;
         Ok(Self {
             config: Arc::new(config),
+            pin,
         })
+    }
+    pub fn pin(&self) -> CertificatePin {
+        self.pin
     }
     /// RC-04 offline-validation identity: a locally generated certificate for
     /// a loopback-only listener (enforced by configuration validation). No
@@ -129,6 +172,11 @@ fn public_validity_with(
     name: &str,
     now: u64,
 ) -> Result<u64, ErrorCode> {
+    // A URL writes an IPv6 address in brackets.
+    let name = name
+        .strip_prefix('[')
+        .and_then(|n| n.strip_suffix(']'))
+        .unwrap_or(name);
     let name = ServerName::try_from(name.to_owned()).map_err(|_| ErrorCode::InvalidProtocol)?;
     let leaf = chain.first().ok_or(ErrorCode::InvalidProtocol)?;
     if chain.len() > 8 || chain.iter().any(|c| c.len() > 16384) {
@@ -183,15 +231,83 @@ pub(in crate::controller_keys) fn fixture_validity(
 pub(in crate::controller_keys) fn client() -> Result<Arc<ClientConfig>, ErrorCode> {
     client_with_roots(roots())
 }
+/// Accepts one exact certificate, which must also be valid now for the requested name.
+#[derive(Debug)]
+struct PinnedServer {
+    pin: CertificatePin,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+impl ServerCertVerifier for PinnedServer {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let refused = rustls::CertificateError::ApplicationVerificationFailure;
+        if CertificatePin::of(end_entity) != self.pin {
+            return Err(refused.into());
+        }
+        let own = own_root(&[end_entity.clone().into_owned()]).map_err(|_| refused.clone())?;
+        WebPkiServerVerifier::builder_with_provider(Arc::new(own), provider())
+            .build()
+            .map_err(|_| refused)?
+            .verify_server_cert(end_entity, &[], name, ocsp, now)
+    }
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+pub(in crate::controller_keys) fn pinned_verifier(
+    pin: CertificatePin,
+) -> Arc<dyn ServerCertVerifier> {
+    Arc::new(PinnedServer {
+        pin,
+        algorithms: provider().signature_verification_algorithms,
+    })
+}
+/// A worker's only trust: the certificate named next to its one-use secret.
+pub(in crate::controller_keys) fn pinned_client(
+    pin: CertificatePin,
+) -> Result<Arc<ClientConfig>, ErrorCode> {
+    let config = ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&protocols())
+        .map_err(|_| ErrorCode::Unavailable)?
+        .dangerous()
+        .with_custom_certificate_verifier(pinned_verifier(pin))
+        .with_no_client_auth();
+    Ok(worker_protocol(config))
+}
+fn worker_protocol(mut config: ClientConfig) -> Arc<ClientConfig> {
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.enable_early_data = false;
+    Arc::new(config)
+}
 fn client_with_roots(roots: RootCertStore) -> Result<Arc<ClientConfig>, ErrorCode> {
-    let mut config = ClientConfig::builder_with_provider(provider())
+    let config = ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&protocols())
         .map_err(|_| ErrorCode::Unavailable)?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    config.enable_early_data = false;
-    Ok(Arc::new(config))
+    Ok(worker_protocol(config))
 }
 #[cfg(test)]
 pub(in crate::controller_keys) fn fixture_client(
@@ -202,7 +318,7 @@ pub(in crate::controller_keys) fn fixture_client(
     client_with_roots(r).unwrap()
 }
 
-/// RC-04 offline build only: a simulated task trusts exactly the host's offline
+/// RC-04 offline build only: the separate verifier process trusts exactly the host's offline
 /// certificate, never public PKI.
 #[cfg(feature = "offline-validation")]
 pub(in crate::controller_keys::worker_auth) fn offline_client(
@@ -279,14 +395,14 @@ mod validity_tests {
         let name = "control.example.org";
         let (chain, key) = issue(name, 2030);
         assert!(ServerIdentity::from_der(chain.clone(), key.clone_key(), name).is_err());
-        assert!(ServerIdentity::from_proxied_der(chain.clone(), key.clone_key(), name).is_ok());
-        assert!(ServerIdentity::proxied_validity(&chain, key.clone_key(), name).is_ok());
-        assert!(ServerIdentity::from_proxied_der(chain.clone(), key, "other.example.org").is_err());
+        assert!(ServerIdentity::from_own_der(chain.clone(), key.clone_key(), name).is_ok());
+        assert!(ServerIdentity::own_validity(&chain, key.clone_key(), name).is_ok());
+        assert!(ServerIdentity::from_own_der(chain.clone(), key, "other.example.org").is_err());
         let (expired, expired_key) = issue(name, 2021);
-        assert!(ServerIdentity::from_proxied_der(expired, expired_key, name).is_err());
+        assert!(ServerIdentity::from_own_der(expired, expired_key, name).is_err());
         let (_, other_key) = issue(name, 2030);
-        assert!(ServerIdentity::from_proxied_der(chain, other_key.clone_key(), name).is_err());
-        assert!(ServerIdentity::from_proxied_der(vec![], other_key, name).is_err());
+        assert!(ServerIdentity::from_own_der(chain, other_key.clone_key(), name).is_err());
+        assert!(ServerIdentity::from_own_der(vec![], other_key, name).is_err());
     }
     #[test]
     fn the_earliest_expiry_in_a_verified_chain_is_reported_to_the_second() {

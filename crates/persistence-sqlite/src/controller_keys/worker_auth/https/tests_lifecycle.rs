@@ -349,7 +349,8 @@ async fn sdk_receipt_enters_real_owner_broker_bootstrap_tls_and_s204_issuer() {
         expires_at: f.request.bootstrap.expires_at,
     };
     let world = aws::secure_fixture::World::new(&plan);
-    let service = aws::secure_fixture::service(f.identity.clone(), world.clone());
+    let service =
+        aws::secure_fixture::service(f.identity.clone(), world.clone(), f.f.cert.server().pin());
     let (mut server, _) = f.f.server().await;
     let state = Arc::get_mut(&mut server).unwrap();
     state.security.identity = Arc::new(aws::PossessionIdentity {
@@ -915,7 +916,8 @@ async fn renewable_execution_horizon_survives_original_ninety_second_launch_wind
         expires_at: f.request.bootstrap.expires_at,
     };
     let world = aws::secure_fixture::World::new(&plan);
-    let service = aws::secure_fixture::service(f.identity.clone(), world.clone());
+    let service =
+        aws::secure_fixture::service(f.identity.clone(), world.clone(), f.f.cert.server().pin());
     let (mut server, _) = f.f.server().await;
     let state = Arc::get_mut(&mut server).unwrap();
     state.security.identity = Arc::new(aws::PossessionIdentity {

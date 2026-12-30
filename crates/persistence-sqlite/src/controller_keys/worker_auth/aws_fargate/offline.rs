@@ -804,10 +804,12 @@ impl RestrictedDistribution for OfflineDistribution {
 pub(in crate::controller_keys::worker_auth) fn bootstrap(
     identity: Arc<FargateIdentity>,
     world: Arc<OfflineAws>,
+    controller: super::super::https::tls::CertificatePin,
 ) -> Arc<SecureFargateBootstrap> {
     SecureFargateBootstrap::open_offline(
         identity.clone(),
         Arc::new(OfflineDistribution::new(identity, world)),
+        controller,
     )
 }
 impl FargateIdentity {

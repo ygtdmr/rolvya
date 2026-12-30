@@ -88,6 +88,34 @@ While the `github` section exists, `serve` accepts GitHub's messages at `POST ht
 - The message is an early signal only. GitHub does not repeat a failed delivery by itself, so the controller also checks the installation at GitHub before it requests a token.
 - A CDN or firewall in front of the controller must let `POST /hooks/github` through without a browser check. Everything else can keep that check.
 
+## Listener for workers
+
+**Not needed today:** the listener admits no worker while production launch is closed. [ADR 0057](../decisions/0057-worker-listener.md) explains the rules. Do not open the port before a worker network exists.
+
+1. Create the certificate for the address that workers will use. `CA:FALSE` is required, and ten years or more are refused. For a DNS name write `DNS:` instead of `IP:`.
+   ```sh
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1825 \
+     -subj /CN=rolvya-workers -addext subjectAltName=IP:2001:db8::1 \
+     -addext basicConstraints=critical,CA:FALSE -keyout private.pem -out worker.pem
+   openssl x509 -in worker.pem -outform DER -out worker.der
+   openssl pkcs8 -topk8 -nocrypt -in private.pem -outform DER -out worker-key.der
+   ```
+   Install both DER files for the service user with mode 0600 and delete `private.pem`. Do not reuse the panel's certificate.
+2. Configure the controller. `origin` and `listen` must name the same port, and it must not be the panel's:
+   ```json
+   "worker_listener": {
+     "listen": "[2001:db8::1]:8444",
+     "origin": "https://[2001:db8::1]:8444",
+     "certificate": "/etc/rolvya/tls/worker.der",
+     "tls_key": "/etc/rolvya/tls/worker-key.der",
+     "allowed_networks": ["2001:db8:1::/56"]
+   }
+   ```
+3. Run `check-tls CONFIG`. It reports the certificate under `worker_listener`.
+4. Let the host's firewall accept the port from the same networks only, then restart the service. A wrong address or certificate stops the start, including the panel.
+
+Workers must reach the port without a proxy, CDN or load balancer that ends TLS. Replace the certificate only while no worker runs.
+
 ## Service, mail and readiness
 
 `serve CONFIG` starts the existing rustls/Axum human panel and bounded backup scheduler, and drains on SIGTERM/SIGINT. Database pool size remains four. Public `/health/live` reports process liveness; `/health/ready` reports a bounded database-serving check only. Host-only `readiness CONFIG` distinguishes schema/key/auth, persistent storage, recent verified backup, restore completion and external reconciliation. Its pre-listener `browser_https_ready` is false. Billable execution is always false in this executable; no Boolean config flag enables workers/providers.

@@ -2,7 +2,17 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Coding worker program and image (2026-12-30; branch `feat/worker-program`, not merged)
+## Listener for workers in the installed controller (2026-12-30; branch `feat/worker-listener`, not merged)
+
+Next part toward real workers. **The listener is off by default and refuses every worker; production launch and the model proxy stay closed.** Security-relevant, approved by the Owner: [ADR 0057](../decisions/0057-worker-listener.md).
+
+- The host configuration accepts a `worker_listener` with its own port, certificate and allowed networks. Peers from elsewhere are closed before TLS. `check-tls` covers its certificate. [Setup](../operations/controller-installation.md#listener-for-workers).
+- The one-use secret now names the digest of the controller's certificate, and a worker trusts only that one. The format of the secret's content changed from 1 to 2; no secret was ever delivered in production.
+- A failed accept, for example because a peer hung up, no longer ends the worker listener.
+- No migration and no new dependency. Tested on loopback only. Not verified: that a Fargate task reaches the listener over IPv6.
+- Still missing: the network path on a real host, the digest for the separate verifier, and the setup of role, secret and task definition per attempt. Spend: none.
+
+## Coding worker program and image (2026-12-30; merged in PR #129 at `6648ad0`)
 
 Next part toward real workers after [#58](https://github.com/ygtdmr/rolvya/issues/58). **Nothing was launched, and production launch and the model proxy stay closed.**
 

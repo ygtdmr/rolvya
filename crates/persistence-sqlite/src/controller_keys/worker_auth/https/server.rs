@@ -52,6 +52,8 @@ pub struct HttpsWorkerServer {
     pub(super) plans: Option<Arc<dyn CodingPlans>>,
     pub(super) secure_fargate: Option<Arc<super::super::aws_fargate::SecureFargateBootstrap>>,
     pub(super) provider_proxy: Option<super::proxy::ProviderProxy>,
+    /// ADR 0057: the only networks that may connect. Always set on an installed controller.
+    pub(super) sources: Option<Vec<super::sources::AddressRange>>,
 }
 impl HttpsWorkerServer {
     /// Production identity verification remains unimplemented/default-deny. This
@@ -72,6 +74,7 @@ impl HttpsWorkerServer {
             identity,
             secure_fargate: None,
             provider_proxy: None,
+            sources: None,
             coding: None,
             #[cfg(feature = "offline-validation")]
             plans: None,
@@ -104,10 +107,13 @@ impl HttpsWorkerServer {
         identity: ServerIdentity,
         limits: ResourceLimits,
     ) -> Result<Arc<Self>, WorkerAuthError> {
-        let service =
-            super::super::aws_fargate::SecureFargateBootstrap::open(bootstrap, policy.clone())
-                .await
-                .map_err(|_| WorkerAuthError::Unavailable)?;
+        let service = super::super::aws_fargate::SecureFargateBootstrap::open(
+            bootstrap,
+            policy.clone(),
+            identity.pin(),
+        )
+        .await
+        .map_err(|_| WorkerAuthError::Unavailable)?;
         let mut server = Self::open(bootstrap, policy, identity, limits).await?;
         let s = Arc::get_mut(&mut server).ok_or(WorkerAuthError::Unavailable)?;
         s.security.identity = Arc::new(super::super::aws_fargate::PossessionIdentity {
@@ -115,6 +121,26 @@ impl HttpsWorkerServer {
             transport: s.transport.clone(),
         });
         s.secure_fargate = Some(service);
+        Ok(server)
+    }
+    /// ADR 0057: the listener of an installed controller. It answers over the network but
+    /// admits nobody: the policy refuses everything, no secret can be delivered, and
+    /// neither coding nor the model proxy is attached.
+    pub(in crate::controller_keys) async fn open_installed(
+        bootstrap: &ControllerBootstrap,
+        identity: ServerIdentity,
+        sources: Vec<super::sources::AddressRange>,
+    ) -> Result<Arc<Self>, WorkerAuthError> {
+        let mut server = Self::open_secure_fargate(
+            bootstrap,
+            Arc::new(Unimplemented),
+            identity,
+            ResourceLimits::default(),
+        )
+        .await?;
+        Arc::get_mut(&mut server)
+            .ok_or(WorkerAuthError::Unavailable)?
+            .sources = Some(sources);
         Ok(server)
     }
     /// RC-04 offline build only: the real possession verifier over the
@@ -178,7 +204,16 @@ impl HttpsWorkerServer {
                 _ = &mut shutdown => break,
                 Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
                 incoming = listener.accept(), if tasks.len() < self.transport.limits.connections => {
-                    let (socket, peer) = incoming.map_err(|_| wire::ErrorCode::Unavailable)?;
+                    let Ok((socket, peer)) = incoming else {
+                        // A peer that hung up early, or no free descriptor. Neither may end
+                        // the listener.
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    // Before TLS and without a connection slot: strangers cost nothing.
+                    if self.sources.as_ref().is_some_and(|s| !s.iter().any(|r| r.contains(peer.ip()))) {
+                        continue;
+                    }
                     let Ok(permit) = connections.clone().try_acquire_owned() else {
                         drop(socket);
                         continue;

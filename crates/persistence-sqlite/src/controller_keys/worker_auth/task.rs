@@ -55,8 +55,9 @@ impl From<ClientError> for TaskError {
 /// Runs the attempt that this container was launched for, once.
 pub async fn run() -> Result<TaskEnd, TaskError> {
     let loader = TaskBootstrapLoader::for_current_task().await?;
-    let mut client = WorkerHttpClient::new(ControllerEndpoint::parse(loader.controller())?)?;
+    let endpoint = ControllerEndpoint::parse(loader.controller())?;
     let material = loader.wait(&SystemClock).await?;
+    let mut client = WorkerHttpClient::pinned(endpoint, material.controller())?;
     let challenge = material.challenge();
     let execution = challenge.execution.clone();
     let claim = RequestId::new(format!("task-claim-{}", challenge.id.as_str()))

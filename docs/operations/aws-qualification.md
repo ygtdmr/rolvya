@@ -29,7 +29,7 @@ Not tested: attacks on the Fargate platform itself, traffic between two tasks (t
 - `deploy/aws-qualification/template.json` describes everything in one CloudFormation stack: a network without an internet or NAT gateway, private endpoints for image registry, secrets and logs, a DNS filter, three random secrets, and roles for exact resources only.
 - The tasks have the shape that the controller accepts: 1 vCPU, 2 GiB, x86-64, read-only root file system, unprivileged user, no capabilities, no environment and no public address.
 - After three hours no task can be started and no secret can be read, even if the tool was interrupted.
-- The isolated network has no path to the controller. A real worker needs one, directly to the controller's own TLS listener, because the worker's proof is bound to the TLS connection and a proxy in between breaks it. That path is a later decision.
+- The isolated network has no path to the controller. A real worker needs one, directly to the controller's own TLS listener, because the worker's proof is bound to the TLS connection and a proxy in between breaks it. [ADR 0057](../decisions/0057-worker-listener.md) decides that path; this network does not have it yet.
 
 ## Cost
 

@@ -461,6 +461,7 @@ impl<P: SyntheticExecutionAuthority + 'static> Fixture<P> {
                 plans: None,
                 secure_fargate: None,
                 provider_proxy: None,
+                sources: None,
                 security,
                 transport,
                 identity: self.cert.server(),
@@ -797,6 +798,7 @@ impl CodingNetwork {
             identity: cert.server(),
             secure_fargate: None,
             provider_proxy: None,
+            sources: None,
         });
         Self {
             model_proxy: false,

@@ -85,21 +85,14 @@ impl WorkerHttpClient {
             _ => Err(ClientError::Protocol),
         }
     }
-    pub fn new(endpoint: ControllerEndpoint) -> Result<Self, ClientError> {
-        Self::with_tls(
-            endpoint,
-            tls::client().map_err(|_| ClientError::TlsOrNetwork)?,
-        )
-    }
-    /// RC-04 offline build only: the simulated Fargate task's client.
-    #[cfg(feature = "offline-validation")]
-    pub(in crate::controller_keys::worker_auth) fn offline(
+    /// Connects only to the controller that holds exactly this certificate.
+    pub fn pinned(
         endpoint: ControllerEndpoint,
-        root: rustls::pki_types::CertificateDer<'static>,
+        pin: tls::CertificatePin,
     ) -> Result<Self, ClientError> {
         Self::with_tls(
             endpoint,
-            tls::offline_client(root).map_err(|_| ClientError::TlsOrNetwork)?,
+            tls::pinned_client(pin).map_err(|_| ClientError::TlsOrNetwork)?,
         )
     }
     pub(super) fn with_tls(
@@ -569,8 +562,11 @@ mod tests {
             request_id: RequestId::new("reply").unwrap(),
             operation: Operation::Assignment {},
         };
-        let mut c = WorkerHttpClient::new(ControllerEndpoint::parse("https://localhost/").unwrap())
-            .unwrap();
+        let mut c = WorkerHttpClient::pinned(
+            ControllerEndpoint::parse("https://localhost/").unwrap(),
+            tls::CertificatePin::of(&vec![0].into()),
+        )
+        .unwrap();
         let metadata = WorkerCredentialMetadata {
             id: super::super::super::WorkerCredentialId::parse("1".repeat(32)).unwrap(),
             enrollment: super::super::super::WorkerEnrollmentId::parse("2".repeat(32)).unwrap(),

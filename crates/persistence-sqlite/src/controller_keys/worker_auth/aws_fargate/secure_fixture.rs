@@ -190,8 +190,10 @@ impl RestrictedDistribution for World {
 pub(in crate::controller_keys::worker_auth) fn service(
     identity: Arc<FargateIdentity>,
     world: Arc<World>,
+    controller: https::tls::CertificatePin,
 ) -> Arc<SecureFargateBootstrap> {
     Arc::new(SecureFargateBootstrap {
+        controller,
         identity,
         distribution: world,
     })
