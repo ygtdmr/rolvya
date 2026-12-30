@@ -592,6 +592,14 @@ mod tests {
             assert!(allows(&controller, &action, resource), "{action}");
             assert!(!allows(&limit, &action, resource), "{action}");
         }
+        // AWS does not know the path of a missing role and checks the right for the bare
+        // name. Every creation starts with this question.
+        let missing = format!(
+            "arn:aws:iam::123456789012:role/{}",
+            made.role.as_str().rsplit('/').next().unwrap()
+        );
+        assert!(allows(&controller, "iam:GetRole", &missing));
+        assert!(!allows(&controller, "iam:CreateRole", &missing));
         let get = "secretsmanager:GetSecretValue";
         assert!(allows(&limit, get, made.secret.as_str()));
         assert!(!allows(&controller, get, made.secret.as_str()));

@@ -206,7 +206,8 @@
       "Resource": [
         "arn:aws:iam::*:role/rolvya-qualification-*",
         "arn:aws:iam::*:role/rolvya/execution/rolvya-qualification-*",
-        "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*"
+        "arn:aws:iam::*:role/rolvya/attempt/rolvya-attempt-*",
+        "arn:aws:iam::*:role/rolvya-attempt-*"
       ]
     },
     {
