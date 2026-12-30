@@ -10,6 +10,7 @@ Next part toward real workers, for [#58](https://github.com/ygtdmr/rolvya/issues
 - It starts the real worker and verifier programs with a worthless secret, using the controller's own permissions and one role, secret and task definition per attempt. That shows whether Fargate allows the filter for verification commands. A Rust test compares the description of these resources with what the controller creates.
 - Found and corrected: `deploy/aws-worker/attempt-boundary.json` forbade the decryption that AWS performs with the reader's rights. No attempt could have read its secret.
 - Found with a free query at AWS on 2026-12-31, corrected on branch `fix/missing-attempt-role`, not merged: AWS checks the right to look at a missing role for its name without the path. `deploy/aws-worker/controller-policy.json` named only the path, so the controller could not have created a single attempt. The simulated AWS now behaves the same way.
+- Corrected on the same branch: in the panel, a late answer could replace the list of plan conversations with that of the project shown before. The same late answer sometimes ended the panel tests in CI with an error.
 - The policies of the test user changed and must be replaced in the account before a run. The upper cost estimate is 2.42 USD; a run needs the Owner's approval, a controller with the listener, and its port open for the test network.
 - Not covered: a worker that proves its identity to the controller. The installed listener refuses everyone. No migration, no new library in the product. Spend: none.
 
