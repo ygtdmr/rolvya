@@ -54,7 +54,7 @@ fn connector_error() -> ConnectorError {
     ConnectorError::user(Box::new(E::InvalidInput))
 }
 impl ReadOnlyHttps {
-    fn transport() -> Result<reqwest::Client, E> {
+    pub(super) fn transport() -> Result<reqwest::Client, E> {
         let tls = tls::client().map_err(|_| E::Transient)?;
         reqwest::Client::builder()
             .tls_backend_preconfigured(tls.as_ref().clone())
@@ -163,55 +163,62 @@ impl HttpConnector for ReadOnlyHttps {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
         let client = self.clone();
         HttpConnectorFuture::new(async move {
-            let mut request = request.try_into_http1x().map_err(|_| connector_error())?;
+            let request = request.try_into_http1x().map_err(|_| connector_error())?;
             let url = client.check(&request).map_err(|_| connector_error())?;
-            for name in [
-                http::header::AUTHORIZATION,
-                http::header::HeaderName::from_static("x-amz-security-token"),
-            ] {
-                if let Some(h) = request.headers_mut().get_mut(name) {
-                    h.set_sensitive(true);
-                }
-            }
-            let body = Zeroizing::new(request.body().bytes().ok_or_else(connector_error)?.to_vec());
-            let outgoing = axum::body::Bytes::from_owner(tls::SecretBytes(body));
-            let mut response = client
-                .http
-                .post(url)
-                .headers(request.headers().clone())
-                .body(outgoing)
-                .send()
-                .await
-                .map_err(|_| ConnectorError::io(Box::new(E::Transient)))?;
-            if response
-                .content_length()
-                .is_some_and(|n| n > MAX_AWS_BODY as u64)
-            {
-                return Err(connector_error());
-            }
-            let status = response.status();
-            let headers = response.headers().clone();
-            let mut bytes = Zeroizing::new(Vec::with_capacity(2048));
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(|_| ConnectorError::io(Box::new(E::Transient)))?
-            {
-                if bytes.len().saturating_add(chunk.len()) > MAX_AWS_BODY {
-                    return Err(connector_error());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            let mut result = http::Response::builder()
-                .status(status)
-                .body(SdkBody::from(axum::body::Bytes::from_owner(
-                    tls::SecretBytes(bytes),
-                )))
-                .map_err(|_| connector_error())?;
-            *result.headers_mut() = headers;
-            HttpResponse::try_from(result).map_err(|_| connector_error())
+            send(&client.http, url, request).await
         })
     }
+}
+/// Sends one request that the caller has checked. Nothing here decides what is allowed.
+pub(super) async fn send(
+    http: &reqwest::Client,
+    url: url::Url,
+    mut request: http::Request<SdkBody>,
+) -> Result<HttpResponse, ConnectorError> {
+    for name in [
+        http::header::AUTHORIZATION,
+        http::header::HeaderName::from_static("x-amz-security-token"),
+    ] {
+        if let Some(h) = request.headers_mut().get_mut(name) {
+            h.set_sensitive(true);
+        }
+    }
+    let body = Zeroizing::new(request.body().bytes().ok_or_else(connector_error)?.to_vec());
+    let outgoing = axum::body::Bytes::from_owner(tls::SecretBytes(body));
+    let mut response = http
+        .post(url)
+        .headers(request.headers().clone())
+        .body(outgoing)
+        .send()
+        .await
+        .map_err(|_| ConnectorError::io(Box::new(E::Transient)))?;
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_AWS_BODY as u64)
+    {
+        return Err(connector_error());
+    }
+    let status = response.status();
+    let headers = response.headers().clone();
+    let mut bytes = Zeroizing::new(Vec::with_capacity(2048));
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ConnectorError::io(Box::new(E::Transient)))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > MAX_AWS_BODY {
+            return Err(connector_error());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let mut result = http::Response::builder()
+        .status(status)
+        .body(SdkBody::from(axum::body::Bytes::from_owner(
+            tls::SecretBytes(bytes),
+        )))
+        .map_err(|_| connector_error())?;
+    *result.headers_mut() = headers;
+    HttpResponse::try_from(result).map_err(|_| connector_error())
 }
 pub(super) struct SdkClients {
     ecs: aws_sdk_ecs::Client,

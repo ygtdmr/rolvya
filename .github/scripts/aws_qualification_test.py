@@ -3,6 +3,8 @@ from fnmatch import fnmatchcase
 import importlib.util
 import json
 from pathlib import Path
+import sys
+import tempfile
 import unittest
 
 FOLDER = Path(__file__).resolve().parents[2] / 'deploy/aws-qualification'
@@ -159,6 +161,8 @@ class FakeAws:
         if action in ('get-role', 'delete-role', 'put-role-policy', 'get-role-policy', 'delete-role-policy',
                       'list-role-policies', 'list-attached-role-policies'):
             name = value('--role-name')
+            if name == 'WorkerControllerRole' and action == 'get-role':
+                return {'Role': {'RoleId': 'AROAEXAMPLEEXAMPLE123'}}
             if name not in self.roles:
                 # AWS does not know the path of a missing role and checks the right for the bare name.
                 policy = WORKER_CONTROLLER if by_product else OPERATOR
@@ -225,6 +229,11 @@ class FakeAws:
         if action == 'list-task-definitions':
             return {'taskDefinitionArns': [a for a, (d, s) in self.definitions.items()
                                            if d['family'] == value('--family-prefix') and s == value('--status')]}
+        if action == 'list-task-definition-families':
+            return {'families': [d['family'] for d, _ in self.definitions.values()
+                                 if d['family'].startswith(value('--family-prefix'))]}
+        if action == 'list-secrets' and 'Key=name,' in value('--filters'):
+            return {'SecretList': [{'Name': n} for n in self.secrets]}
         if action == 'deregister-task-definition':
             arn = value('--task-definition')
             self.definitions[arn] = self.definitions[arn][0], 'INACTIVE'
@@ -252,7 +261,8 @@ class FakeAws:
             self.parameters = dict(a.split(',', 1) for a in arguments if a.startswith('ParameterKey='))
             self.stack = 'UPDATE_COMPLETE', ('Registry', 'Vpc', 'Subnet', 'Cluster', 'TaskGroup', 'ControllerRole', 'TaskRoleA',
                                              'TaskRoleB', 'CheckA', 'CheckB', 'Hold', 'SecretA', 'WorkerControllerRole',
-                                             'ExecutionRole')
+                                             'ExecutionRole', 'VerifierExecutionRole')
+            self.template = json.loads(value('--template-body'))
         if action == 'delete-stack':
             self.stack = None
         if action == 'describe-stacks':
@@ -271,7 +281,8 @@ class FakeAws:
             own = ['arn:x:cluster/rolvya-workers'] if self.stack and 'Cluster' in self.stack[1] else []
             return {'clusterArns': self.others + own}
         if action == 'assume-role':
-            return {'Credentials': {'AccessKeyId': value('--role-arn'), 'SecretAccessKey': 's', 'SessionToken': 't'}}
+            return {'Credentials': {'AccessKeyId': value('--role-arn'), 'SecretAccessKey': 's', 'SessionToken': 't',
+                                    'Expiration': '2027-01-15T08:55:00+00:00'}}
         if action == 'simulate-principal-policy':
             names = arguments[arguments.index('--action-names') + 1:]
             return {'EvaluationResults': [{'EvalActionName': n, 'EvalDecision': 'implicitDeny'} for n in names]}
@@ -337,6 +348,7 @@ class Permissions(unittest.TestCase):
     def test_the_operator_may_make_every_call_of_the_tool(self):
         fake = FakeAws()
         Runner().run_with(fake)
+        Runner().trial_with(fake, '')
         for action in fake.operator - {'cloudformation:Wait', 'lightsail:GetInstances'}:
             self.assertTrue(self.matching(self.operator, 'Allow', action), action)
 
@@ -510,6 +522,106 @@ class Runner(unittest.TestCase):
                      '[2001:db8::/32]:8444', '[2001:db8::7]:443', '[2001:db8::7]:99999', '[2001:db8::7]', 'controller:8444'):
             with self.assertRaises(qualify.Failed, msg=text):
                 qualify.controller_address(text)
+
+    def trial_with(self, fake, program, approved=2.5, seed=lambda: None):
+        test = qualify.Qualification(fake, say=lambda text: None)
+        test.prepare(ACCOUNT)
+
+        def push(commit):
+            test.digests.update(coding=DIGEST, verifier='sha256:' + 'b' * 64)
+            test.shell = 'd' * 64
+            seed()
+        return test.trial(ACCOUNT, approved, 'c' * 40, CONTROLLER, [sys.executable, '-c', program], push=push)
+
+    @staticmethod
+    def sets(fake, *tags, lost=()):
+        """What a trial program left at AWS; `lost` has only a role."""
+        for tag in tags + lost:
+            name = f'rolvya-attempt-{tag}'
+            fake.roles[name] = {}
+            fake.policies[name, 'read-own-secret'] = {}
+            if tag in tags:
+                fake.secrets[f'rolvya/attempt/{tag}'] = {'ARN': f'rolvya/attempt/{tag}'}
+                fake.definitions[f'arn:{name}:1'] = {'family': name}, 'ACTIVE'
+
+    def test_a_trial_gets_one_short_session_and_the_shape_that_it_expects(self):
+        fake = FakeAws()
+        with tempfile.TemporaryDirectory() as folder:
+            seen = Path(folder) / 'input'
+            report = self.trial_with(fake, f'''
+import json, sys
+open({str(seen)!r}, 'w').write(sys.stdin.read())
+print('running 1 test')
+print('test live ... ' + json.dumps({{"attempt": "rolvya-attempt-" + "1" * 32}}))
+print(json.dumps({{"passed": True, "launches": 4, "seconds_to_start": [12, 13, 14, 15], "halted": None, "memory": ""}}))
+''')
+            given = json.loads(seen.read_text())
+        self.assertTrue(report['passed'], report)
+        self.assertEqual((report['launches'], fake.stack), (4, None))
+        expected = json.loads((FOLDER / 'trial.json').read_text())
+        shape = lambda v: {k: shape(x) for k, x in v.items()} if isinstance(v, dict) else type(v)
+        self.assertEqual(shape(given), shape(expected))
+        for name in ('address', 'port', 'workers', 'boundary', 'shell_sha256', 'controller_role_id'):
+            self.assertEqual(given['settings'][name], expected['settings'][name])
+        # Another image and another start role for the verifier.
+        for name in ('image', 'execution_role'):
+            self.assertNotEqual(given['settings']['worker'][name], given['settings']['verifier'][name])
+        self.assertNotIn('SessionToken', json.dumps(report))
+        self.assertNotIn(ACCOUNT, json.dumps(report))
+        # The program makes its own certificate and launches by itself.
+        self.assertEqual(fake.parameters['ParameterKey=CertificateDigest'], 'ParameterValue=')
+        self.assertNotIn('run-task', fake.calls)
+
+    def test_a_trial_that_breaks_off_leaves_nothing(self):
+        a, b, role_only = '1' * 32, '2' * 32, '3' * 32
+        # Nothing printed, a crash after one name, and a program that does not exist.
+        said = f'print(\'{{"attempt": "rolvya-attempt-{role_only}"}}\', flush=True); raise SystemExit(1)'
+        for program, lost in (('', ()), (said, (role_only,))):
+            with self.subTest(program):
+                fake = FakeAws()
+                fake.tasks['arn:task/x/trial'] = 'RUNNING'
+                report = self.trial_with(fake, program, seed=lambda: self.sets(fake, a, b, lost=lost))
+                self.assertFalse(report['passed'])
+                self.assertEqual((fake.roles, fake.secrets, fake.definitions, fake.policies, fake.stack),
+                                 ({}, {}, {}, {}, None))
+                self.assertEqual(fake.tasks['arn:task/x/trial'], 'STOPPED')
+
+    def test_a_refused_or_failed_trial_does_not_pass(self):
+        for passed, code in ((False, 0), (True, 1)):
+            result = json.dumps({'passed': passed, 'launches': 1})
+            report = self.trial_with(FakeAws(), f'print({result!r}); raise SystemExit({code})')
+            self.assertFalse(report['passed'])
+        with self.assertRaises(qualify.Failed):
+            self.trial_with(FakeAws(), '', approved=1.0)
+
+    def test_a_trial_has_no_probe_and_no_dangling_reference(self):
+        test = qualify.Qualification(FakeAws())
+        whole = json.loads(test.template())
+        test.trial_program = True
+        template = json.loads(test.template())
+        self.assertEqual(set(whole['Resources']) - set(template['Resources']), qualify.PROBE_ONLY)
+        kept = set(template['Resources']) | set(template['Parameters'])
+
+        def references(value):
+            if isinstance(value, dict):
+                for key, inner in value.items():
+                    if key == 'Ref':
+                        yield inner
+                    elif key == 'Fn::GetAtt':
+                        yield inner[0]
+                    elif key == 'DependsOn':
+                        yield from listed(inner)
+                    else:
+                        yield from references(inner)
+            elif isinstance(value, list):
+                for inner in value:
+                    yield from references(inner)
+        self.assertEqual({r for r in references(template) if not r.startswith('AWS::')} - kept, set())
+        endpoints = [r for r in template['Resources'].values() if r['Type'] == 'AWS::EC2::VPCEndpoint']
+        self.assertEqual(sum(e['Properties']['VpcEndpointType'] == 'Interface' for e in endpoints),
+                         qualify.TRIAL_ENDPOINTS)
+        self.assertNotIn('AWS::SecretsManager::Secret', {r['Type'] for r in template['Resources'].values()})
+        self.assertLessEqual(qualify.estimate(True), 2.5)
 
     def test_launches_are_limited(self):
         test = qualify.Qualification(FakeAws(), say=lambda text: None)

@@ -36,6 +36,19 @@ use std::{
 };
 use tokio::task::JoinHandle;
 pub const NOW: i64 = synthetic::T + 50;
+const TRIAL: &str = "agents-trial-fargate";
+/// The only tool in the verifier image is a shell without other programs.
+fn trial_command(task: &str) -> Vec<String> {
+    let (file, wanted) = match task {
+        "task-a" => ("src/alpha.rs", "pub fn alpha()->u8{11}"),
+        // The scripted model writes 22.
+        _ => ("src/beta.rs", "pub fn beta()->u8{23}"),
+    };
+    let script = format!(
+        "read -r l < {file}; case \"$l\" in '{wanted}'*) echo ROLVYA_COMPLETED_TEST {task}-test;; *) exit 1;; esac"
+    );
+    ["/usr/bin/dash", "-c", &script].map(String::from).into()
+}
 pub struct Setup;
 impl LocalSetupAuthorization for Setup {
     fn permits(&self, r: &InitializationRequest) -> bool {
@@ -107,6 +120,14 @@ impl World {
         Self::with_files(path, public, vec![("README.md", b"hello\n".as_slice())]).await
     }
     pub async fn with_files(path: &Path, public: Vec<u8>, files: Vec<(&str, &[u8])>) -> Arc<Self> {
+        Self::with_files_at(path, public, files, NOW).await
+    }
+    async fn with_files_at(
+        path: &Path,
+        public: Vec<u8>,
+        files: Vec<(&str, &[u8])>,
+        now: i64,
+    ) -> Arc<Self> {
         let db = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(
@@ -154,7 +175,7 @@ impl World {
             location: Mutex::new("synthetic/repository".into()),
             public,
             rotated_public: Mutex::new(None),
-            now: NOW,
+            now,
             base: base.clone(),
             revoke_on_target: AtomicBool::new(false),
             controller: Mutex::new(None),
@@ -544,7 +565,7 @@ pub struct Live {
 }
 impl Fixture {
     pub async fn new_live(live: Live) -> Self {
-        Self::new_with(false, false, false, "", Some(live)).await
+        Self::new_with(false, false, false, "", Some(live), synthetic::T).await
     }
     pub async fn new() -> Self {
         Self::new_kind(false, false, false, "").await
@@ -565,7 +586,14 @@ impl Fixture {
         Self::new_kind(true, false, true, mode).await
     }
     async fn new_kind(coding: bool, overlap: bool, execution: bool, mode: &str) -> Self {
-        Self::new_with(coding, overlap, execution, mode, None).await
+        Self::new_with(coding, overlap, execution, mode, None, synthetic::T).await
+    }
+    /// Two coding tasks at the real time, with commands that the verifier image can run.
+    /// The scripted model solves task-a and gives a wrong answer for task-b.
+    pub async fn new_trial() -> Self {
+        // Everything synthetic happens in the minute before the trial.
+        let start = SystemClock.now().unwrap() - 60;
+        Self::new_with(true, false, true, TRIAL, None, start).await
     }
     async fn new_with(
         coding: bool,
@@ -573,6 +601,7 @@ impl Fixture {
         execution: bool,
         mode: &str,
         live: Option<Live>,
+        start: i64,
     ) -> Self {
         let root = tempfile::tempdir_in("/workspace/scratch")
             .or_else(|_| tempfile::tempdir())
@@ -600,7 +629,7 @@ impl Fixture {
             .await
             .unwrap();
         let world = if coding {
-            World::with_files(
+            World::with_files_at(
                 &root.path().join("remote-git.sqlite"),
                 signing_key().1.clone(),
                 vec![
@@ -611,6 +640,7 @@ impl Fixture {
                     ("tests/alpha_test.rs", if execution { b"#[path=\"../src/alpha.rs\"] mod alpha; #[test] fn alpha_value(){assert_eq!(alpha::alpha(),11); }\n".as_slice() } else { b"// alpha test fixture\n".as_slice() }),
                     ("tests/beta_test.rs", if execution { b"#[path=\"../src/beta.rs\"] mod beta; #[test] fn beta_value(){assert_eq!(beta::beta(),22); }\n".as_slice() } else { b"// beta test fixture\n".as_slice() }),
                 ],
+                start + 50,
             )
             .await
         } else {
@@ -673,7 +703,9 @@ impl Fixture {
                     paths: paths.clone(),
                     verification: VerificationPolicy {
                         identity: "private-synthetic-verification-policy".into(),
-                        commands: if execution {
+                        commands: if mode == TRIAL {
+                            vec![trial_command(t.id.as_str())]
+                        } else if execution {
                             vec![{
                                 let mut c =
                                     super::coding::execution::fixture_command(t.id.as_str());
@@ -705,10 +737,14 @@ impl Fixture {
                         ("agents-anthropic", _) => "claude-b",
                         ("agents-cross-api" | "agents-cross-api-fargate", "task-b") => "claude-a",
                         (_, "task-a") => "openai-api-a",
-                        ("agents-pair", _) => "openai-api-b",
+                        ("agents-pair" | TRIAL, _) => "openai-api-b",
                         _ => "codex-c",
                     }
                     .into();
+                }
+                if mode == TRIAL {
+                    // A container needs longer to start than a simulated worker.
+                    t.execution.as_mut().unwrap().resources.timeout_seconds = 600;
                 }
                 t.scope = paths.clone();
                 t.acceptance_criteria = vec![CODING_CRITERION.into()];
@@ -774,7 +810,7 @@ impl Fixture {
             .unwrap();
         let registry = provider_accounts::fixture_registry_for(
             &bootstrap,
-            synthetic::T,
+            start,
             if mode == "fargate" || mode.ends_with("-fargate") {
                 "aws-ecs-fargate"
             } else {
@@ -784,7 +820,7 @@ impl Fixture {
         )
         .await;
         let policy = registry.policy(authority);
-        let clock = Arc::new(DeterministicClock::new(synthetic::T).unwrap());
+        let clock = Arc::new(DeterministicClock::new(start).unwrap());
         let co = if coding {
             bootstrap
                 .coding_coordinator(&plan.key.project_id, &policy, Limits::default())
@@ -818,7 +854,7 @@ impl Fixture {
                 if index == 0 {
                     assert_eq!(pass.admitted.len(), 2);
                 }
-                clock.advance_to(synthetic::T + offset).unwrap();
+                clock.advance_to(start + offset).unwrap();
             }
             co.pass(
                 &policy,
@@ -837,7 +873,7 @@ impl Fixture {
         let now = if live.is_some() {
             SystemClock.now().unwrap()
         } else {
-            NOW
+            start + 50
         };
         let (access, location, signing, webhook) = match live {
             Some(l) => (Some(l.access), l.location, l.signing, l.webhook),
@@ -905,7 +941,7 @@ impl Fixture {
             remote
         };
         if coding {
-            clock.advance_to(NOW).unwrap();
+            clock.advance_to(start + 50).unwrap();
         }
         Self {
             root,

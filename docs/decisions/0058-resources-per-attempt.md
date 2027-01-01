@@ -1,6 +1,6 @@
 # ADR 0058 — The controller creates role, secret and task definition per attempt
 
-Status: **Approved** by the Owner on 2026-12-30; implemented against a simulated AWS, closed in production and never used at AWS
+Status: **Approved** by the Owner on 2026-12-30; implemented and closed in production; its permissions and resources passed a [test at AWS](../operations/aws-qualification.md#results) on 2026-12-30, made by the test tool and not by the controller
 Date: 2026-12-30
 Owner instruction: Shown the alternatives below, the Owner approved that the controller creates and deletes one role, one secret and one task definition per attempt within a narrow, fixed limit.
 

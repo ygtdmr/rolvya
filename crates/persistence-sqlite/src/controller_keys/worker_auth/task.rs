@@ -2,7 +2,10 @@
 //! result. It opens no database, key file or repository, and accepts no option that
 //! selects another controller, secret or work.
 use super::{
-    aws_fargate::{AwsIdentityError, ExpectedExecution, execution::TaskBootstrapLoader},
+    aws_fargate::{
+        AwsIdentityError, DeliveredPossession, ExpectedExecution,
+        execution::{TaskBootstrapLoader, verifier::VerifierCredential},
+    },
     https::{
         agent::{AgentError, RemoteCoding},
         client::{ClientError, ControllerEndpoint, WorkerHttpClient},
@@ -61,6 +64,19 @@ pub async fn run() -> Result<TaskEnd, TaskError> {
     let loader = TaskBootstrapLoader::for_current_task().await?;
     let endpoint = ControllerEndpoint::parse(loader.controller())?;
     let material = loader.wait(&SystemClock).await?;
+    perform(endpoint, material, Path::new(WORKSPACE)).await
+}
+/// The controller records a delivery only after the secret has its value, so a fast task
+/// can know it earlier. A request in between is refused, and a worker never repeats its
+/// first request. So every task waits once before it asks.
+const DELIVERY_SETTLES: Duration = Duration::from_secs(2);
+/// The attempt itself, once its one-use secret is known.
+pub(super) async fn perform(
+    endpoint: ControllerEndpoint,
+    material: DeliveredPossession,
+    workspace: &Path,
+) -> Result<TaskEnd, TaskError> {
+    tokio::time::sleep(DELIVERY_SETTLES).await;
     let mut client = WorkerHttpClient::pinned(endpoint, material.controller())?;
     let challenge = material.challenge();
     let execution = challenge.execution.clone();
@@ -72,7 +88,7 @@ pub async fn run() -> Result<TaskEnd, TaskError> {
     let work = async {
         let worker = begin(client, &execution, &SystemClock).await?;
         let now = SystemClock.now().map_err(|_| TaskError::Clock)?;
-        finish(worker, Path::new(WORKSPACE), now).await
+        finish(worker, workspace, now).await
     };
     tokio::time::timeout(limit, work)
         .await
@@ -87,15 +103,29 @@ pub async fn verify(policy: Digest, executables: Digest) -> Result<(), TaskError
     let loader = TaskBootstrapLoader::for_current_task().await?;
     let endpoint = ControllerEndpoint::parse(loader.controller())?;
     let credential = loader.wait_verifier(&SystemClock).await?;
+    let pinned = (policy, executables);
+    report(
+        endpoint,
+        credential,
+        Path::new(WORKSPACE),
+        pinned,
+        confinement,
+    )
+    .await
+}
+/// The verification itself, once the verifier has its key.
+pub(super) async fn report(
+    endpoint: ControllerEndpoint,
+    credential: VerifierCredential,
+    workspace: &Path,
+    pinned: (Digest, Digest),
+    confinement: Confinement,
+) -> Result<(), TaskError> {
+    tokio::time::sleep(DELIVERY_SETTLES).await;
     let now = SystemClock.now().map_err(|_| TaskError::Clock)?;
     let limit = u64::try_from(credential.expires_at() - now).map_err(|_| TaskError::Clock)?;
     let client = credential.into_client(endpoint)?;
-    let work = check(
-        client,
-        Path::new(WORKSPACE),
-        (policy, executables),
-        confinement,
-    );
+    let work = check(client, workspace, pinned, confinement);
     // AWS has no limit on the run time of a task, so the task limits itself too.
     tokio::time::timeout(Duration::from_secs(limit), work)
         .await

@@ -775,7 +775,17 @@ impl CodingNetwork {
         clock: Arc<dyn Clock>,
         co: SyntheticCoordinator,
     ) -> Self {
-        let cert = Certificate::new("localhost", false);
+        Self::named(bootstrap, policy, clock, co, "localhost").await
+    }
+    /// With a certificate for `host`, a DNS name or an address.
+    pub(crate) async fn named(
+        bootstrap: &ControllerBootstrap,
+        policy: Arc<dyn SchedulerPolicy>,
+        clock: Arc<dyn Clock>,
+        co: SyntheticCoordinator,
+        host: &str,
+    ) -> Self {
+        let cert = Certificate::new(host, false);
         let key = signing_key();
         let mut security = WorkerSecurity::open(bootstrap).await.unwrap();
         security.policy = policy;
@@ -807,6 +817,24 @@ impl CodingNetwork {
             provider,
             key,
         }
+    }
+    pub(in crate::controller_keys) fn pin(&self) -> tls::CertificatePin {
+        self.server.identity.pin()
+    }
+    /// Workers must prove that they hold what `service` delivered, and only `sources`
+    /// may connect.
+    pub(in crate::controller_keys) fn deliver_with(
+        &mut self,
+        service: Arc<super::super::aws_fargate::SecureFargateBootstrap>,
+        sources: Option<Vec<super::sources::AddressRange>>,
+    ) {
+        let s = Arc::get_mut(&mut self.server).unwrap();
+        s.security.identity = Arc::new(super::super::aws_fargate::PossessionIdentity {
+            service: service.clone(),
+            transport: s.transport.clone(),
+        });
+        s.secure_fargate = Some(service);
+        s.sources = sources;
     }
     pub(crate) async fn enable_proxy(&mut self, bootstrap: &ControllerBootstrap) {
         self.model_proxy = true;

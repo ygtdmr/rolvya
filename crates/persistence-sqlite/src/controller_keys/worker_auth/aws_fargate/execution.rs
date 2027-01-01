@@ -71,6 +71,9 @@ pub struct FargateExecution {
     offline: Option<Arc<offline::OfflineSeam>>,
     #[cfg(test)]
     fixture: Option<Arc<fixture::World>>,
+    /// The trial at AWS, with its own limits; the field does not exist in production.
+    #[cfg(test)]
+    trial: Option<Arc<trial::Trial>>,
     #[cfg(test)]
     qualification: Option<crate::controller_keys::qualification::QualificationStore>,
     #[cfg(test)]
@@ -132,6 +135,8 @@ impl FargateExecution {
             #[cfg(test)]
             fixture: None,
             #[cfg(test)]
+            trial: None,
+            #[cfg(test)]
             qualification: None,
             #[cfg(test)]
             hook: Box::new(|_| Ok(())),
@@ -147,6 +152,10 @@ impl FargateExecution {
         #[cfg(test)]
         if let Some(f) = &self.fixture {
             return f.current(r, now, &self.boot);
+        }
+        #[cfg(test)]
+        if let Some(t) = &self.trial {
+            return t.current(r);
         }
         #[cfg(feature = "offline-validation")]
         if let Some(o) = &self.offline {
@@ -443,6 +452,10 @@ impl FargateExecution {
         if let Some(f) = &self.fixture {
             return Some(f.http(r));
         }
+        #[cfg(test)]
+        if let Some(t) = &self.trial {
+            return Some(t.http());
+        }
         let _ = r;
         #[cfg(feature = "offline-validation")]
         if let Some(o) = &self.offline {
@@ -533,5 +546,7 @@ fn worker_error(e: crate::worker_simulation::WorkerError) -> E {
 pub(in crate::controller_keys::worker_auth) mod fixture;
 #[cfg(test)]
 pub(in crate::controller_keys::worker_auth) mod resources_fixture;
+#[cfg(test)]
+pub(in crate::controller_keys) mod trial;
 
 pub(super) use store::verify_receipt;

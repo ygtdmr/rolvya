@@ -1,7 +1,7 @@
 ---
 title: Coding worker program and image
-status: Implemented; never run at AWS, and production launch is closed
-updated: 2026-12-30
+status: Implemented; started at AWS only with a worthless secret, and production launch is closed
+updated: 2027-01-01
 ---
 # Coding worker program and image
 
@@ -11,7 +11,7 @@ The program that runs inside a launched worker task: `apps/worker` builds `rolvy
 
 1. The only accepted command is `rolvya-coding-worker --provider-proxy`, the one that the launch record allows. No option or variable selects a controller, secret or task.
 2. The task asks AWS's metadata address inside the container who it is, and takes the credentials of its role from there. Any other AWS credential setting in the environment stops it.
-3. It waits up to 90 seconds for its one-use secret, asking every 2 seconds. The controller can deliver only after it knows the task.
+3. It waits up to 90 seconds for its one-use secret, asking every 2 seconds. The controller can deliver only after it knows the task. With the secret in hand it waits another 2 seconds, because the controller records the delivery only after the secret has its value. An earlier request is refused, and a worker never repeats its first request.
 4. It proves possession of the secret over its own TLS connection and receives its credential. The secret names the digest of the controller's certificate, and the task accepts no other ([ADR 0057](../decisions/0057-worker-listener.md)).
 5. It fetches the sealed work and the pinned source, takes the lease, and makes the changes through the controller's model proxy with three file tools. It holds no model key and runs no command or project code.
 6. It submits the changes, or reports a failure. A submitted result is untrusted until the [independent verifier](coding-verifier.md) has checked it and the controller accepts it.
@@ -58,8 +58,8 @@ Tested offline, with the real worker HTTPS server, SQLite and TLS: the first rea
 
 Not tested:
 
-- Anything at AWS, including that Fargate shows custom labels at the metadata address. AWS documents "any labels applied to the container" but does not name these.
+- At AWS, everything after reading the secret. On 2026-12-30 the program [started there](../operations/aws-qualification.md#results), found its two labels at the metadata address, read its secret and stopped at the worthless content.
 - The complete program in one piece. It asks only AWS's real addresses for its secret, and there is no switch for a test.
 - A real model. The proxy allows a call 8 seconds and a run 8 calls, which may be too little for real work; this belongs to [#59](https://github.com/ygtdmr/rolvya/issues/59).
 
-Still missing for real workers: the network path to the [worker listener](../operations/controller-installation.md#listener-for-workers) on a real host, the AWS account setup for [resources per attempt](../decisions/0058-resources-per-attempt.md), and the open gates of [#58](https://github.com/ygtdmr/rolvya/issues/58) and #59.
+Still missing for real workers: a [trial with real work](../operations/aws-worker-trial.md), a permanent worker network, and the open gates of [#58](https://github.com/ygtdmr/rolvya/issues/58) and #59.

@@ -13,6 +13,10 @@ impl FargateExecution {
         now: i64,
     ) -> Result<(), E> {
         #[cfg(test)]
+        if let Some(t) = &self.trial {
+            return t.running();
+        }
+        #[cfg(test)]
         if self.fixture.is_some() && self.qualification.is_none() {
             return Ok(());
         }

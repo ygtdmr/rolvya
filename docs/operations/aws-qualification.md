@@ -1,13 +1,13 @@
 ---
 title: AWS Fargate isolation and worker network test
-status: Isolation passed at AWS on 2026-12-30 and was deleted; the extended test with a path to the controller has not run
-updated: 2026-12-30
+status: Isolation and worker network passed at AWS on 2026-12-30; everything was deleted
+updated: 2027-01-01
 ---
 # AWS Fargate isolation and worker network test
 
 For [PROD-05](https://github.com/ygtdmr/rolvya/issues/58) and [ADR 0041](../decisions/0041-aws-fargate-first-real-worker.md). A small program tries to escape from a Fargate task in every way listed below, and an operator tool creates the environment, runs the test and deletes everything. The extended test also starts the real worker and verifier programs with a worthless secret, so they stop before any work. No Rolvya key, project or repository takes part. **It does not enable workers: production launch stays closed.**
 
-**State:** the first version passed on 2026-12-30, see [Results](#results). The extension below (path to the controller, real programs, permissions of the product) is written and tested against a simulated AWS only.
+**State:** passed on 2026-12-30, first the isolation alone, then with the path to the controller, the real programs and the permissions of the product. See [Results](#results). The next step is a [trial with a real worker](aws-worker-trial.md), whose program is written and has not run at AWS.
 
 ## What is tested
 
@@ -40,7 +40,7 @@ Not tested: a worker that proves its identity to the controller, because the ins
 - `deploy/aws-qualification/template.json` describes the environment in one CloudFormation stack: a network without an internet or NAT gateway, private endpoints for image registry, secrets and logs, a DNS filter, three random secrets, and roles for exact resources only.
 - The tasks have the shape that the controller accepts: 1 vCPU, 2 GiB, x86-64, read-only root file system, unprivileged user, no capabilities, no environment and no public address.
 - After three hours no task can be started and no secret can be read, even if the tool was interrupted.
-- One way leads out, [as ADR 0057 decides](../decisions/0057-worker-listener.md): tasks have an IPv6 address, an egress-only gateway that accepts no connection from outside, one route to the single address of the controller, and a security group that allows only its worker port. [The gateway is free](https://docs.aws.amazon.com/vpc/latest/userguide/egress-only-internet-gateway.html). AWS documents routes for ranges and does not mention a single address; the test shows whether it works.
+- One way leads out, [as ADR 0057 decides](../decisions/0057-worker-listener.md): tasks have an IPv6 address, an egress-only gateway that accepts no connection from outside, one route to the single address of the controller, and a security group that allows only its worker port. [The gateway is free](https://docs.aws.amazon.com/vpc/latest/userguide/egress-only-internet-gateway.html). AWS documents routes for ranges and does not mention a single address; the test showed that it works.
 - AWS gives every new network another IPv6 range. Therefore `prepare` first creates only the network and an empty image repository, which cost nothing and have no way out, and prints the range. The controller's host is then opened for that range alone.
 
 ## Cost
@@ -70,9 +70,10 @@ Remaining risks: the user can create networks and tasks of any size within Frank
 | Date | Commit | Result | Estimated cost |
 | --- | --- | --- | --- |
 | 2026-12-29 | `7fcdc20` | **Incomplete, says nothing about isolation.** The tasks could not load their image: S3 names lead to a shared name of AWS, which the DNS filter blocked. AWS's evaluation of forbidden actions passed for all three roles, the policies of the user worked, and everything was deleted. | At most 0.09 USD |
-| 2026-12-30 | `2cd4a50` | **Passed.** Details below. | At most 0.10 USD |
+| 2026-12-30 | `2cd4a50` | **Passed.** Isolation only. Details below. | At most 0.10 USD |
+| 2026-12-30 | `d84623d` | **Passed.** With the path to the controller, the real programs and the permissions of the product. Details below. | At most 0.14 USD |
 
-The commits of the runs are on the branch of the pull request that records them; the squash merge gives them another id.
+Dates are in UTC. The commits of the first two runs are on the branch of the pull request that records them; the squash merge gives them another id. `d84623d` is on `main`.
 
 Second run, two tasks at the same time, each with all 14 findings as required:
 
@@ -83,7 +84,15 @@ Second run, two tasks at the same time, each with all 14 findings as required:
 - From request to start 15.5 and 22.9 seconds; about 29 and 37 seconds billed. Stopping a running task took 24.9 seconds.
 - Three tasks were started. The whole run took about 9 minutes. Afterwards the tool and separate queries to each service found nothing left.
 
-This shows the isolation of this environment. It does not show that a real worker proves its identity to the controller at AWS: [the worker program](../development/coding-worker.md) has not run there. A worker also needs a path to the controller, which this network did not have; the extended test adds it.
+Third run, against the worker port of a real installed controller:
+
+- Two probe tasks at the same time, each with all 16 findings as required. Both reached the worker port and saw exactly the expected certificate. Ports 22, 80 and 443 of the same host and the internet stayed unreachable.
+- With `controller-policy.json` alone, the tool created role, secret and task definition for one coding and one verifier attempt, found them as requested, and removed them. AWS refused a role with another limit and every attempt to read the secrets, and its evaluation refused every forbidden action for all six roles.
+- The real worker and verifier found their labels, read their secrets and stopped at the worthless content with `Bootstrap(Integrity)`, as required. **Fargate therefore allows the filter that takes the network away from verification commands.** No command ran.
+- From request to start 11.8 to 15.3 seconds. Stopping a running task took 29 seconds. The new roles were usable without waiting.
+- Five tasks were started in 19 minutes. Afterwards the tool and separate queries to each service found nothing left. The listener's setting and certificate were removed from the host.
+
+This shows the network, the permissions and the start of the programs. It does not show that a worker proves its identity to the controller or receives work: the installed listener refuses everyone. It was also not tested over IPv6 that the port refuses senders outside the allowed network.
 
 **Actual cost:** on 2026-12-30 AWS showed 0.0033 USD for 2026-12-29, without tax. That is not final, because the hours of the private endpoints were still missing. The final amounts will be added on [#58](https://github.com/ygtdmr/rolvya/issues/58).
 

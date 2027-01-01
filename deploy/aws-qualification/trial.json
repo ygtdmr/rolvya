@@ -1,0 +1,31 @@
+{
+  "settings": {
+    "cluster": "arn:aws:ecs:eu-central-1:123456789012:cluster/rolvya-workers",
+    "vpc": "vpc-0123456789abcdef0",
+    "subnet": "subnet-0123456789abcdef0",
+    "security_group": "sg-0123456789abcdef0",
+    "controller_role": "arn:aws:iam::123456789012:role/rolvya-qualification-WorkerControllerRole-x",
+    "controller_role_id": "AROAEXAMPLEEXAMPLE123",
+    "boundary": "arn:aws:iam::123456789012:policy/rolvya-attempt-boundary",
+    "worker": {
+      "image": "123456789012.dkr.ecr.eu-central-1.amazonaws.com/rolvya-qualification-probe@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "execution_role": "arn:aws:iam::123456789012:role/rolvya/execution/rolvya-qualification-x"
+    },
+    "verifier": {
+      "image": "123456789012.dkr.ecr.eu-central-1.amazonaws.com/rolvya-qualification-probe@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "execution_role": "arn:aws:iam::123456789012:role/rolvya/execution/rolvya-qualification-y"
+    },
+    "shell_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "address": "2001:db8:1::7",
+    "port": 8444,
+    "workers": "2001:db8:5:1a00::/56"
+  },
+  "session": {
+    "Credentials": {
+      "AccessKeyId": "example-access-key",
+      "SecretAccessKey": "example-value",
+      "SessionToken": "example-session",
+      "Expiration": "2027-01-15T08:55:00+00:00"
+    }
+  }
+}

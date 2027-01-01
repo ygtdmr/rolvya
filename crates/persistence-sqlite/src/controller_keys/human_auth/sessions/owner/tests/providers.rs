@@ -234,10 +234,23 @@ pub(in crate::controller_keys::human_auth) async fn infrastructure_draft_on(
     project: &ProjectId,
     now: i64,
 ) -> crate::controller_keys::worker_auth::aws_fargate::AccountEnrollment {
+    let value = serde_json::json!({"format":1,"account_id":"123456789012","access_key_id":format!("synthetic-{}",super::super::super::super::hex(&random::<16>().unwrap()[..])),"secret_access_key":super::super::super::super::hex(&random::<32>().unwrap()[..]),"session_token":null,"expires_at":now+3600});
+    let value = serde_json::to_vec(&value).unwrap();
+    infrastructure_account_on(store, key, project, "123456789012", &value, now + 3600).await
+}
+/// Stores exactly this credential and returns a draft that refers to it.
+pub(in crate::controller_keys::human_auth) async fn infrastructure_account_on(
+    store: &crate::PlanStore,
+    key: &crate::controller_keys::ControllerKey,
+    project: &ProjectId,
+    account: &str,
+    value: &[u8],
+    valid_until: i64,
+) -> crate::controller_keys::worker_auth::aws_fargate::AccountEnrollment {
     use crate::controller_keys::worker_auth::aws_fargate as aws;
     let credential = registry::CredentialReference {
         connection: "aws-controller".into(),
-        account: "123456789012".into(),
+        account: account.into(),
         provider: "aws".into(),
         record: "aws-controller".into(),
         purpose: "aws-controller-inspection".into(),
@@ -254,13 +267,12 @@ pub(in crate::controller_keys::human_auth) async fn infrastructure_draft_on(
         record: broker::RecordId::new(&credential.record).unwrap(),
         purpose: broker::SecretPurpose::new(&credential.purpose).unwrap(),
     };
-    let value = serde_json::json!({"format":1,"account_id":"123456789012","access_key_id":format!("synthetic-{}",super::super::super::super::hex(&random::<16>().unwrap()[..])),"secret_access_key":super::super::super::super::hex(&random::<32>().unwrap()[..]),"session_token":null,"expires_at":now+3600});
     let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     broker::fixture_record(
         &mut tx,
         key,
         &scope,
-        &broker::SecretValue::new(serde_json::to_vec(&value).unwrap()).unwrap(),
+        &broker::SecretValue::new(value.to_vec()).unwrap(),
     )
     .await
     .unwrap();
@@ -273,7 +285,7 @@ pub(in crate::controller_keys::human_auth) async fn infrastructure_draft_on(
         workload: aws::fixture_workload(),
         credential,
         consent_reference: crate::finance::EvidenceRef::new("scoped-owner-consent").unwrap(),
-        valid_until: now + 3600,
+        valid_until,
         revoked: false,
     }
 }

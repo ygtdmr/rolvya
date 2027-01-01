@@ -20,6 +20,9 @@ enum ProofOrigin {
     IndependentlyVerifiedAws,
     #[cfg(test)]
     SyntheticAwsProtocolFixture,
+    /// Read back by the trial at AWS. No build outside tests can parse it.
+    #[cfg(test)]
+    AwsTrial,
     /// Recorded by the RC-04 offline build; production cannot parse it.
     #[cfg(feature = "offline-validation")]
     OfflineSimulation,
@@ -37,6 +40,11 @@ pub(super) struct DeliveryVerification {
 /// Sealed independent effective-IAM/role-exclusivity gate. A generated policy,
 /// Owner consent, STS response or copied ARN cannot construct production success.
 pub(super) trait RestrictedDistribution: Send + Sync {
+    /// Whether its workers may use the model proxy. Nothing outside the trial grants it.
+    #[cfg(test)]
+    fn model_proxy(&self) -> bool {
+        false
+    }
     fn verify<'a>(
         &'a self,
         plan: &'a ProtectedDelivery,
@@ -330,8 +338,8 @@ impl SecureFargateBootstrap {
             controller,
         }))
     }
-    /// RC-04 offline build only: the network-free distribution simulator.
-    #[cfg(feature = "offline-validation")]
+    /// The network-free simulator of the RC-04 offline build, and the trial at AWS.
+    #[cfg(any(test, feature = "offline-validation"))]
     pub(super) fn open_offline(
         identity: Arc<FargateIdentity>,
         distribution: Arc<dyn RestrictedDistribution>,
@@ -927,7 +935,7 @@ impl SecureFargateBootstrap {
     ) -> Result<VerifiedWorkerIdentity, AwsIdentityError> {
         let task = &p.execution.task;
         let hash = hex(&Sha256::digest(task.as_str().as_bytes()));
-        Ok(VerifiedWorkerIdentity {
+        let identity = VerifiedWorkerIdentity {
             subject: EvidenceRef::new(format!("aws-task-{}", &hash[..40]))
                 .map_err(|_| AwsIdentityError::Integrity)?,
             execution: EvidenceRef::new(format!("aws-run-{}", task.task_id()))
@@ -958,7 +966,14 @@ impl SecureFargateBootstrap {
                 WorkerPermission::Renew,
             ],
             valid_until: p.execution.authorization_until,
-        })
+        };
+        #[cfg(test)]
+        if self.distribution.model_proxy() {
+            let mut identity = identity;
+            identity.permissions.push(WorkerPermission::ModelProxy);
+            return Ok(identity);
+        }
+        Ok(identity)
     }
     fn scope_matches(
         &self,
@@ -1363,6 +1378,19 @@ impl IdentityAuthority for PossessionIdentity {
 pub(in crate::controller_keys::worker_auth) mod fixture;
 
 impl DeliveryVerification {
+    /// Role, limit, policies and secret as the trial read them at `now`.
+    #[cfg(test)]
+    pub(super) fn trial(p: &ProtectedDelivery, now: i64) -> Result<Self, AwsIdentityError> {
+        Ok(Self {
+            format: 1,
+            origin: ProofOrigin::AwsTrial,
+            revision: EvidenceRef::new("aws-trial-read-back-v1")
+                .map_err(|_| AwsIdentityError::Integrity)?,
+            plan_digest: plan_digest(p)?,
+            collected_at: now,
+            expires_at: now.saturating_add(15),
+        })
+    }
     /// Simulated role exclusivity; [`Self::check`] accepts it only in this build.
     #[cfg(feature = "offline-validation")]
     pub(super) fn offline(p: &ProtectedDelivery, now: i64) -> Result<Self, AwsIdentityError> {
@@ -1387,7 +1415,7 @@ impl DeliveryVerification {
         }
         match self.origin {
             #[cfg(test)]
-            ProofOrigin::SyntheticAwsProtocolFixture => Ok(()),
+            ProofOrigin::SyntheticAwsProtocolFixture | ProofOrigin::AwsTrial => Ok(()),
             #[cfg(feature = "offline-validation")]
             ProofOrigin::OfflineSimulation => Ok(()),
             _ => Err(AwsIdentityError::SecureDeliveryUnverified),
