@@ -245,7 +245,8 @@ Use explicit labels: **Approved**, **Proposed**, **Open**, **Implemented**, **Ve
 - [Installed Owner planning and first activation](development/installed-owner-planning.md) — RC-03 planner boundary, Owner draft/review REST, exact-action first activation, legacy bypass closure and limitations.
 - [Controller key rotation](operations/key-rotation.md) — RC-08 staged KEK rotation, kit format 2 and recovery across versions.
 - [Public TLS and qualified storage](operations/public-tls-and-storage.md) — PROD-01 certificate issuance and verified renewal (`check-tls`, certbot hook), `qualify-storage` evidence; one real host qualified behind a proxy or domain qualified yet.
-- [AWS Fargate isolation test](operations/aws-qualification.md) — PROD-05 probe, template, limits, cost and results; passed at AWS on 2026-12-30, since extended by the path to the controller and the real programs (not run yet)
+- [AWS Fargate isolation test](operations/aws-qualification.md) — PROD-05 probe, template, limits, cost and results; passed at AWS on 2026-12-30, also with the path to the controller and the real programs
+- [Trial with a real worker at AWS](operations/aws-worker-trial.md) — chosen option, the trial program and its limits, cost and order; no run approved
 - [Container image](operations/container-image.md) — Docker as an alternative to the package: contents, setup on volumes, upgrade and limits.
 - [Activity archive and audit checkpoints](development/activity-archive.md) — RC-06 copied project activity, signed checkpoints outside SQLite, verification and Owner retrieval.
 - [Activity archive storage targets and migration](operations/activity-storage-migration.md) — RC-07 Owner-chosen targets, resumable bounded migration, budget pauses and integrity blocks.

@@ -34,8 +34,11 @@ impl Cloud {
         let s = self.0.lock().unwrap();
         s.calls.iter().filter(|c| *c == name).count()
     }
+    pub(super) fn connector(self: Arc<Self>) -> SharedHttpConnector {
+        SharedHttpConnector::new(Connector(self))
+    }
     pub(super) fn http(self: Arc<Self>) -> SharedHttpClient {
-        let connector = SharedHttpConnector::new(Connector(self));
+        let connector = self.connector();
         http_client_fn(move |_, _| connector.clone())
     }
     pub(super) fn definition(&self, b: &Value) -> (u16, Value) {

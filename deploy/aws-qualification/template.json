@@ -691,6 +691,74 @@
         "Path": "/rolvya/execution/"
       }
     },
+    "VerifierExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "Ready",
+      "Properties": {
+        "PermissionsBoundary": {
+          "Fn::Sub": "arn:aws:iam::${AWS::AccountId}:policy/rolvya-test-boundary"
+        },
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ecs-tasks.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "aws:SourceAccount": {
+                    "Ref": "AWS::AccountId"
+                  }
+                },
+                "ArnLike": {
+                  "aws:SourceArn": {
+                    "Fn::Sub": "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:*"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "start-task",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "ecr:GetAuthorizationToken",
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "ecr:BatchGetImage",
+                    "ecr:GetDownloadUrlForLayer"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Repository",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "Tags": [
+          {
+            "Key": "rolvya",
+            "Value": "qualification"
+          }
+        ],
+        "Path": "/rolvya/execution/"
+      }
+    },
     "SecretA": {
       "Type": "AWS::SecretsManager::Secret",
       "Condition": "Ready",
@@ -1674,6 +1742,15 @@
       "Value": {
         "Fn::GetAtt": [
           "ExecutionRole",
+          "Arn"
+        ]
+      }
+    },
+    "VerifierExecutionRole": {
+      "Condition": "Ready",
+      "Value": {
+        "Fn::GetAtt": [
+          "VerifierExecutionRole",
           "Arn"
         ]
       }

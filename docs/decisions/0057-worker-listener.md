@@ -1,6 +1,6 @@
 # ADR 0057 — A direct listener for workers
 
-Status: **Approved** by the Owner on 2026-12-30; implemented, admits no worker yet and not used on a real host
+Status: **Approved** by the Owner on 2026-12-30; implemented, admits no worker yet; reached from AWS in a [test](../operations/aws-qualification.md#results) on 2026-12-30
 Date: 2026-12-30
 Owner instruction: Shown the alternatives below, the Owner approved a separate port on the controller's own IPv6 address, limited to the worker network, and a certificate digest that the worker receives with its one-use secret.
 

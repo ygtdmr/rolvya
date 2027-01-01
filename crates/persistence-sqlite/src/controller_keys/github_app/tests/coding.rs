@@ -24,13 +24,14 @@ async fn coding_work_is_derived_from_authoritative_source_and_attempt() {
 }
 
 impl Fixture {
-    pub async fn coding_admit(&self) -> Vec<LeaseRef> {
+    /// Pins the source of every coding task and returns the requests for their admission.
+    pub async fn coding_requests(&self) -> Vec<AdmissionRequest> {
         let plan = self
             .store
             .load_active(&self.project, &self.policy, Limits::default())
             .await
             .unwrap();
-        let mut leases = vec![];
+        let mut requests = vec![];
         for t in plan
             .content
             .tasks
@@ -52,24 +53,28 @@ impl Fixture {
                 .policy
                 .assignment(t, 1, self.clock.now().unwrap())
                 .unwrap();
+            requests.push(AdmissionRequest {
+                task: TaskRef {
+                    plan: t.plan.clone(),
+                    task_id: t.id.clone(),
+                },
+                fingerprint: self.co.fingerprint().into(),
+                expected_epoch: 0,
+                request_id: crate::RequestId::new(format!("coding-admit-{}", t.id.as_str()))
+                    .unwrap(),
+                actor: common::owner(),
+                permit: assignment.permit,
+            });
+        }
+        requests
+    }
+    pub async fn coding_admit(&self) -> Vec<LeaseRef> {
+        let mut leases = vec![];
+        for request in self.coding_requests().await {
             let admitted = self
                 .store
                 .admit(
-                    &AdmissionRequest {
-                        task: TaskRef {
-                            plan: t.plan.clone(),
-                            task_id: t.id.clone(),
-                        },
-                        fingerprint: self.co.fingerprint().into(),
-                        expected_epoch: 0,
-                        request_id: crate::RequestId::new(format!(
-                            "coding-admit-{}",
-                            t.id.as_str()
-                        ))
-                        .unwrap(),
-                        actor: common::owner(),
-                        permit: assignment.permit,
-                    },
+                    &request,
                     &self.policy,
                     self.clock.as_ref(),
                     Limits::default(),
@@ -1364,5 +1369,7 @@ async fn coding_prepared_snapshot_checks_existing_ref_before_any_repeated_object
 pub(super) mod execution;
 
 mod fargate;
+
+mod trial;
 
 mod agents;

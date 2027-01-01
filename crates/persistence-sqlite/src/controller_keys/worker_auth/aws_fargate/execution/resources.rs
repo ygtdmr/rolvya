@@ -221,6 +221,10 @@ impl FargateExecution {
         if let Some(f) = &self.fixture {
             return f.resource_http();
         }
+        #[cfg(test)]
+        if let Some(t) = &self.trial {
+            return Ok(t.http());
+        }
         // Creating anything at AWS stays closed together with the launch itself.
         Err(E::LiveLaunchDisabled)
     }
@@ -384,6 +388,33 @@ impl FargateExecution {
         }
         tx.commit().await?;
         Ok(())
+    }
+    /// Reads this attempt's role and secret at AWS again. Only the trial uses it.
+    #[cfg(test)]
+    pub(super) async fn confirm_attempt_resources(
+        &self,
+        l: &LeaseRef,
+        role: &RoleArn,
+        secret: &SecretArn,
+    ) -> Result<(), E> {
+        let mut tx = self.identity.guard.store.pool.begin().await?;
+        let plan = self
+            .attempt_plan(&mut tx, l)
+            .await?
+            .ok_or(E::UnknownExecution)?;
+        let progress = self.attempt_progress(&mut tx, &plan).await?;
+        tx.commit().await?;
+        let made = progress.ready().ok_or(E::Revoked)?;
+        if made.role != *role || made.secret != *secret {
+            return Err(E::ScopeMismatch);
+        }
+        self.attempt_client(
+            &plan,
+            super::super::credential_use::InfrastructureOperation::InspectExecution,
+        )
+        .await?
+        .confirm(&plan, made)
+        .await
     }
 }
 #[cfg(test)]

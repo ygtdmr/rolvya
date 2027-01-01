@@ -150,6 +150,15 @@ impl AttemptSdk {
                 self.find_role().await?.ok_or(E::Transient)?
             }
         };
+        self.checked_role(&role, w).await
+    }
+    /// Only ECS tasks of this account may take the role, and it has its limit.
+    async fn checked_role(
+        &self,
+        role: &aws_sdk_iam::types::Role,
+        w: &FargateWorkload,
+    ) -> Result<RoleArn, E> {
+        let limit = w.attempt_resources.as_ref().ok_or(E::IsolationMismatch)?;
         let arn = RoleArn::parse(role.arn())?;
         if arn.account() != w.cluster.account()
             || arn.partition() != w.cluster.partition()
@@ -175,16 +184,19 @@ impl AttemptSdk {
         Ok(arn)
     }
     async fn role_policy(&self, secret: &SecretArn) -> Result<(), E> {
-        let policy = own_secret(secret);
         done(
             self.iam
                 .put_role_policy()
                 .role_name(&self.names.role)
                 .policy_name(POLICY)
-                .policy_document(policy.to_string())
+                .policy_document(own_secret(secret).to_string())
                 .send()
                 .await,
         )?;
+        self.checked_role_policy(secret).await
+    }
+    /// The role may read exactly this secret and do nothing else.
+    async fn checked_role_policy(&self, secret: &SecretArn) -> Result<(), E> {
         let named = done(
             self.iam
                 .list_role_policies()
@@ -205,8 +217,23 @@ impl AttemptSdk {
             "NoSuchEntity",
         )?
         .ok_or(E::Transient)?;
-        if document(actual.policy_document())? != policy {
+        if document(actual.policy_document())? != own_secret(secret) {
             return Err(E::RoleMismatch);
+        }
+        Ok(())
+    }
+    /// Reads role, limit, policies and secret again and creates nothing. Only the trial at
+    /// AWS relies on it, see `trial`.
+    #[cfg(test)]
+    pub async fn confirm(&self, p: &Plan, made: &Created) -> Result<(), E> {
+        let role = self.find_role().await?.ok_or(E::Revoked)?;
+        if self.checked_role(&role, &p.workload).await? != made.role {
+            return Err(E::RoleMismatch);
+        }
+        self.checked_role_policy(&made.secret).await?;
+        let secret = self.find_secret().await?.ok_or(E::Revoked)?;
+        if secret.arn() != Some(made.secret.as_str()) || secret.deleted_date().is_some() {
+            return Err(E::SecureDeliveryUnverified);
         }
         Ok(())
     }

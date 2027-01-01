@@ -2,15 +2,24 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
+## Worker network test passed at AWS, trial program written (2027-01-01; branch `feat/worker-trial`)
+
+For [#58](https://github.com/ygtdmr/rolvya/issues/58), with the Owner's approval for the run. **Production launch stays closed, and no worker has proved its identity at AWS.**
+
+- A task reaches only the worker port of a real installed controller. The controller's permissions work at AWS, and Fargate allows the filter for verification commands. [Results](../operations/aws-qualification.md#results).
+- Everything at AWS was deleted, and the listener's setting was removed from the host. Estimated spend: at most 0.14 USD. The actual cost is still to be read.
+- Next: a [trial with a real worker](../operations/aws-worker-trial.md) and scripted model answers. On 2027-01-01 the Owner chose a separate trial program. It is written as test code that no normal build contains, and passes against a simulated AWS: one result accepted after the signed report, one wrong result refused, nothing left. **It has not run at AWS**; the worker port, the program on the host and the paid run each need their own approval. `qualify.py trial` creates and deletes its environment, tested the same way.
+- Writing the trial found two [timing problems](../operations/aws-worker-trial.md#what-writing-it-already-showed). Both task programs now wait 2 seconds between reading their secret and the first request, because an earlier request was refused for good. Open: a good report cannot be accepted any more once the controller has seen its verifier stop.
+
 ## Test of the worker network at AWS (2026-12-30; merged in PR #133 at `7bb3854`)
 
-Next part toward real workers, for [#58](https://github.com/ygtdmr/rolvya/issues/58). **Written and tested against a simulated AWS only. Nothing was created at AWS, no host was changed, and production launch stays closed.** Security-relevant.
+Next part toward real workers, for [#58](https://github.com/ygtdmr/rolvya/issues/58). **At the time of the merge tested against a simulated AWS only; it has since [passed at AWS](../operations/aws-qualification.md#results). Production launch stays closed.** Security-relevant.
 
 - [The AWS test](../operations/aws-qualification.md) now gives its closed network one way out, to the worker port of one controller, and checks that nothing else can be reached.
 - It starts the real worker and verifier programs with a worthless secret, using the controller's own permissions and one role, secret and task definition per attempt. That shows whether Fargate allows the filter for verification commands. A Rust test compares the description of these resources with what the controller creates.
 - Found and corrected: `deploy/aws-worker/attempt-boundary.json` forbade the decryption that AWS performs with the reader's rights. No attempt could have read its secret.
-- Found with a free query at AWS on 2026-12-31, corrected on branch `fix/missing-attempt-role`, not merged: AWS checks the right to look at a missing role for its name without the path. `deploy/aws-worker/controller-policy.json` named only the path, so the controller could not have created a single attempt. The simulated AWS now behaves the same way.
-- Corrected on the same branch: in the panel, a late answer could replace the list of plan conversations with that of the project shown before. The same late answer sometimes ended the panel tests in CI with an error.
+- Found with a free query at AWS on 2026-12-31, corrected in PR #134, merged at `d84623d`: AWS checks the right to look at a missing role for its name without the path. `deploy/aws-worker/controller-policy.json` named only the path, so the controller could not have created a single attempt. The simulated AWS now behaves the same way.
+- Corrected in the same PR: in the panel, a late answer could replace the list of plan conversations with that of the project shown before. The same late answer sometimes ended the panel tests in CI with an error.
 - The policies of the test user changed and must be replaced in the account before a run. The upper cost estimate is 2.42 USD; a run needs the Owner's approval, a controller with the listener, and its port open for the test network.
 - Not covered: a worker that proves its identity to the controller. The installed listener refuses everyone. No migration, no new library in the product. Spend: none.
 

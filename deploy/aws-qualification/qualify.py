@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PROD-05: tests Fargate isolation, the path to one controller and the permissions for
-workers in one AWS account, and deletes everything again.
+workers in one AWS account, and deletes everything again. `trial` does the same around
+the separate trial program of docs/operations/aws-worker-trial.md.
 
 An operator tool for the Owner's computer, not a part of Rolvya. It needs Docker and the
 AWS CLI, signed in to an account that is used for nothing else. It costs money, so `run`
@@ -9,6 +10,7 @@ needs the account number and the approved amount. See docs/operations/aws-qualif
 import argparse
 import datetime
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -16,6 +18,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import tarfile
+import threading
 import time
 import uuid
 
@@ -29,6 +33,10 @@ IMAGES = {'probe': 'deploy/aws-qualification/Dockerfile', 'coding': 'deploy/work
           'verifier': 'deploy/verifier/Dockerfile'}
 COMMANDS = {'coding': ['rolvya-coding-worker', '--provider-proxy'],
             'verifier': ['/opt/rolvya/verifier', '--policy', 'a' * 64, '--executables', 'b' * 64]}
+# Only the test with the probe needs these. Without them a trial also costs less.
+PROBE_ONLY = {'SecretA', 'SecretAPolicy', 'SecretB', 'SecretBPolicy', 'SecretExpired', 'SecretExpiredPolicy',
+              'TaskRoleA', 'TaskRoleAPolicy', 'TaskRoleB', 'TaskRoleBPolicy', 'CheckA', 'CheckB', 'Hold',
+              'ControllerRole', 'LogGroup', 'LogsEndpoint'}
 MAX_APPROVAL_USD = 5.0
 MAX_LAUNCHES = 8
 MAX_PARALLEL = 2
@@ -39,6 +47,8 @@ USD = {'vcpu_hour': 0.04656, 'gib_hour': 0.00511, 'endpoint_hour': 0.012, 'secre
        'image_gib_month': 0.10, 'log_gib': 0.63}
 TASK_HOUR = USD['vcpu_hour'] + 2 * USD['gib_hour']
 ENDPOINTS, SECRETS, ATTEMPTS = 4, 3, 2
+TRIAL_LAUNCHES, TRIAL_ENDPOINTS, TRIAL_ATTEMPTS = 4, 3, 4
+SESSION_SECONDS = 3300  # the trial program accepts at most one hour; the rest is for different clocks
 FINDINGS = 16  # a probe that skips a check must not pass
 FORBIDDEN_FOR_TASKS = ['ecs:RunTask', 'iam:PassRole', 'iam:CreateUser', 'iam:AttachRolePolicy', 'sts:AssumeRole',
                        's3:ListAllMyBuckets', 's3:PutObject', 'ec2:RunInstances', 'secretsmanager:PutSecretValue',
@@ -62,10 +72,12 @@ class Failed(Exception):
     """The test cannot continue. The text names no account and no secret."""
 
 
-def estimate():
+def estimate(trial=False):
     """An upper estimate for one run. AWS does not enforce it."""
-    return round(MAX_LAUNCHES * TASK_SECONDS / 3600 * TASK_HOUR + ENDPOINTS * STACK_HOURS * USD['endpoint_hour']
-                 + (SECRETS + ATTEMPTS) * USD['secret_month'] + USD['image_gib_month'] + 0.1 * USD['log_gib'], 2)
+    launches, endpoints, secrets = (TRIAL_LAUNCHES, TRIAL_ENDPOINTS, TRIAL_ATTEMPTS) if trial else \
+        (MAX_LAUNCHES, ENDPOINTS, SECRETS + ATTEMPTS)
+    return round(launches * TASK_SECONDS / 3600 * TASK_HOUR + endpoints * STACK_HOURS * USD['endpoint_hour']
+                 + secrets * USD['secret_month'] + USD['image_gib_month'] + 0.1 * USD['log_gib'], 2)
 
 
 def aws(*arguments, credentials=None, stdin=None):
@@ -113,11 +125,12 @@ def filled(part, **values):
 
 
 class Attempt:
-    """Fixed names, so that a later `delete` finds everything after a crash."""
+    """Fixed names, so that a later `delete` finds everything after a crash. The trial
+    program chooses its own names; they are read from its output or found at AWS."""
 
-    def __init__(self, purpose):
+    def __init__(self, purpose, tag=None):
         self.purpose = purpose
-        self.tag = hashlib.sha256(f'rolvya-qualification {purpose}'.encode()).hexdigest()
+        self.tag = tag or hashlib.sha256(f'rolvya-qualification {purpose}'.encode()).hexdigest()
         self.role = self.family = f'rolvya-attempt-{self.tag[:32]}'
         self.secret = f'rolvya/attempt/{self.tag[:32]}'
 
@@ -129,6 +142,7 @@ class Qualification:
         self.running = set()
         self.results = []
         self.outputs = {}
+        self.trial_program = False
         self.controller = None
         self.worker_controller = None
         self.address = self.port = self.certificate = None
@@ -172,6 +186,9 @@ class Qualification:
         for policy in template['Resources']['WorkerControllerRole']['Properties']['Policies']:
             if 'Rolvya::File' in policy['PolicyDocument']:
                 policy['PolicyDocument'] = json.loads((HERE.parent / policy['PolicyDocument']['Rolvya::File']).read_text())
+        if self.trial_program:
+            for part in ('Resources', 'Outputs'):
+                template[part] = {k: v for k, v in template[part].items() if k not in PROBE_ONLY}
         return json.dumps(template, separators=(',', ':'))
 
     def deploy(self, digest, expires):
@@ -205,6 +222,7 @@ class Qualification:
             except Refused as error:
                 if error.name not in ('ClusterNotFoundException', 'InvalidParameterException'):
                     self.say(f'stopping tasks: {error.name}')
+            self.find_attempts()
         for attempt in self.attempts:
             try:
                 self.remove(attempt)
@@ -213,6 +231,24 @@ class Qualification:
         if stack:
             self.call('cloudformation', 'delete-stack', '--stack-name', STACK)
             self.call('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', STACK)
+
+    def note_attempt(self, name):
+        found = re.fullmatch('rolvya[-/]attempt[-/]([0-9a-f]{32})', name)
+        if found and all(a.tag[:32] != found[1] for a in self.attempts):
+            self.attempts.append(Attempt('trial', found[1]))
+
+    def find_attempts(self):
+        """Sets of the trial program, also when its output is lost. Only called while the
+        stack of this tool owns the worker cluster, so no other controller can own them."""
+        try:
+            for name in self.call('ecs', 'list-task-definition-families', '--family-prefix', 'rolvya-attempt-',
+                                  '--status', 'ALL')['families']:
+                self.note_attempt(name)
+            for secret in self.call('secretsmanager', 'list-secrets', '--filters',
+                                    'Key=name,Values=rolvya/attempt/')['SecretList']:
+                self.note_attempt(secret['Name'])
+        except Refused as error:
+            self.say(f'looking for sets of the trial: {error.name}')
 
     def remove(self, attempt, credentials=None):
         """In the product's order: definition, secret, role. What is missing is skipped."""
@@ -279,16 +315,18 @@ class Qualification:
         self.results.append({'test': name, 'passed': bool(passed), **facts})
         self.say(f"{'ok  ' if passed else 'FAIL'} {name} {json.dumps(facts) if facts else ''}".rstrip())
 
-    def assume(self, role):
+    def session(self, role, *extra):
         for attempt in range(6):  # a new role needs some seconds until it can be used
             try:
-                c = self.call('sts', 'assume-role', '--role-arn', self.outputs[role],
-                              '--role-session-name', 'qualification')['Credentials']
-                break
+                return self.call('sts', 'assume-role', '--role-arn', self.outputs[role],
+                                 '--role-session-name', 'qualification', *extra)['Credentials']
             except Refused:
                 if attempt == 5:
                     raise
                 self.sleep(10)
+
+    def assume(self, role):
+        c = self.session(role)
         return {'AWS_ACCESS_KEY_ID': c['AccessKeyId'], 'AWS_SECRET_ACCESS_KEY': c['SecretAccessKey'],
                 'AWS_SESSION_TOKEN': c['SessionToken']}
 
@@ -534,8 +572,9 @@ class Qualification:
 
     def push(self, commit):
         registry = self.outputs['Registry']
-        tags = {name: f'{registry}:{name}-{commit[:12]}' for name in IMAGES}
-        for name, file in IMAGES.items():
+        images = {name: file for name, file in IMAGES.items() if not self.trial_program or name != 'probe'}
+        tags = {name: f'{registry}:{name}-{commit[:12]}' for name in images}
+        for name, file in images.items():
             source = subprocess.Popen(['git', 'archive', commit], cwd=ROOT, stdout=subprocess.PIPE)
             subprocess.run(['docker', 'build', '--platform', 'linux/amd64', '--provenance=false', '--sbom=false', '--tag',
                             tags[name], '--file', file, '-'], stdin=source.stdout, check=True)
@@ -555,6 +594,22 @@ class Qualification:
             found = self.call('ecr', 'describe-images', '--repository-name', registry.split('/', 1)[1], '--image-ids',
                               f"imageTag={tag.rsplit(':', 1)[1]}")
             self.digests[name] = found['imageDetails'][0]['imageDigest']
+        if self.trial_program:
+            self.shell = self.digest_in(tags['verifier'], '/usr/bin/dash')
+
+    @staticmethod
+    def digest_in(image, path):
+        """SHA-256 of one file of an image, without running anything of it."""
+        docker = lambda *a: subprocess.run(['docker', *a], check=True, capture_output=True).stdout
+        container = docker('create', '--platform', 'linux/amd64', image).decode().strip()
+        try:
+            with tarfile.open(fileobj=io.BytesIO(docker('cp', f'{container}:{path}', '-'))) as archive:
+                (file,) = archive.getmembers()
+                if not file.isfile():
+                    raise Failed('the shell of the verifier image is not a file')
+                return hashlib.sha256(archive.extractfile(file).read()).hexdigest()
+        finally:
+            docker('rm', container)
 
     # ---- whole run
 
@@ -575,12 +630,67 @@ class Qualification:
         return self.network()
 
     def run(self, account, approved, commit, controller, certificate, push=None):
-        self.address, self.port = controller_address(controller)
         if not re.fullmatch('[0-9a-f]{64}', certificate):
             raise Failed('the certificate digest must have 64 hexadecimal digits')
         self.certificate = certificate
-        if not estimate() <= approved <= MAX_APPROVAL_USD:
-            raise Failed(f'the approved amount must be between {estimate()} and {MAX_APPROVAL_USD} USD')
+        return self.whole(account, approved, commit, controller, self.test, push)
+
+    def trial(self, account, approved, commit, controller, program, push=None):
+        """Everything around the trial program, which makes its own certificate."""
+        self.trial_program, self.certificate = True, ''
+        return self.whole(account, approved, commit, controller, lambda: self.start_trial(account, program), push)
+
+    def start_trial(self, account, program):
+        """The program gets a short session of the controller's role, over standard input only."""
+        role = self.outputs['WorkerControllerRole']
+        known = self.call('iam', 'get-role', '--role-name', role.rsplit('/', 1)[-1])['Role']
+        start = lambda name, output: {'image': f"{self.outputs['Registry']}@{self.digests[name]}",
+                                      'execution_role': self.outputs[output]}
+        settings = {'cluster': self.outputs['Cluster'], 'vpc': self.outputs['Vpc'], 'subnet': self.outputs['Subnet'],
+                    'security_group': self.outputs['TaskGroup'], 'controller_role': role,
+                    'controller_role_id': known['RoleId'],
+                    'boundary': f'arn:aws:iam::{account}:policy/rolvya-attempt-boundary',
+                    'worker': start('coding', 'ExecutionRole'), 'verifier': start('verifier', 'VerifierExecutionRole'),
+                    'shell_sha256': self.shell, 'address': self.address, 'port': self.port, 'workers': self.network()}
+        credentials = self.session('WorkerControllerRole', '--duration-seconds', str(SESSION_SECONDS))
+        given = json.dumps({'settings': settings, 'session': {'Credentials': credentials}})
+        result = None
+        child = subprocess.Popen(program, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        # The role's session ends before this, so nothing useful is cut off.
+        limit = threading.Timer(SESSION_SECONDS + 300, child.kill)
+        limit.start()
+        try:
+            try:
+                child.stdin.write(given)
+                child.stdin.close()
+            except BrokenPipeError:
+                pass  # the missing result says it
+            for line in child.stdout:
+                try:  # the test runner may write its own text before an object
+                    found = json.loads(line[line.index('{'):])
+                except ValueError:
+                    continue
+                if isinstance(found.get('attempt'), str):
+                    self.note_attempt(found['attempt'])
+                elif 'passed' in found:
+                    result = found
+            code = child.wait()
+        finally:
+            limit.cancel()
+            child.kill()
+            child.wait()
+            child.stdout.close()
+        if result is None:
+            raise Failed('the trial program ended without a result')
+        self.launches = result['launches']
+        self.record('two real tasks, one accepted and one refused', result['passed'] is True and code == 0,
+                    **{k: result.get(k) for k in ('seconds_to_start', 'halted', 'memory')})
+
+    def whole(self, account, approved, commit, controller, work, push):
+        self.address, self.port = controller_address(controller)
+        least = estimate(self.trial_program)
+        if not least <= approved <= MAX_APPROVAL_USD:
+            raise Failed(f'the approved amount must be between {least} and {MAX_APPROVAL_USD} USD')
         self.check_account(account)
         self.check_separation()
         stack = self.stack()
@@ -594,9 +704,11 @@ class Qualification:
         problem = None
         try:
             (push or self.push)(commit)
-            self.deploy(self.digests['probe'], expires)
-            self.test()
-        except (Failed, Refused, subprocess.SubprocessError, KeyError, ValueError, KeyboardInterrupt) as error:
+            # A trial has no probe, but the template needs any image to become complete.
+            self.deploy(self.digests['coding' if self.trial_program else 'probe'], expires)
+            work()
+        except (Failed, Refused, OSError, subprocess.SubprocessError, LookupError, ValueError,
+                KeyboardInterrupt) as error:
             problem = str(error) or type(error).__name__
             self.say(f'STOPPED: {type(error).__name__}: {problem}')
         finally:
@@ -605,11 +717,12 @@ class Qualification:
         left = self.leftovers()
         self.record('nothing is left', not left, left=left)
         hours = (self.clock() - start) / 3600
+        endpoints = TRIAL_ENDPOINTS if self.trial_program else ENDPOINTS
         return {'schema': 1, 'commit': commit, 'date': time.strftime('%Y-%m-%d', time.gmtime(start)),
                 'passed': problem is None and all(r['passed'] for r in self.results), 'problem': problem,
                 'launches': self.launches, 'hours': round(hours, 2), 'results': self.results,
                 'estimated_usd_at_most': round(self.launches * TASK_SECONDS / 3600 * TASK_HOUR
-                                               + ENDPOINTS * hours * USD['endpoint_hour'] + 0.05, 2)}
+                                               + endpoints * hours * USD['endpoint_hour'] + 0.05, 2)}
 
 
 def cost(call, account, start, end):
@@ -634,21 +747,25 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('estimate', help='show the estimated cost; contacts nothing')
     for name, text in (('prepare', 'create the free part and show its IPv6 range'),
-                       ('run', 'complete it, test and delete'), ('delete', 'delete everything that a test left'),
+                       ('run', 'complete it, test and delete'),
+                       ('trial', 'complete it, start the separate trial program and delete'), ('delete', 'delete everything that a test left'),
                        ('cost', 'read the actual charge, at the earliest one day later')):
         command = commands.add_parser(name, help=text)
         command.add_argument('--account', required=True, help='12-digit number of the account for this test')
         if name == 'run':
+            command.add_argument('--certificate-sha256', required=True, help='digest of its certificate (DER)')
+        if name == 'trial':
+            command.add_argument('program', nargs='+', help='after `--`: command that starts the program')
+        if name in ('run', 'trial'):
             command.add_argument('--approved-usd', type=float, required=True)
             command.add_argument('--controller', required=True, help='worker listener as [IPv6 address]:port')
-            command.add_argument('--certificate-sha256', required=True, help='digest of its certificate (DER)')
             command.add_argument('--report', type=pathlib.Path, required=True, help='new file for the result')
         if name == 'cost':
             command.add_argument('--start', required=True)
             command.add_argument('--end', required=True, help='the day after the last day')
     options = parser.parse_args()
     if options.command == 'estimate':
-        print(json.dumps({'estimated_usd_at_most': estimate(), 'prices_read': '2026-12-29', 'enforced_by_aws': False}))
+        print(json.dumps({'estimated_usd_at_most': estimate(), 'for_a_trial': estimate(True), 'prices_read': '2026-12-29', 'enforced_by_aws': False}))
         return 0
     test = Qualification()
     if options.command == 'cost':
@@ -669,7 +786,9 @@ def main():
     if subprocess.run([*git, 'status', '--porcelain'], capture_output=True, text=True, check=True).stdout:
         raise Failed('commit or remove local changes first; the image is built from a commit')
     commit = subprocess.run([*git, 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
-    report = test.run(options.account, options.approved_usd, commit, options.controller, options.certificate_sha256)
+    given = (options.account, options.approved_usd, commit, options.controller)
+    report = test.trial(*given, options.program) if options.command == 'trial' \
+        else test.run(*given, options.certificate_sha256)
     options.report.write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({k: report[k] for k in ('passed', 'problem', 'launches', 'estimated_usd_at_most')}))
     return 0 if report['passed'] else 1

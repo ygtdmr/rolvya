@@ -8,7 +8,7 @@ use crate::controller_keys::worker_auth::aws_fargate::{
     },
 };
 use crate::worker_control;
-fn envelope(now: i64, verifier: bool) -> run::ExposureEnvelope {
+pub(super) fn envelope(now: i64, verifier: bool) -> run::ExposureEnvelope {
     let rate = run::UnitRate {
         charge: synthetic::money(0),
         units: 1,

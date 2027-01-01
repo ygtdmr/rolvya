@@ -93,6 +93,8 @@ impl FargateExecution {
             #[cfg(test)]
             fixture: None,
             #[cfg(test)]
+            trial: None,
+            #[cfg(test)]
             qualification: None,
             #[cfg(test)]
             hook: Box::new(|_| Ok(())),

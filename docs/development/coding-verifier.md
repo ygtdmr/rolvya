@@ -1,7 +1,7 @@
 ---
 title: Coding verifier program and image
-status: Implemented; never run at AWS, and production launch is closed
-updated: 2026-12-30
+status: Implemented; started at AWS only with a worthless secret, and production launch is closed
+updated: 2027-01-01
 ---
 # Coding verifier program and image
 
@@ -11,7 +11,7 @@ The program that checks a worker's result in a separate task: `apps/worker` buil
 
 1. The only accepted command is `/opt/rolvya/verifier --policy <sha256> --executables <sha256>`, the one in the launch record. The two digests name the verification rules and the exact programs that may run.
 2. It closes its own memory and environment to other processes and tries once whether it can [confine a command](#code-under-verification). If not, it stops before it has read any secret.
-3. It finds its controller and its secret as [the worker does](coding-worker.md#how-a-task-finds-its-controller-and-secret), and waits up to 90 seconds for the secret.
+3. It finds its controller and its secret as [the worker does](coding-worker.md#how-a-task-finds-its-controller-and-secret), and waits up to 90 seconds for the secret and then 2 more seconds, for the same reason.
 4. The secret holds the key that signs its report and the digest of the controller's certificate. The value must name this secret, the version that AWS returned and this very task (format 3).
 5. It fetches the sealed work, the pinned source and the worker's changes, builds the resulting files itself and compares every digest.
 6. It runs the pinned commands in a new directory below `/workspace`, checks that the files are unchanged, and submits one signed report. The report says whether the commands passed. Only the controller accepts a result.
@@ -20,9 +20,9 @@ The program ends by itself when its grant expires.
 
 | Exit code | Log state | Meaning |
 | --- | --- | --- |
-| 0 | `submitted` | The controller received a report, passed or failed |
+| 0 | `submitted` | The controller recorded a passing report |
 | 2 | none | Wrong command |
-| 3 | `stopped` | No report, for example without a delivered secret |
+| 3 | `stopped` | No recorded report: for example no delivered secret, or the commands failed. The controller refuses a failing report and does not store it |
 
 The log has one line with fixed words. It contains no identifier, address or secret.
 
@@ -58,5 +58,5 @@ Tested offline: reading the secret with a wrong secret, version, task and time; 
 
 Not tested:
 
-- Anything at AWS, including whether Fargate allows the filter. If it does not, the program stops.
+- At AWS, everything after reading the secret. On 2026-12-30 the program [started there](../operations/aws-qualification.md#results), and Fargate allowed the filter; no command ran.
 - The complete program in one piece. It asks only AWS's real addresses for its secret, and there is no switch for a test.

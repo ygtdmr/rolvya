@@ -656,7 +656,7 @@ impl FargateExecution {
             commitment: coding::commitment(&origin_text).map_err(|_| E::Integrity)?,
         });
         #[cfg(test)]
-        if self.fixture.is_some() {
+        if self.fixture.is_some() || self.trial.is_some() {
             g.authority = "private-fargate-verifier-v1".into();
         }
         #[cfg(feature = "offline-validation")]

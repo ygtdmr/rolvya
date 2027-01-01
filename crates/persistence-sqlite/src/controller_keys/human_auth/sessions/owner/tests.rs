@@ -3220,6 +3220,51 @@ pub(in crate::controller_keys) async fn git_consent_on_existing(
 #[cfg(test)]
 pub(in crate::controller_keys) struct GitOwnerFixture(Fixture);
 impl GitOwnerFixture {
+    /// Stores the controller's AWS credential once, then stages, proves and applies the
+    /// Owner's consent to every workload. `credential` has the format of `aws_consumer`.
+    pub(in crate::controller_keys) async fn approve_infrastructure(
+        &self,
+        credential: &[u8],
+        workloads: Vec<(
+            crate::finance::EvidenceRef,
+            crate::controller_keys::worker_auth::aws_fargate::FargateWorkload,
+        )>,
+        now: i64,
+        valid_until: i64,
+    ) -> Vec<crate::controller_keys::worker_auth::aws_fargate::AccountEnrollment> {
+        let f = &self.0;
+        f.s.a.advance(now - f.s.a.now());
+        let account = workloads[0].1.cluster.account().as_str().to_owned();
+        let draft = providers::infrastructure_account_on(
+            &f.s.a.store,
+            &f.s.a.auth.key,
+            &f.project,
+            &account,
+            credential,
+            valid_until,
+        )
+        .await;
+        let mut approved = Vec::new();
+        for (account_ref, workload) in workloads {
+            let mut draft = draft.clone();
+            draft.request_id = request();
+            draft.account_ref = account_ref;
+            draft.workload = workload;
+            let context = f.ctx(&f.owner, Operation::Write, 1);
+            let action =
+                f.s.a
+                    .auth
+                    .prepare_infrastructure_account(&f.owner.handle, &f.project, &draft, &context)
+                    .await
+                    .unwrap();
+            let id = f.prepare(&action).await;
+            assert!(f.execute(&id, &action).await.is_err());
+            f.prove(&id).await;
+            f.execute(&id, &action).await.unwrap();
+            approved.push(draft);
+        }
+        approved
+    }
     pub(in crate::controller_keys) async fn rotate_signing_record(
         &self,
         draft: &crate::controller_keys::github_app::RepositoryBinding,
