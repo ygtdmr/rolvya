@@ -186,7 +186,7 @@ fn correlate_inner(
         && (o.task_role_arn().is_some_and(|r| r != w.task_role.as_str())
             || o.execution_role_arn()
                 .is_some_and(|r| r != w.execution_role.as_str())
-            || !o.container_overrides().is_empty())
+            || !nothing_overridden(o, &w.container))
     {
         return Err(E::RoleMismatch);
     }
@@ -308,6 +308,22 @@ fn assessment(
     }
 }
 
+/// AWS names each container in the overrides of every task, also when a launch overrides
+/// nothing. Only such a bare name of the one expected container is accepted.
+fn nothing_overridden(o: &aws_sdk_ecs::types::TaskOverride, container: &str) -> bool {
+    o.inference_accelerator_overrides().is_empty()
+        && o.container_overrides().len() <= 1
+        && o.container_overrides().iter().all(|c| {
+            c.name() == Some(container)
+                && c.command().is_empty()
+                && c.environment().is_empty()
+                && c.environment_files().is_empty()
+                && c.resource_requirements().is_empty()
+                && c.cpu().is_none()
+                && c.memory().is_none()
+                && c.memory_reservation().is_none()
+        })
+}
 /// Fargate-supported ephemeral bind volume only; no host/EFS/FSx, extra mounts
 /// or tmpfs assumptions. This validates configuration, not effective isolation.
 pub(super) fn verifier_workspace(
@@ -331,7 +347,8 @@ fn isolated_workspace(
     let mounts = c.mount_points();
     volumes.len() == 1
         && volumes[0].name() == Some(name)
-        && volumes[0].host().is_none()
+        // AWS describes a Fargate volume without a path as `"host": {}`.
+        && volumes[0].host().is_none_or(|h| h.source_path().is_none())
         && volumes[0].efs_volume_configuration().is_none()
         && volumes[0]
             .fsx_windows_file_server_volume_configuration()
