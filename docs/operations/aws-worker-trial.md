@@ -1,11 +1,11 @@
 ---
 title: Trial with a real worker at AWS
-status: Option A chosen; two runs on 2027-01-01 stopped before any task, and a third needs a new approval
+status: Option A chosen; three runs on 2027-01-01 failed, the third after both workers had started, and a fourth needs a new approval
 updated: 2027-01-01
 ---
 # Trial with a real worker at AWS
 
-Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. **No worker has proved its identity to a controller at AWS or received work there.** That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. [Two paid runs](#results) stopped before any task started. Another paid run, the worker port and the program on the host each need a new approval.
+Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. **No worker has proved its identity to a controller at AWS or received work there.** That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. [Two paid runs](#results) stopped before any task started; in the third, both workers started but delivered no result. Another paid run, the worker port and the program on the host each need a new approval.
 
 ## What the trial should show
 
@@ -96,7 +96,7 @@ The estimate is lower than for the first test because the probe and its secrets 
    AWS_PROFILE=rolvya-test python3 deploy/aws-qualification/qualify.py trial --account 123456789012 --approved-usd 2.50 --controller '[2001:db8::1]:8444' --report /private/path/report.json -- ssh controller-host sudo -u trial-user /private/path/trial live_trial_at_aws --ignored --nocapture
    ```
 
-4. Run, close the port, delete everything, compare with AWS, record the result here. **Two runs failed, see below.** Steps 3 and 4 follow again after the correction is merged.
+4. Run, close the port, delete everything, compare with AWS, record the result here. **Three runs failed, see below.** Steps 3 and 4 follow again after the correction is merged.
 
 The trial **stops** and deletes its resources at the first launch with an unknown outcome, an unexpected task, a failed check of the secret, or when its time ends. It **passes** only if the result is accepted after the signed report, a changed result is rejected, and nothing is left at AWS.
 
@@ -106,6 +106,7 @@ The trial **stops** and deletes its resources at the first launch with an unknow
 | --- | --- | --- | --- |
 | 2027-01-01 | `12f4a25` | **Failed before any task started.** The controller refused its own task definition with `IsolationMismatch`. Role and secret of the first attempt had been created and accepted. Everything was deleted; the tool and a separate query found nothing left. | At most 0.06 USD |
 | 2027-01-01 | `9cd5820` | **Failed before any task started.** The task definition was accepted. AWS refused the first launch, because the role created a few seconds before was not usable yet, and the trial stopped. Everything was deleted; the tool and a separate query found nothing left. | At most 0.07 USD |
+| 2027-01-01 | `066cf5a` | **Failed without a result.** Both workers started after 12 and 15 seconds and read their one-use secrets. At least the first stopped without a result, and no verifier was launched. Everything was deleted; the tool and a separate query found nothing left. | At most 0.09 USD |
 
 The isolation on the host worked: a temporary user without access to the directories of the installed controller ran the program, and the simulated scenario passed there too. The program used at most 52 MiB of memory.
 
@@ -125,5 +126,17 @@ The checks now accept exactly these two forms. A path on the host, another conta
 - With simulated start times of 15 to 40 seconds and stop times of 25 to 35 seconds the whole scenario still fits into the lease. AWS needed 12 to 23 and 25 to 29 seconds.
 
 If the trial ends while another launch waits for its role, the program reports that launch as unclear and leaves its resources; `qualify.py trial` then deletes them, as it did in this run.
+
+**Cause of the third failure: the released worker did not know the trial's made-up model provider.** The scenario used accounts of a provider named `synthetic-openai`. Only test builds of this project accepted that name, and in the simulation the worker was a part of the test build. The released worker refuses such work with `Scope` before its first step. A simulated worker without this exception fails in the same way and with the same message as the run. AWS keeps no reason of its own, so this shows that the released worker could not succeed, not that nothing else went wrong before.
+
+The run did show that AWS accepts the repeated launch or needs none, that the secret is delivered and read, and that the first read of a still empty secret is repeated.
+
+Corrected:
+
+- The exception for made-up provider names is removed from the product. Tests use the real names with made-up accounts and a local, scripted model.
+- **The simulation runs the worker as it is released,** from the library without its test additions. The verifier still runs in the test build, because the filter for its commands would also hold the test. Its code has no such exception.
+- **Both programs now name the reason of their end in the [exit code](../development/coding-worker.md#from-start-to-end).** AWS shows it without a container log. The trial reports the codes of all stopped tasks and its own last error.
+
+Still unproven at AWS is everything after reading the secret: the connection to the trial program with larger messages than the handshake of the network test, the proof, the work and the verification.
 
 After a pass, production stays closed. #59 and the decision about a [separate AWS account](aws-qualification.md#access) come before any permanent worker.

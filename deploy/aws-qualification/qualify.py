@@ -538,7 +538,7 @@ class Qualification:
             container = ended['containers'][0]
             self.record(f'the {purpose} program reads its labels and secret',
                         line['event'] == f"coding_{'worker' if purpose == 'coding' else purpose}"
-                        and line['reason'] == 'Bootstrap(Integrity)' and container.get('exitCode') == 3
+                        and line['reason'] == 'Bootstrap(Integrity)' and container.get('exitCode') == 66
                         and container.get('imageDigest') == self.digests[purpose], reason=line['reason'],
                         seconds_to_start=self.seconds(ended, 'createdAt', 'startedAt'))
         try:
@@ -684,7 +684,7 @@ class Qualification:
             raise Failed('the trial program ended without a result')
         self.launches = result['launches']
         self.record('two real tasks, one accepted and one refused', result['passed'] is True and code == 0,
-                    **{k: result.get(k) for k in ('seconds_to_start', 'halted', 'memory')})
+                    **{k: result.get(k) for k in ('seconds_to_start', 'halted', 'memory', 'outcome', 'exits')})
 
     def whole(self, account, approved, commit, controller, work, push):
         self.address, self.port = controller_address(controller)

@@ -219,7 +219,7 @@ impl DeliveredPossession {
         Ok(value)
     }
     /// For a task that knows only its own ARN and secret, see `secrets_sdk::first_read`.
-    pub(super) fn parse_first(
+    pub(in crate::controller_keys::worker_auth) fn parse_first(
         secret: &SecretArn,
         version: &str,
         task: &TaskArn,

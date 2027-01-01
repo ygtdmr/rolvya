@@ -57,6 +57,8 @@ seccompiler.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+# This library without `cfg(test)`: the trial scenarios run the worker as it is released.
+rolvya-persistence-sqlite = { path = "." }
 tokio = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 tempfile.workspace = true

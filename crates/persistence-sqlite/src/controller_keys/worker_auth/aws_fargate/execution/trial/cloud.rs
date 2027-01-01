@@ -6,7 +6,7 @@ use crate::admission::SystemClock;
 use crate::controller_keys::worker_auth::aws_fargate::sdk::tests::credentials;
 use crate::controller_keys::worker_auth::{
     https::{client::ControllerEndpoint, confine::Confinement},
-    task::{self, TaskEnd, TaskError},
+    task::{self, TaskError},
 };
 use rolvya_domain::worker::Digest;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,8 @@ struct Task {
     token: String,
     network: Value,
     status: &'static str,
+    /// Of the container, as soon as it has ended.
+    exit: Option<u8>,
     since: std::time::Instant,
 }
 #[derive(Default)]
@@ -82,13 +84,19 @@ impl Cloud {
     }
     /// The container of a started task: the worker's or verifier's own code, which learns
     /// everything from its labels, its command and the one secret that its role may read.
-    pub async fn run(self: &Arc<Self>, s: &Started) -> Result<TaskEnd, TaskError> {
+    pub async fn run(self: &Arc<Self>, s: &Started) -> u8 {
         self.set_status(&s.task, "RUNNING");
-        let end = self.program(s).await;
+        let code = self.program(s).await.unwrap_or_else(TaskError::exit_code);
+        {
+            let mut state = self.state.lock().unwrap();
+            state.tasks.get_mut(s.task.as_str()).unwrap().exit = Some(code);
+        }
+        // AWS shows the end of a container with a delay.
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         self.set_status(&s.task, "STOPPED");
-        end
+        code
     }
-    async fn program(self: &Arc<Self>, s: &Started) -> Result<TaskEnd, TaskError> {
+    async fn program(self: &Arc<Self>, s: &Started) -> Result<u8, TaskError> {
         let workspace = tempfile::tempdir().unwrap();
         let endpoint = ControllerEndpoint::parse(&s.controller)?;
         let now = || SystemClock.now().unwrap();
@@ -102,8 +110,20 @@ impl Cloud {
                     now(),
                 )
             };
-            let material = self.read(&s.role, &s.secret, parse).await?;
-            return task::perform(endpoint, material, workspace.path()).await;
+            let keep = |version: &str, bytes: &[u8]| {
+                parse(version, bytes).map(|_| (version.to_owned(), bytes.to_vec()))
+            };
+            let (version, value) = self.read(&s.role, &s.secret, keep).await?;
+            // The released worker. In this test build it could accept what the real one refuses.
+            let names = (s.secret.as_str(), version.as_str(), s.task.as_str());
+            let end = rolvya_persistence_sqlite::controller_keys::worker_auth::task::run_delivered(
+                &s.controller,
+                names,
+                &value,
+                workspace.path(),
+            )
+            .await;
+            return Ok(end.map_or_else(|e| e.exit_code(), |end| end.exit_code()));
         }
         let [_, _, policy, _, executables] = s.command.as_slice() else {
             panic!("unknown program")
@@ -117,7 +137,7 @@ impl Cloud {
         let confinement = Confinement::fixture();
         let pinned = (digest(policy), digest(executables));
         task::report(endpoint, credential, workspace.path(), pinned, confinement).await?;
-        Ok(TaskEnd::Submitted)
+        Ok(0)
     }
     fn set_status(&self, task: &TaskArn, status: &'static str) {
         let mut s = self.state.lock().unwrap();
@@ -167,7 +187,7 @@ impl Cloud {
             "desiredStatus":if t.status == "STOPPED" {"STOPPED"} else {"RUNNING"},
             "lastStatus":t.status,"enableExecuteCommand":false,
             "overrides":{"containerOverrides":[{"name":c["name"]}],"inferenceAcceleratorOverrides":[]},
-            "containers":[{"name":c["name"],"image":c["image"],"imageDigest":digest,"lastStatus":t.status}],
+            "containers":[{"name":c["name"],"image":c["image"],"imageDigest":digest,"lastStatus":t.status,"exitCode":t.exit}],
             "attachments":[{"type":"ElasticNetworkInterface","status":"ATTACHED","details":[
                 {"name":"subnetId","value":t.network["subnets"][0]},
                 {"name":"networkInterfaceId","value":"eni-0123456789abcdef0"}]}]})
@@ -294,6 +314,7 @@ impl Cloud {
                     token: text(&b["clientToken"]),
                     network: b["networkConfiguration"]["awsvpcConfiguration"].clone(),
                     status: "PENDING",
+                    exit: None,
                     since: std::time::Instant::now(),
                 };
                 let answer = self.task(&task, &made);

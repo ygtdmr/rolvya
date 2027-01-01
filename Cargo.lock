@@ -1869,6 +1869,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rolvya-domain",
+ "rolvya-persistence-sqlite",
  "rolvya-plan-validator",
  "rustix",
  "rustls",

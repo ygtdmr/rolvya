@@ -638,7 +638,7 @@ fn containers(
         while let Some(s) = started.recv().await {
             before(&cloud);
             let cloud = cloud.clone();
-            tasks.spawn(async move { println!("container ended: {:?}", cloud.run(&s).await) });
+            tasks.spawn(async move { println!("container ended: {}", cloud.run(&s).await) });
         }
     })
 }
@@ -660,6 +660,14 @@ async fn a_trial_accepts_the_verified_result_refuses_the_wrong_one_and_leaves_no
     clean(&cloud, &failures);
     assert_eq!((cloud.tasks().0, trial.launched()), (4, 4));
     assert_eq!((trial.halted(), trial.refused()), (None, vec![]));
+    // What the live run can say about its tasks. The second verifier left no good report.
+    let exits = trial.exits();
+    let coding = exits.iter().filter(|(name, _)| *name == "coding");
+    assert_eq!(
+        coding.map(|(_, c)| *c).collect::<Vec<_>>(),
+        [Some(0); 2],
+        "{exits:?}"
+    );
     assert_eq!(f.count("coding_artifacts").await, 2);
     assert_eq!(f.count("coding_verifier_executions").await, 2);
     assert_eq!(f.count("coding_verifier_reports").await, 1);
@@ -923,7 +931,8 @@ async fn live_trial_at_aws() {
         "{}",
         json!({"passed":outcome == Ok([true, false]) && failures.is_empty(),
             "launches":trial.launched(),"seconds_to_start":*scenario.starts.lock().unwrap(),
-            "halted":trial.halted().map(|e| format!("{e:?}")),"memory":memory})
+            "halted":trial.halted().map(|e| format!("{e:?}")),"memory":memory,
+            "outcome":format!("{outcome:?}"),"exits":trial.exits()})
     );
     assert!(failures.is_empty(), "REMOVE BY HAND: {failures:?}");
     assert_eq!(outcome, Ok([true, false]));

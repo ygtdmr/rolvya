@@ -24,11 +24,11 @@ async fn main() -> ExitCode {
         }
         Ok(TaskEnd::Reported(e)) => {
             report("failed", Some(format!("{e:?}")));
-            ExitCode::from(1)
+            ExitCode::from(TaskEnd::Reported(e).exit_code())
         }
         Err(e) => {
             report("stopped", Some(format!("{e:?}")));
-            ExitCode::from(3)
+            ExitCode::from(e.exit_code())
         }
     }
 }

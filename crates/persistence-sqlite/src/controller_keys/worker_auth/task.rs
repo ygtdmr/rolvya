@@ -3,7 +3,7 @@
 //! selects another controller, secret or work.
 use super::{
     aws_fargate::{
-        AwsIdentityError, DeliveredPossession, ExpectedExecution,
+        AwsIdentityError, DeliveredPossession, ExpectedExecution, SecretArn, TaskArn,
         execution::{TaskBootstrapLoader, verifier::VerifierCredential},
     },
     https::{
@@ -42,6 +42,42 @@ pub enum TaskError {
     /// Commands could not be kept away from the verifier's authority.
     Unconfined,
 }
+/// Exit codes of the two programs. A stopped task shows its code at AWS, also without a
+/// container log, so the code names the reason: the first code of a group plus the place of
+/// the error in its list. 2 stays a wrong command.
+const CLOCK: u8 = 3;
+const RUNTIME_LIMIT: u8 = 4;
+const UNCONFINED: u8 = 5;
+const REPORTED: u8 = 20;
+const BOOTSTRAP: u8 = 40;
+const CONTROLLER: u8 = 70;
+const REJECTED: u8 = 80;
+impl TaskEnd {
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Submitted => 0,
+            Self::Reported(e) => REPORTED + e as u8,
+        }
+    }
+}
+impl TaskError {
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Clock => CLOCK,
+            Self::RuntimeLimit => RUNTIME_LIMIT,
+            Self::Unconfined => UNCONFINED,
+            Self::Bootstrap(e) => BOOTSTRAP + e as u8,
+            Self::Controller(ClientError::Rejected(e)) => REJECTED + e as u8,
+            Self::Controller(ClientError::Endpoint) => CONTROLLER,
+            Self::Controller(ClientError::TlsOrNetwork) => CONTROLLER + 1,
+            Self::Controller(ClientError::Protocol) => CONTROLLER + 2,
+            Self::Controller(ClientError::ResponseTooLarge) => CONTROLLER + 3,
+            Self::Controller(ClientError::CredentialDeliveryUnknown) => CONTROLLER + 4,
+            Self::Controller(ClientError::NotAuthenticated) => CONTROLLER + 5,
+            Self::Controller(ClientError::Randomness) => CONTROLLER + 6,
+        }
+    }
+}
 impl std::fmt::Display for TaskError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "task: {self:?}")
@@ -66,12 +102,28 @@ pub async fn run() -> Result<TaskEnd, TaskError> {
     let material = loader.wait(&SystemClock).await?;
     perform(endpoint, material, Path::new(WORKSPACE)).await
 }
+/// The same with a secret that the caller has already read: the test scenarios run the worker
+/// as it is released, not as their own test build. The values grant nothing by themselves;
+/// the controller checks the proof, the task and its own launch record.
+#[doc(hidden)]
+pub async fn run_delivered(
+    controller: &str,
+    (secret, version, task): (&str, &str, &str),
+    value: &[u8],
+    workspace: &Path,
+) -> Result<TaskEnd, TaskError> {
+    let endpoint = ControllerEndpoint::parse(controller)?;
+    let (secret, task) = (SecretArn::parse(secret)?, TaskArn::parse(task)?);
+    let now = SystemClock.now().map_err(|_| TaskError::Clock)?;
+    let material = DeliveredPossession::parse_first(&secret, version, &task, value, now)?;
+    perform(endpoint, material, workspace).await
+}
 /// The controller records a delivery only after the secret has its value, so a fast task
 /// can know it earlier. A request in between is refused, and a worker never repeats its
 /// first request. So every task waits once before it asks.
 const DELIVERY_SETTLES: Duration = Duration::from_secs(2);
 /// The attempt itself, once its one-use secret is known.
-pub(super) async fn perform(
+async fn perform(
     endpoint: ControllerEndpoint,
     material: DeliveredPossession,
     workspace: &Path,
@@ -194,5 +246,42 @@ fn class(e: AgentError) -> FailureClass {
         | AgentError::Unavailable => FailureClass::Transient,
         AgentError::Cancelled => FailureClass::Cancelled,
         _ => FailureClass::Permanent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller_keys::worker_auth::https::wire::ErrorCode;
+    #[test]
+    fn every_exit_code_names_one_reason() {
+        let rejected = |e| TaskError::Controller(ClientError::Rejected(e)).exit_code();
+        // First and last error of each list: no group reaches the next one.
+        assert_eq!(TaskEnd::Submitted.exit_code(), 0);
+        for (code, expected) in [
+            (TaskEnd::Reported(AgentError::Unavailable).exit_code(), 20),
+            (TaskEnd::Reported(AgentError::Scope).exit_code(), 21),
+            (
+                TaskEnd::Reported(AgentError::HostedCliNotPermitted).exit_code(),
+                38,
+            ),
+            (
+                TaskError::Bootstrap(AwsIdentityError::InvalidInput).exit_code(),
+                40,
+            ),
+            (
+                TaskError::Bootstrap(AwsIdentityError::ResourceLimit).exit_code(),
+                69,
+            ),
+            (TaskError::Controller(ClientError::Endpoint).exit_code(), 70),
+            (
+                TaskError::Controller(ClientError::Randomness).exit_code(),
+                76,
+            ),
+            (rejected(ErrorCode::Unauthenticated), 80),
+            (rejected(ErrorCode::InvalidArtifact), 94),
+        ] {
+            assert_eq!(code, expected);
+        }
     }
 }

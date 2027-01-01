@@ -21,9 +21,14 @@ The program ends by itself at the run time in its launch record, because AWS doe
 | Exit code | Log state | Meaning |
 | --- | --- | --- |
 | 0 | `submitted` | The controller received a result |
-| 1 | `failed` | No result; the controller was told |
 | 2 | none | Wrong command |
-| 3 | `stopped` | Ended without telling the controller, for example without a delivered secret |
+| 3, 4, 5 | `stopped` | No usable clock; the run time is over; commands cannot be confined (verifier only) |
+| 20–38 | `failed` | No result, and the controller was told: 20 plus the place in `AgentError`, for example 21 `Scope` |
+| 40–69 | `stopped` | Before the first connection: 40 plus the place in `AwsIdentityError`, for example 66 `Integrity` |
+| 70–76 | `stopped` | Connection or answer of the controller: 70 plus the place in `ClientError` without `Rejected`, for example 71 `TlsOrNetwork` |
+| 80–94 | `stopped` | The controller refused a request: 80 plus the place in `ErrorCode`, for example 81 `UnauthorizedScope` |
+
+AWS shows the code of a stopped task without a container log, so the code names the reason. Places count from 0. The codes may change with the lists; read them with the source of the same commit.
 
 The log has one line with fixed words. It contains no identifier, address or secret.
 
@@ -54,7 +59,7 @@ git archive HEAD | docker build -f deploy/worker/Dockerfile -t rolvya-coding-wor
 
 ## Tested and not tested
 
-Tested offline, with the real worker HTTPS server, SQLite and TLS: the first read, proof and credential; the whole coding run with a simulated model behind the proxy; and a closed proxy, which leads to a reported failure and no result. The offline validation build takes its leases through the same function. In the image: the wrong command, a process outside a task, and a simulated metadata address up to the first request to AWS.
+Tested offline, with the real worker HTTPS server, SQLite and TLS: the first read, proof and credential; the whole coding run with a simulated model behind the proxy; and a closed proxy, which leads to a reported failure and no result. The offline validation build takes its leases through the same function. The [trial scenario](../operations/aws-worker-trial.md) runs the worker from the library as it is released, without the additions of a test build. In the image: the wrong command, a process outside a task, and a simulated metadata address up to the first request to AWS.
 
 Not tested:
 

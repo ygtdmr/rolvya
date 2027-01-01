@@ -303,7 +303,7 @@ class FakeAws:
             of_product = credentials['AWS_ACCESS_KEY_ID'] == 'WorkerControllerRole'
             return {'tasks': [{'lastStatus': self.tasks[value('--tasks')], 'stopCode': 'UserInitiated',
                                'startedAt': '2026-12-29T12:00:00+00:00',
-                               'containers': [{'exitCode': 3 if of_product else 0, 'imageDigest': DIGEST}]}]}
+                               'containers': [{'exitCode': 66 if of_product else 0, 'imageDigest': DIGEST}]}]}
         if action == 'list-tasks':
             return {'taskArns': [a for a, s in self.tasks.items() if s == value('--desired-status')]}
         if action == 'get-log-events':
@@ -553,11 +553,14 @@ import json, sys
 open({str(seen)!r}, 'w').write(sys.stdin.read())
 print('running 1 test')
 print('test live ... ' + json.dumps({{"attempt": "rolvya-attempt-" + "1" * 32}}))
-print(json.dumps({{"passed": True, "launches": 4, "seconds_to_start": [12, 13, 14, 15], "halted": None, "memory": ""}}))
+print(json.dumps({{"passed": True, "launches": 4, "seconds_to_start": [12, 13, 14, 15], "halted": None, "memory": "",
+                  "outcome": "Ok([true, false])", "exits": [["coding", 0], ["verifier", 81]]}}))
 ''')
             given = json.loads(seen.read_text())
         self.assertTrue(report['passed'], report)
         self.assertEqual((report['launches'], fake.stack), (4, None))
+        # A failed run must say why its tasks stopped.
+        self.assertEqual(report['results'][0]['exits'], [['coding', 0], ['verifier', 81]])
         expected = json.loads((FOLDER / 'trial.json').read_text())
         shape = lambda v: {k: shape(x) for k, x in v.items()} if isinstance(v, dict) else type(v)
         self.assertEqual(shape(given), shape(expected))
