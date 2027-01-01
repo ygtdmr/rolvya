@@ -25,6 +25,29 @@ pub(in crate::controller_keys::worker_auth) struct State {
 }
 #[derive(Default)]
 pub(in crate::controller_keys::worker_auth) struct Cloud(pub Mutex<State>);
+/// A stored request as AWS describes it. It adds these values, as read from a real
+/// registration on 2027-01-01.
+fn described(mut d: Value) -> Value {
+    if let Some(volumes) = d.get_mut("volumes") {
+        for v in volumes.as_array_mut().unwrap() {
+            v["host"] = json!({});
+        }
+    }
+    let c = &mut d["containerDefinitions"][0];
+    c["cpu"] = json!(0);
+    for empty in [
+        "portMappings",
+        "environment",
+        "volumesFrom",
+        "systemControls",
+    ] {
+        c[empty] = json!([]);
+    }
+    c["linuxParameters"]["capabilities"]["add"] = json!([]);
+    d["placementConstraints"] = json!([]);
+    d["compatibilities"] = json!(["EC2", "FARGATE", "MANAGED_INSTANCES"]);
+    d
+}
 impl Cloud {
     pub fn count(&self) -> (usize, usize, usize) {
         let s = self.0.lock().unwrap();
@@ -47,7 +70,7 @@ impl Cloud {
             Some(d) => {
                 let mut d = d.clone();
                 let tags = d.as_object_mut().unwrap().remove("tags").unwrap();
-                (200, json!({"taskDefinition":d,"tags":tags}))
+                (200, json!({"taskDefinition":described(d),"tags":tags}))
             }
             None => (400, json!({"__type":"ClientException","message":"none"})),
         }
@@ -103,7 +126,7 @@ impl Cloud {
                 d["taskDefinitionArn"] = json!(arn);
                 d["status"] = json!("ACTIVE");
                 s.definitions.insert(arn, d.clone());
-                (200, json!({"taskDefinition":d}))
+                (200, json!({"taskDefinition":described(d)}))
             }
             "DeregisterTaskDefinition" => {
                 let arn = b["taskDefinition"].as_str().unwrap();

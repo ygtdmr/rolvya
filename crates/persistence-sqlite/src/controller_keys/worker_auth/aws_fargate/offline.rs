@@ -657,14 +657,14 @@ impl OfflineAws {
 fn record(t: &Task) -> Value {
     let w = &t.workload;
     let status = if t.running { "RUNNING" } else { "STOPPED" };
-    json!({"taskArn":t.arn,"clusterArn":w.cluster,"taskDefinitionArn":w.task_definition,"startedBy":t.started_by,"launchType":"FARGATE","platformFamily":"Linux","platformVersion":w.platform_version,"cpu":w.cpu_units.to_string(),"memory":w.memory_mib.to_string(),"desiredStatus":status,"lastStatus":status,"enableExecuteCommand":false,"containers":[{"name":w.container,"image":w.image,"imageDigest":w.image_digest,"lastStatus":status}],"attachments":[{"type":"ElasticNetworkInterface","status":"ATTACHED","details":[{"name":"subnetId","value":w.subnets[0]},{"name":"networkInterfaceId","value":"eni-00000000000000000"}]}]})
+    json!({"taskArn":t.arn,"clusterArn":w.cluster,"taskDefinitionArn":w.task_definition,"startedBy":t.started_by,"launchType":"FARGATE","platformFamily":"Linux","platformVersion":w.platform_version,"cpu":w.cpu_units.to_string(),"memory":w.memory_mib.to_string(),"desiredStatus":status,"lastStatus":status,"enableExecuteCommand":false,"overrides":{"containerOverrides":[{"name":w.container}],"inferenceAcceleratorOverrides":[]},"containers":[{"name":w.container,"image":w.image,"imageDigest":w.image_digest,"lastStatus":status}],"attachments":[{"type":"ElasticNetworkInterface","status":"ATTACHED","details":[{"name":"subnetId","value":w.subnets[0]},{"name":"networkInterfaceId","value":"eni-00000000000000000"}]}]})
 }
 fn definition(w: &FargateWorkload) -> Value {
     let mut d = json!({"taskDefinitionArn":w.task_definition,"status":"ACTIVE","networkMode":"awsvpc","requiresCompatibilities":["FARGATE"],"cpu":w.cpu_units.to_string(),"memory":w.memory_mib.to_string(),"taskRoleArn":w.task_role,"executionRoleArn":w.execution_role,"runtimePlatform":{"operatingSystemFamily":"LINUX","cpuArchitecture":w.architecture},"containerDefinitions":[{"name":w.container,"image":w.image,"user":w.user,"command":w.command,"readonlyRootFilesystem":true,"privileged":false,"essential":true}]});
     // The one writable workspace and dropped capabilities that the verifier
     // correlation requires.
     if w.container == VERIFIER_CONTAINER {
-        d["volumes"] = json!([{"name":"verifier-work"}]);
+        d["volumes"] = json!([{"name":"verifier-work","host":{}}]);
         d["containerDefinitions"][0]["mountPoints"] =
             json!([{"sourceVolume":"verifier-work","containerPath":"/workspace","readOnly":false}]);
         d["containerDefinitions"][0]["linuxParameters"] =

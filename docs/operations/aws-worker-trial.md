@@ -1,11 +1,11 @@
 ---
 title: Trial with a real worker at AWS
-status: Option A chosen on 2027-01-01; written and tested against a simulated AWS only, no run approved
+status: Option A chosen; the first run on 2027-01-01 stopped before any task, and a second needs a new approval
 updated: 2027-01-01
 ---
 # Trial with a real worker at AWS
 
-Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. **No worker has proved its identity to a controller at AWS or received work there.** That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. The paid run, the worker port and the program on the host each need a further approval.
+Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. **No worker has proved its identity to a controller at AWS or received work there.** That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. The [first paid run](#results) stopped before any task started. Another paid run, the worker port and the program on the host each need a new approval.
 
 ## What the trial should show
 
@@ -88,7 +88,7 @@ The estimate is lower than for the first test because the probe and its secrets 
 
 1. The Owner chooses an option. **Done: A.**
 2. Implement it and test it against the simulated AWS, including refusals: another account, project, image or cluster, a fifth launch, an expired time. One pull request; no run.
-   **Written; not merged.**
+   **Done:** merged in PR #135 at `12f4a25`.
 3. Separate approval: free network, port, paid run of at most 2.50 USD, and the temporary program on the host.
    The program is the test binary of `rolvya-persistence-sqlite`, built for x86-64 Linux. `qualify.py prepare` runs first and prints the range for the port. Then:
 
@@ -96,8 +96,23 @@ The estimate is lower than for the first test because the probe and its secrets 
    AWS_PROFILE=rolvya-test python3 deploy/aws-qualification/qualify.py trial --account 123456789012 --approved-usd 2.50 --controller '[2001:db8::1]:8444' --report /private/path/report.json -- ssh controller-host sudo -u trial-user /private/path/trial live_trial_at_aws --ignored --nocapture
    ```
 
-4. Run, close the port, delete everything, compare with AWS, record the result here.
+4. Run, close the port, delete everything, compare with AWS, record the result here. **First run failed, see below.** Steps 3 and 4 follow again after the correction is merged.
 
 The trial **stops** and deletes its resources at the first launch with an unknown outcome, an unexpected task, a failed check of the secret, or when its time ends. It **passes** only if the result is accepted after the signed report, a changed result is rejected, and nothing is left at AWS.
+
+## Results
+
+| Date | Commit | Result | Estimated cost |
+| --- | --- | --- | --- |
+| 2027-01-01 | `12f4a25` | **Failed before any task started.** The controller refused its own task definition with `IsolationMismatch`. Role and secret of the first attempt had been created and accepted. Everything was deleted; the tool and a separate query found nothing left. | At most 0.06 USD |
+
+The isolation on the host worked: a temporary user without access to the directories of the installed controller ran the program, and the simulated scenario passed there too. The program used at most 52 MiB of memory.
+
+**Cause: two checks expected answers that AWS never gives.** Both would have stopped every real coding worker and verifier, not only the trial:
+
+1. AWS describes a temporary disk without a path as `"host": {}`. The check required that `host` is absent. Confirmed on 2027-01-01 with two task definitions that were registered, read and deleted at no cost.
+2. AWS lists each container by name in the overrides of a task even if nothing is overridden, as its [example](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DescribeTasks.html) shows. The check required an empty list. The run did not get that far; comparing the other checks with AWS's documentation found it.
+
+The checks now accept exactly these two forms. A path on the host, another container name or any overridden value is still refused. The simulated AWS gives the same answers as the real one, and with the old checks the scenario then fails with the same error as the run.
 
 After a pass, production stays closed. #59 and the decision about a [separate AWS account](aws-qualification.md#access) come before any permanent worker.

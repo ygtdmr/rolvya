@@ -153,7 +153,7 @@ impl HttpConnector for Connector {
                     }
                     let mut d = super::super::sdk::tests::definition(e);
                     if c.request.verifier.is_some() {
-                        d["volumes"] = json!([{"name":"verifier-work"}]);
+                        d["volumes"] = json!([{"name":"verifier-work","host":{}}]);
                         d["containerDefinitions"][0]["mountPoints"] = json!([{"sourceVolume":"verifier-work","containerPath":"/workspace","readOnly":false}]);
                         d["containerDefinitions"][0]["linuxParameters"] =
                             json!({"initProcessEnabled":true,"capabilities":{"drop":["ALL"]}});

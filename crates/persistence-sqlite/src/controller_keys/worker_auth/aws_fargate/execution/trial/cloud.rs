@@ -160,6 +160,7 @@ impl Cloud {
             "platformVersion":"1.4.0","cpu":d["cpu"],"memory":d["memory"],
             "desiredStatus":if t.status == "STOPPED" {"STOPPED"} else {"RUNNING"},
             "lastStatus":t.status,"enableExecuteCommand":false,
+            "overrides":{"containerOverrides":[{"name":c["name"]}],"inferenceAcceleratorOverrides":[]},
             "containers":[{"name":c["name"],"image":c["image"],"imageDigest":digest,"lastStatus":t.status}],
             "attachments":[{"type":"ElasticNetworkInterface","status":"ATTACHED","details":[
                 {"name":"subnetId","value":t.network["subnets"][0]},

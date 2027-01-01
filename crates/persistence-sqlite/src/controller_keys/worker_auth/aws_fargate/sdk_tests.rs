@@ -111,7 +111,7 @@ pub(in crate::controller_keys::worker_auth) fn credentials() -> Credentials {
     )
 }
 pub(in crate::controller_keys::worker_auth) fn task(e: &ExpectedExecution) -> Value {
-    json!({"taskArn":e.task,"clusterArn":e.workload.cluster,"taskDefinitionArn":e.workload.task_definition,"startedBy":e.started_by(),"launchType":"FARGATE","platformFamily":"Linux","platformVersion":e.workload.platform_version,"cpu":e.workload.cpu_units.to_string(),"memory":e.workload.memory_mib.to_string(),"desiredStatus":"RUNNING","lastStatus":"RUNNING","enableExecuteCommand":false,"containers":[{"name":e.workload.container,"image":e.workload.image,"imageDigest":e.workload.image_digest,"lastStatus":"RUNNING"}],"attachments":[{"type":"ElasticNetworkInterface","status":"ATTACHED","details":[{"name":"subnetId","value":e.workload.subnets[0]},{"name":"networkInterfaceId","value":"eni-0123456789abcdef0"}]}]})
+    json!({"taskArn":e.task,"clusterArn":e.workload.cluster,"taskDefinitionArn":e.workload.task_definition,"startedBy":e.started_by(),"launchType":"FARGATE","platformFamily":"Linux","platformVersion":e.workload.platform_version,"cpu":e.workload.cpu_units.to_string(),"memory":e.workload.memory_mib.to_string(),"desiredStatus":"RUNNING","lastStatus":"RUNNING","enableExecuteCommand":false,"overrides":{"containerOverrides":[{"name":e.workload.container}],"inferenceAcceleratorOverrides":[]},"containers":[{"name":e.workload.container,"image":e.workload.image,"imageDigest":e.workload.image_digest,"lastStatus":"RUNNING"}],"attachments":[{"type":"ElasticNetworkInterface","status":"ATTACHED","details":[{"name":"subnetId","value":e.workload.subnets[0]},{"name":"networkInterfaceId","value":"eni-0123456789abcdef0"}]}]})
 }
 pub(in crate::controller_keys::worker_auth) fn definition(e: &ExpectedExecution) -> Value {
     json!({"taskDefinitionArn":e.workload.task_definition,"status":"ACTIVE","networkMode":"awsvpc","requiresCompatibilities":["FARGATE"],"cpu":e.workload.cpu_units.to_string(),"memory":e.workload.memory_mib.to_string(),"taskRoleArn":e.workload.task_role,"executionRoleArn":e.workload.execution_role,"runtimePlatform":{"operatingSystemFamily":"LINUX","cpuArchitecture":e.workload.architecture},"containerDefinitions":[{"name":e.workload.container,"image":e.workload.image,"user":e.workload.user,"command":e.workload.command,"readonlyRootFilesystem":true,"privileged":false,"essential":true}]})
@@ -359,6 +359,48 @@ async fn task_role_definition_image_and_isolation_substitutions_are_rejected() {
         );
     }
 }
+/// AWS always names the container here; anything beside the name is a real change.
+#[tokio::test]
+async fn a_task_with_any_override_beside_its_container_name_is_refused() {
+    let e = expected("task-a");
+    let f = AwsFixture::new(&e);
+    let sdk = SdkClients::fixture(&e.workload, credentials(), f.http());
+    let name = &e.workload.container;
+    for accepted in [
+        json!({}),
+        json!({"containerOverrides":[],"inferenceAcceleratorOverrides":[]}),
+        json!({"containerOverrides":[{"name":name}],"inferenceAcceleratorOverrides":[]}),
+    ] {
+        f.task.lock().unwrap()["overrides"] = accepted;
+        assert!(sdk.inspect(&e, T).await.unwrap().configuration_correlated);
+    }
+    for container in [
+        json!({}),
+        json!({"name":"another"}),
+        json!({"name":name,"command":["/bin/sh"]}),
+        json!({"name":name,"environment":[{"name":"A","value":"b"}]}),
+        json!({"name":name,"environmentFiles":[{"type":"s3","value":"arn:aws:s3:::b/f.env"}]}),
+        json!({"name":name,"resourceRequirements":[{"type":"GPU","value":"1"}]}),
+        json!({"name":name,"cpu":1}),
+        json!({"name":name,"memory":1}),
+        json!({"name":name,"memoryReservation":1}),
+    ] {
+        f.task.lock().unwrap()["overrides"] = json!({"containerOverrides":[container]});
+        assert_eq!(
+            sdk.inspect(&e, T).await,
+            Err(E::RoleMismatch),
+            "{container}"
+        );
+    }
+    for task in [
+        json!({"containerOverrides":[{"name":name},{"name":name}]}),
+        json!({"inferenceAcceleratorOverrides":[{"deviceName":"a","deviceType":"b"}]}),
+        json!({"taskRoleArn":e.workload.execution_role}),
+    ] {
+        f.task.lock().unwrap()["overrides"] = task.clone();
+        assert_eq!(sdk.inspect(&e, T).await, Err(E::RoleMismatch), "{task}");
+    }
+}
 #[tokio::test]
 async fn pending_stopping_stopped_and_unknown_observations_remain_non_authorizing() {
     for (state, expected_state) in [
@@ -519,7 +561,7 @@ async fn coding_proxy_workspace_is_explicit_and_sdk_inspected() {
     let f = AwsFixture::new(&e);
     {
         let mut d = f.definition.lock().unwrap();
-        d["volumes"] = json!([{"name":"coding-work"}]);
+        d["volumes"] = json!([{"name":"coding-work","host":{}}]);
         d["containerDefinitions"][0]["mountPoints"] =
             json!([{"sourceVolume":"coding-work","containerPath":"/workspace","readOnly":false}]);
         d["containerDefinitions"][0]["linuxParameters"] =
