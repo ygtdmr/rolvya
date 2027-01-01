@@ -22,7 +22,7 @@ The program ends by itself when its grant expires.
 | --- | --- | --- |
 | 0 | `submitted` | The controller recorded a passing report |
 | 2 | none | Wrong command |
-| 3 | `stopped` | No recorded report: for example no delivered secret, or the commands failed. The controller refuses a failing report and does not store it |
+| 3–5, 40–94 | `stopped` | No recorded report, with the same [codes as the worker](coding-worker.md#from-start-to-end): for example no delivered secret, or 81 after failed commands. The controller refuses a failing report and does not store it |
 
 The log has one line with fixed words. It contains no identifier, address or secret.
 

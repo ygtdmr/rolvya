@@ -46,7 +46,7 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             report("stopped", Some(format!("{e:?}")));
-            ExitCode::from(3)
+            ExitCode::from(e.exit_code())
         }
     }
 }

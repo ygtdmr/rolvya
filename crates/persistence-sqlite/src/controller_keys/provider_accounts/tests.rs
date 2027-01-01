@@ -211,8 +211,9 @@ pub(in crate::controller_keys) async fn fixture_registry_for(
             installation: hex(&registry.key.metadata.installation.0),
             owner: None,
             provider: match id.as_str() {
-                "claude-a" | "claude-b" => "synthetic-anthropic",
-                "codex-c" | "openai-api-a" | "openai-api-b" => "synthetic-openai",
+                // The names that the released worker knows; the accounts are made up.
+                "claude-a" | "claude-b" => "anthropic",
+                "codex-c" | "openai-api-a" | "openai-api-b" => "openai",
                 _ => "synthetic-model-provider",
             }
             .into(),
@@ -223,10 +224,10 @@ pub(in crate::controller_keys) async fn fixture_registry_for(
             },
             mode: a.access_mode,
             integration: match id.as_str() {
-                "openai-api-a" | "openai-api-b" => "synthetic-openai-responses-v1",
-                "codex-c" => "synthetic-codex-exec-json-v1",
-                "claude-a" => "synthetic-anthropic-messages-v1",
-                "claude-b" => "synthetic-claude-print-json-v1",
+                "openai-api-a" | "openai-api-b" => "openai-responses-v1",
+                "codex-c" => "codex-exec-json-v1",
+                "claude-a" => "anthropic-messages-v1",
+                "claude-b" => "claude-print-json-v1",
                 _ => "synthetic-test",
             }
             .into(),

@@ -30,20 +30,22 @@ fn a_process_that_is_not_a_task_stops_with_one_reason_and_no_value() {
         "/v2/credentials/private-marker",
     );
     const METADATA: &str = "ECS_CONTAINER_METADATA_URI_V4";
-    for (env, reason) in [
-        (&[][..], "UnverifiedControllerAuthority"),
+    for (env, reason, code) in [
+        (&[][..], "UnverifiedControllerAuthority", 43),
         (
             &[ROLE, ("AWS_PROFILE", "private-marker")],
             "UnverifiedControllerAuthority",
+            43,
         ),
-        (&[ROLE], "TaskNotVisible"),
+        (&[ROLE], "TaskNotVisible", 46),
         (
             &[ROLE, (METADATA, "http://private-marker.invalid/v4/x")],
             "ScopeMismatch",
+            45,
         ),
     ] {
         let out = worker(&["--provider-proxy"], env);
-        assert_eq!(out.status.code(), Some(3), "{env:?}");
+        assert_eq!(out.status.code(), Some(code), "{env:?}");
         let text = String::from_utf8(out.stdout).unwrap();
         assert_eq!(text.lines().count(), 1);
         let line: serde_json::Value = serde_json::from_str(&text).unwrap();

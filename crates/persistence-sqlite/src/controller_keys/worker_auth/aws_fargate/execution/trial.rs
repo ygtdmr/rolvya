@@ -80,6 +80,8 @@ struct State {
     confirmed: BTreeSet<(String, String, String)>,
     halted: Option<E>,
     refused: Vec<(String, E)>,
+    /// Stopped tasks with their program and its exit code, if AWS gave one.
+    exits: BTreeMap<String, (&'static str, Option<u64>)>,
 }
 pub struct Trial {
     approval: Approval,
@@ -134,6 +136,10 @@ impl Trial {
     }
     pub fn launched(&self) -> usize {
         self.state.lock().unwrap().launches.len()
+    }
+    /// Program and exit code of every task that was seen stopped.
+    pub fn exits(&self) -> Vec<(&'static str, Option<u64>)> {
+        self.state.lock().unwrap().exits.values().copied().collect()
     }
     /// Requests that the guard did not send, by operation.
     pub fn refused(&self) -> Vec<(String, E)> {
@@ -438,6 +444,18 @@ impl Trial {
             }
             Operation::Tasks => {
                 let Some(b) = answer else { return };
+                for t in b["tasks"].as_array().into_iter().flatten() {
+                    let c = &t["containers"][0];
+                    let image = c["image"].as_str();
+                    let verifier = image == Some(&self.approval.verifier.image);
+                    let name = if verifier { "verifier" } else { "coding" };
+                    if let Some(arn) = t["taskArn"].as_str()
+                        && t["lastStatus"] == "STOPPED"
+                    {
+                        let code = c["exitCode"].as_u64();
+                        s.exits.insert(arn.into(), (name, code));
+                    }
+                }
                 let listed = b["taskArns"].as_array().into_iter().flatten();
                 let listed = listed.map(|a| (a.as_str(), false));
                 let described = b["tasks"].as_array().into_iter().flatten();

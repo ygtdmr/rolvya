@@ -67,16 +67,9 @@ impl Adapter {
             Self::OpenAiApi | Self::CodexCli => "openai",
             Self::AnthropicApi | Self::ClaudeCodeCli => "anthropic",
         };
-        if b.provider == provider && b.integration == self.identity() {
-            return !self.api() || b.mode == AccessMode::ApiKey;
-        }
-        #[cfg(test)]
-        if b.provider == format!("synthetic-{provider}")
-            && b.integration == format!("synthetic-{}", self.identity())
-        {
-            return b.mode == AccessMode::ApiKey;
-        }
-        false
+        b.provider == provider
+            && b.integration == self.identity()
+            && (!self.api() || b.mode == AccessMode::ApiKey)
     }
     fn api(self) -> bool {
         matches!(self, Self::OpenAiApi | Self::AnthropicApi)

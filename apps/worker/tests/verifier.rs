@@ -44,12 +44,12 @@ fn a_process_that_is_not_a_task_stops_with_one_reason_and_no_value() {
         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
         "/v2/credentials/private-marker",
     );
-    for (env, reason) in [
-        (&[][..], "UnverifiedControllerAuthority"),
-        (&[ROLE], "TaskNotVisible"),
+    for (env, reason, code) in [
+        (&[][..], "UnverifiedControllerAuthority", 43),
+        (&[ROLE], "TaskNotVisible", 46),
     ] {
         let out = verifier(&command, env);
-        assert_eq!(out.status.code(), Some(3), "{env:?}");
+        assert_eq!(out.status.code(), Some(code), "{env:?}");
         let text = String::from_utf8(out.stdout).unwrap();
         assert_eq!(text.lines().count(), 1);
         let line: serde_json::Value = serde_json::from_str(&text).unwrap();
