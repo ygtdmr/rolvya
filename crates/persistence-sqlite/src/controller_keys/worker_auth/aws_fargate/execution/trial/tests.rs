@@ -319,6 +319,45 @@ fn an_unclear_launch_or_a_foreign_task_ends_the_trial_but_not_its_cleanup() {
     assert_eq!(launch(&t, 2), Err(E::Revoked));
     assert_cleanup(&t);
 }
+/// Only AWS's refusal of a new role lets the same launch come again, without counting twice.
+#[test]
+fn a_launch_with_a_role_that_is_not_ready_is_repeated_and_counted_once() {
+    let (t, _) = trial();
+    let refusal =
+        json!({"__type":"x#ClientException","message":super::resources_fixture::ROLE_NOT_READY});
+    for n in [1, 2] {
+        let registered = ecs(&t, "RegisterTaskDefinition", &definition(n)).unwrap();
+        let arn = run(n)["taskDefinition"].clone();
+        t.learn(
+            &registered,
+            Some(&json!({"taskDefinition":{"taskDefinitionArn":arn}})),
+        );
+    }
+    for _ in 0..5 {
+        let sent = ecs(&t, "RunTask", &run(1)).unwrap();
+        // Nothing else while its answer is missing, not even the same.
+        for n in [1, 2] {
+            assert_eq!(ecs(&t, "RunTask", &run(n)).err(), Some(E::UnknownExecution));
+        }
+        assert!(t.learn_refusal(&sent, &refusal));
+    }
+    assert_eq!((t.launched(), t.halted()), (1, None));
+    let sent = ecs(&t, "RunTask", &run(1)).unwrap();
+    t.learn(
+        &sent,
+        Some(&json!({"tasks":[{"taskArn":task(1)}],"failures":[]})),
+    );
+    assert_eq!(ecs(&t, "RunTask", &run(1)).err(), Some(E::UnknownExecution));
+    launch(&t, 2).unwrap();
+    assert_eq!((t.launched(), t.halted()), (2, None));
+    for other in [
+        json!({"__type":"ClientException","message":"Another refusal."}),
+        json!({"__type":"AccessDeniedException","message":super::resources_fixture::ROLE_NOT_READY}),
+        json!({}),
+    ] {
+        assert!(!t.learn_refusal(&sent, &other), "{other}");
+    }
+}
 fn assert_cleanup(t: &Trial) {
     let cluster = json!({"cluster":CLUSTER,"task":task(1)});
     for operation in ["StopTask", "DescribeTasks", "ListTasks"] {

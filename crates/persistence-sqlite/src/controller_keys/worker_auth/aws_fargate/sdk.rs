@@ -170,6 +170,9 @@ impl HttpConnector for ReadOnlyHttps {
     }
 }
 /// Sends one request that the caller has checked. Nothing here decides what is allowed.
+/// A launch answers later than other requests, and a given-up answer leaves it unclear
+/// whether a task runs.
+pub(super) const LAUNCH_ANSWER: Duration = Duration::from_secs(10);
 pub(super) async fn send(
     http: &reqwest::Client,
     url: url::Url,
@@ -185,10 +188,18 @@ pub(super) async fn send(
     }
     let body = Zeroizing::new(request.body().bytes().ok_or_else(connector_error)?.to_vec());
     let outgoing = axum::body::Bytes::from_owner(tls::SecretBytes(body));
-    let mut response = http
+    let launch = request
+        .headers()
+        .get("x-amz-target")
+        .is_some_and(|t| t.as_bytes().ends_with(b".RunTask"));
+    let mut outgoing = http
         .post(url)
         .headers(request.headers().clone())
-        .body(outgoing)
+        .body(outgoing);
+    if launch {
+        outgoing = outgoing.timeout(LAUNCH_ANSWER);
+    }
+    let mut response = outgoing
         .send()
         .await
         .map_err(|_| ConnectorError::io(Box::new(E::Transient)))?;

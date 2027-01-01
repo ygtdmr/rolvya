@@ -1,11 +1,11 @@
 ---
 title: Trial with a real worker at AWS
-status: Option A chosen; the first run on 2027-01-01 stopped before any task, and a second needs a new approval
+status: Option A chosen; two runs on 2027-01-01 stopped before any task, and a third needs a new approval
 updated: 2027-01-01
 ---
 # Trial with a real worker at AWS
 
-Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. **No worker has proved its identity to a controller at AWS or received work there.** That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. The [first paid run](#results) stopped before any task started. Another paid run, the worker port and the program on the host each need a new approval.
+Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. **No worker has proved its identity to a controller at AWS or received work there.** That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. [Two paid runs](#results) stopped before any task started. Another paid run, the worker port and the program on the host each need a new approval.
 
 ## What the trial should show
 
@@ -96,7 +96,7 @@ The estimate is lower than for the first test because the probe and its secrets 
    AWS_PROFILE=rolvya-test python3 deploy/aws-qualification/qualify.py trial --account 123456789012 --approved-usd 2.50 --controller '[2001:db8::1]:8444' --report /private/path/report.json -- ssh controller-host sudo -u trial-user /private/path/trial live_trial_at_aws --ignored --nocapture
    ```
 
-4. Run, close the port, delete everything, compare with AWS, record the result here. **First run failed, see below.** Steps 3 and 4 follow again after the correction is merged.
+4. Run, close the port, delete everything, compare with AWS, record the result here. **Two runs failed, see below.** Steps 3 and 4 follow again after the correction is merged.
 
 The trial **stops** and deletes its resources at the first launch with an unknown outcome, an unexpected task, a failed check of the secret, or when its time ends. It **passes** only if the result is accepted after the signed report, a changed result is rejected, and nothing is left at AWS.
 
@@ -105,14 +105,25 @@ The trial **stops** and deletes its resources at the first launch with an unknow
 | Date | Commit | Result | Estimated cost |
 | --- | --- | --- | --- |
 | 2027-01-01 | `12f4a25` | **Failed before any task started.** The controller refused its own task definition with `IsolationMismatch`. Role and secret of the first attempt had been created and accepted. Everything was deleted; the tool and a separate query found nothing left. | At most 0.06 USD |
+| 2027-01-01 | `9cd5820` | **Failed before any task started.** The task definition was accepted. AWS refused the first launch, because the role created a few seconds before was not usable yet, and the trial stopped. Everything was deleted; the tool and a separate query found nothing left. | At most 0.07 USD |
 
 The isolation on the host worked: a temporary user without access to the directories of the installed controller ran the program, and the simulated scenario passed there too. The program used at most 52 MiB of memory.
 
-**Cause: two checks expected answers that AWS never gives.** Both would have stopped every real coding worker and verifier, not only the trial:
+**Cause of the first failure: two checks expected answers that AWS never gives.** Both would have stopped every real coding worker and verifier, not only the trial:
 
 1. AWS describes a temporary disk without a path as `"host": {}`. The check required that `host` is absent. Confirmed on 2027-01-01 with two task definitions that were registered, read and deleted at no cost.
 2. AWS lists each container by name in the overrides of a task even if nothing is overridden, as its [example](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DescribeTasks.html) shows. The check required an empty list. The run did not get that far; comparing the other checks with AWS's documentation found it.
 
 The checks now accept exactly these two forms. A path on the host, another container name or any overridden value is still refused. The simulated AWS gives the same answers as the real one, and with the old checks the scenario then fails with the same error as the run.
+
+**Cause of the second failure: the controller launched faster than AWS makes a role usable.** The account's event history shows the answer: `ClientException`, "ECS was unable to assume the role". The first network test did not show this, because its tool is slower. The controller now [repeats the identical launch](../development/aws-fargate-launch-recovery.md) after exactly this refusal, for about half a minute at most. Every other unclear answer still ends the trial. The simulated AWS now refuses the first launch of every new role. The run did not show whether AWS accepts the repetition with the same client token.
+
+**Found before a third run,** by making the simulation more like AWS:
+
+- **The worker could not connect to an IPv6 address.** It took the brackets of `https://[2001:db8::1]:8444/` for a part of the address and stopped with `Endpoint`. The simulation used a name until now; it now uses an IPv6 address, its certificate and one allowed range. Corrected in the product.
+- **A new task can be missing at AWS for a moment.** The controller keeps a task that it once could not find as unclear for good, and the attempt is lost. The trial now waits 3 seconds after a launch before it looks. The later permanent controller loop must do the same. One failed inspection later has the same effect; that stays a known limit.
+- With simulated start times of 15 to 40 seconds and stop times of 25 to 35 seconds the whole scenario still fits into the lease. AWS needed 12 to 23 and 25 to 29 seconds.
+
+If the trial ends while another launch waits for its role, the program reports that launch as unclear and leaves its resources; `qualify.py trial` then deletes them, as it did in this run.
 
 After a pass, production stays closed. #59 and the decision about a [separate AWS account](aws-qualification.md#access) come before any permanent worker.

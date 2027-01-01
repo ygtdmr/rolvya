@@ -267,7 +267,18 @@ impl LaunchAdapter for FargateExecution {
         self.launch_inner(auth, clock).await.map_err(denied)
     }
 }
+/// How often and how far apart a launch is repeated while its new role is not ready. The
+/// short launch deadline of the request ends it earlier.
+const ROLE_WAITS: u32 = 14;
+const ROLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 impl FargateExecution {
+    fn role_wait(&self) -> std::time::Duration {
+        #[cfg(test)]
+        if self.fixture.is_some() {
+            return std::time::Duration::from_millis(1);
+        }
+        ROLE_WAIT
+    }
     async fn launch_inner(
         &self,
         auth: &LaunchAuthorization,
@@ -317,7 +328,8 @@ impl FargateExecution {
         tx.commit().await?;
         self.checkpoint(Checkpoint::AfterSubmit)?;
         // Receipt uncertainty now exists durably. No automatic retry, even with the
-        // same token, and never a new token after the provider window expires.
+        // same token, and never a new token after the provider window expires. The one
+        // exception is below: AWS itself says that it refused the launch for its new role.
         let sdk = self
             .client(
                 &r,
@@ -326,17 +338,29 @@ impl FargateExecution {
             .await?;
         sdk.validate_workload(&r).await?;
         // The task-definition lookup and credential consumption occur outside the writer.
-        // Recheck mutable authority again immediately before the mutating SDK call.
-        let mut check = self.identity.guard.store.pool.begin_immediate().await?;
-        self.authority(
-            &mut check,
-            &r,
-            cmd,
-            clock.now().map_err(|_| E::ExpiredEvidence)?,
-        )
-        .await?;
-        check.commit().await?;
-        let result = sdk.launch(&r).await;
+        // Recheck mutable authority again immediately before the mutating SDK call, also
+        // before each repetition after a role that was not ready.
+        let mut waits = 0;
+        let result = loop {
+            let mut check = self.identity.guard.store.pool.begin_immediate().await?;
+            self.authority(
+                &mut check,
+                &r,
+                cmd,
+                clock.now().map_err(|_| E::ExpiredEvidence)?,
+            )
+            .await?;
+            check.commit().await?;
+            match sdk.launch(&r).await {
+                Ok(sdk::Submitted::Receipt(receipt)) => break Ok(receipt),
+                Ok(sdk::Submitted::RoleNotReady) if waits < ROLE_WAITS => {
+                    waits += 1;
+                    tokio::time::sleep(self.role_wait()).await;
+                }
+                Ok(sdk::Submitted::RoleNotReady) => break Err(E::UnknownExecution),
+                Err(e) => break Err(e),
+            }
+        };
         self.checkpoint(Checkpoint::AfterEffect)?;
         let mut tx = self.identity.guard.store.pool.begin_immediate().await?;
         let end = clock.now().map_err(|_| E::ExpiredEvidence)?;

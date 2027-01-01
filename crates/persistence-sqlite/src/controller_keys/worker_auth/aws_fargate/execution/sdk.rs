@@ -69,7 +69,7 @@ impl EcsSdk {
         }
         Ok(())
     }
-    pub(super) async fn launch(&self, r: &LaunchRequest) -> Result<RunReceipt, E> {
+    pub(super) async fn launch(&self, r: &LaunchRequest) -> Result<Submitted, E> {
         let w = &r.workload;
         let network = NetworkConfiguration::builder()
             .awsvpc_configuration(
@@ -94,9 +94,28 @@ impl EcsSdk {
             .network_configuration(network)
             .enable_execute_command(false)
             .enable_ecs_managed_tags(false)
+            .customize()
+            .config_override(
+                aws_sdk_ecs::config::Builder::default().timeout_config(
+                    TimeoutConfig::builder()
+                        .operation_attempt_timeout(super::super::sdk::LAUNCH_ANSWER)
+                        .operation_timeout(super::super::sdk::LAUNCH_ANSWER)
+                        .build(),
+                ),
+            )
             .send()
-            .await
-            .map_err(|_| E::UnknownExecution)?;
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            Err(e) => {
+                let e = e.as_service_error().map(|e| e.meta());
+                return if role_not_ready(e.and_then(|e| e.code()), e.and_then(|e| e.message())) {
+                    Ok(Submitted::RoleNotReady)
+                } else {
+                    Err(E::UnknownExecution)
+                };
+            }
+        };
         // Mixed success/failure is ambiguous. Never convert a possibly created task
         // into a rejection or authorize another launch.
         let returned: Vec<String> = response
@@ -124,11 +143,11 @@ impl EcsSdk {
         } else {
             None
         };
-        Ok(RunReceipt {
+        Ok(Submitted::Receipt(RunReceipt {
             task,
             returned_tasks: returned,
             failures,
-        })
+        }))
     }
     pub(super) async fn inspect(
         &self,
@@ -350,6 +369,19 @@ fn task_identity(r: &LaunchRequest, t: &Task) -> Result<TaskArn, E> {
     Ok(task)
 }
 
+/// What AWS said about one launch request.
+pub(super) enum Submitted {
+    Receipt(RunReceipt),
+    /// Refused as a whole, so no task exists: IAM does not offer the new role everywhere
+    /// yet. The same request may be sent again.
+    RoleNotReady,
+}
+/// The one refusal that passes by itself, as read from a real launch on 2027-01-01. Every
+/// other error of a launch stays unclear.
+pub(super) fn role_not_ready(code: Option<&str>, message: Option<&str>) -> bool {
+    code == Some("ClientException")
+        && message.is_some_and(|m| m.starts_with("ECS was unable to assume the role"))
+}
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RunReceipt {

@@ -22,7 +22,9 @@ impl Channel {
         tls: Arc<rustls::ClientConfig>,
     ) -> Result<Self, ClientError> {
         let url = &endpoint.0;
+        // A URL writes an IPv6 address in brackets; neither the socket nor TLS wants them.
         let host = url.host_str().ok_or(ClientError::Endpoint)?;
+        let host = host.trim_matches(['[', ']']);
         let port = url.port_or_known_default().ok_or(ClientError::Endpoint)?;
         let name = rustls::pki_types::ServerName::try_from(host.to_owned())
             .map_err(|_| ClientError::Endpoint)?;

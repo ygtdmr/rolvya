@@ -300,6 +300,33 @@ async fn mixed_response_delayed_visibility_and_revocation_preserve_uncertainty()
     assert!(s.task.is_none());
     assert_eq!(f.world.count().await, 1);
 }
+/// A new role is not usable everywhere at once. Only this refusal repeats the launch, with
+/// the same token, and never without an end.
+#[tokio::test]
+async fn a_launch_waits_for_its_new_role_and_for_nothing_else() {
+    let launches = |f: &FixtureRun| {
+        let requests = f.world.requests.lock().unwrap();
+        let sent = requests.iter().filter(|b| b.get("clientToken").is_some());
+        sent.cloned().collect::<Vec<_>>()
+    };
+    let f = FixtureRun::new().await;
+    f.world.role_not_ready.store(3, Ordering::SeqCst);
+    assert_eq!(f.dispatch().await, DispatchState::Active);
+    let sent = launches(&f);
+    assert_eq!((sent.len(), f.world.count().await), (4, 1));
+    assert!(sent.iter().all(|b| *b == sent[0]));
+    // (launches refused for the role, other behavior, requests sent)
+    for (refused, mode, requests) in [(200, 0, 15), (0, 11, 1)] {
+        let f = FixtureRun::new().await;
+        f.world.role_not_ready.store(refused, Ordering::SeqCst);
+        f.world.behavior.store(mode, Ordering::SeqCst);
+        assert_eq!(f.dispatch().await, DispatchState::Blocked);
+        assert_eq!(launches(&f).len(), requests);
+        assert_eq!(f.world.count().await, 0);
+        let status = f.adapter.status(&f.expected.lease()).await.unwrap();
+        assert!(status.unknown_exposure && status.task.is_none());
+    }
+}
 #[tokio::test]
 async fn restart_and_stale_snapshot_require_independent_reconciliation() {
     let f = FixtureRun::new().await;
