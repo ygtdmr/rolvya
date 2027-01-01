@@ -69,6 +69,8 @@ struct Launch {
     /// Unknown until AWS has named exactly one task.
     task: Option<String>,
     stopped: bool,
+    /// AWS refused it as a whole, so nothing runs and the same request may come again.
+    refused: bool,
 }
 #[derive(Default)]
 struct State {
@@ -365,8 +367,20 @@ impl Trial {
                     return Err(E::ScopeMismatch);
                 }
                 let token = b["clientToken"].as_str().ok_or(E::InvalidInput)?;
-                if b["count"] != 1
-                    || s.launches.len() >= LAUNCHES
+                if b["count"] != 1 {
+                    return Err(E::ResourceLimit);
+                }
+                // The same launch once more, which is no new one.
+                if let Some(i) = s
+                    .launches
+                    .iter()
+                    .position(|l| l.refused && l.token == token)
+                    && s.launches.iter().all(|l| l.refused || l.task.is_some())
+                {
+                    s.launches[i].refused = false;
+                    return Ok(Operation::Run(token.into()));
+                }
+                if s.launches.len() >= LAUNCHES
                     || s.launches.iter().filter(|l| !l.stopped).count() >= RUNNING
                 {
                     return Err(E::ResourceLimit);
@@ -383,6 +397,7 @@ impl Trial {
                     token: token.into(),
                     task: None,
                     stopped: false,
+                    refused: false,
                 });
                 return Ok(Operation::Run(token.into()));
             }
@@ -446,6 +461,21 @@ impl Trial {
             }
         }
     }
+    /// Whether AWS refused this launch only because its role is new.
+    fn learn_refusal(&self, operation: &Operation, body: &Value) -> bool {
+        let Operation::Run(token) = operation else {
+            return false;
+        };
+        let code = body["__type"].as_str().and_then(|t| t.rsplit('#').next());
+        if !sdk::role_not_ready(code, body["message"].as_str()) {
+            return false;
+        }
+        let mut s = self.state.lock().unwrap();
+        if let Some(l) = s.launches.iter_mut().find(|l| l.token == *token) {
+            l.refused = true;
+        }
+        true
+    }
     fn confirmed(p: &ProtectedDelivery) -> (String, String, String) {
         (
             p.secret.as_str().into(),
@@ -505,11 +535,19 @@ impl HttpConnector for Guard {
             };
             let request = HttpRequest::try_from(request).map_err(|_| user(E::InvalidInput))?;
             let answer = trial.aws.call(request).await;
-            let read = answer.as_ref().ok().filter(|r| r.status().is_success());
-            let read: Option<Value> = read
+            let read: Option<Value> = answer
+                .as_ref()
+                .ok()
                 .and_then(|r| r.body().bytes())
                 .and_then(|b| serde_json::from_slice(b).ok());
-            trial.learn(&operation, read.as_ref());
+            let success = answer.as_ref().is_ok_and(|r| r.status().is_success());
+            let refused = !success
+                && read
+                    .as_ref()
+                    .is_some_and(|b| trial.learn_refusal(&operation, b));
+            if !refused {
+                trial.learn(&operation, read.as_ref().filter(|_| success));
+            }
             answer
         })
     }

@@ -427,10 +427,29 @@ impl Scenario {
             (s, d) => Err(format!("decision: {s:?} {:?}", d.map(|_| "decided"))),
         }
     }
+    /// Looks at the task. A busy database or a short failure at AWS says nothing about it, so
+    /// only then it looks again.
+    async fn inspected(
+        &self,
+        adapter: &run::FargateExecution,
+        l: &LeaseRef,
+    ) -> Result<run::ExecutionStatus, String> {
+        use aws::AwsIdentityError as E;
+        for _ in 0..4 {
+            match adapter.reconcile(l).await {
+                Err(E::Busy | E::Transient | E::Throttled) => tokio::time::sleep(self.poll).await,
+                other => return at("inspection", other),
+            }
+        }
+        at("inspection", adapter.reconcile(l).await)
+    }
     async fn running(&self, adapter: &run::FargateExecution, l: &LeaseRef) -> Result<(), String> {
         let start = now();
+        // AWS shows a new task with a delay, and the controller keeps a task that it once
+        // could not find as unclear for good. So it does not look at once.
+        tokio::time::sleep(Duration::from_secs(3)).await;
         while now() < start + LAUNCH_SECONDS {
-            match at("inspection", adapter.reconcile(l).await)?.lifecycle {
+            match self.inspected(adapter, l).await?.lifecycle {
                 aws::EcsLifecycle::Running => {
                     self.starts.lock().unwrap().push(now() - start);
                     return Ok(());
@@ -480,7 +499,7 @@ impl Scenario {
     ) -> Result<(), String> {
         loop {
             // Inspected first: what a stopped task had submitted is visible afterwards.
-            let status = at("inspection", adapter.reconcile(l).await)?;
+            let status = self.inspected(adapter, l).await?;
             if self.stored(l, table).await {
                 return Ok(());
             }
@@ -493,7 +512,7 @@ impl Scenario {
     }
     async fn stopped(&self, adapter: &run::FargateExecution, l: &LeaseRef) -> Result<(), String> {
         for _ in 0..120 {
-            let status = at("inspection", adapter.reconcile(l).await)?;
+            let status = self.inspected(adapter, l).await?;
             if status.lifecycle == aws::EcsLifecycle::Stopped {
                 return Ok(());
             }
@@ -538,7 +557,7 @@ impl Scenario {
         if let Ok(status) = adapter.status(l).await
             && status.kind != "prepared"
         {
-            let status = at("inspection", adapter.reconcile(l).await)?;
+            let status = self.inspected(adapter, l).await?;
             if status.lifecycle != aws::EcsLifecycle::Stopped {
                 let stop = adapter.stop(l, run::StopReason::Terminal).await;
                 at("stop", stop)?;
@@ -582,7 +601,8 @@ async fn simulated() -> (Place, Arc<Cloud>, Containers) {
         workload.controller_role.clone(),
         &workload.controller_role_id,
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // As at AWS: an IPv6 address instead of a name, and only one range may connect.
+    let listener = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
     let session_until = now() + trial::TRIAL_SECONDS;
     let session = json!({"format":1,"account_id":"123456789012",
         "access_key_id":"simulated-access-key","secret_access_key":"simulated-secret-key",
@@ -594,9 +614,9 @@ async fn simulated() -> (Place, Arc<Cloud>, Containers) {
             execution_role: role("worker/verifier-execution").unwrap(),
         },
         shell: commitment_bytes(&std::fs::read("/usr/bin/dash").unwrap()),
-        controller: ("localhost".into(), listener.local_addr().unwrap().port()),
+        controller: ("[::1]".into(), listener.local_addr().unwrap().port()),
         listener,
-        sources: None,
+        sources: Some(vec![serde_json::from_value(json!("::1/128")).unwrap()]),
         session: Zeroizing::new(serde_json::to_vec(&session).unwrap()),
         session_until,
         poll: Duration::from_millis(100),
@@ -667,6 +687,9 @@ async fn a_lost_launch_answer_ends_the_trial_and_its_task_is_still_found_and_sto
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_role_that_changed_after_the_launch_never_gets_a_secret() {
     let (place, cloud, started) = simulated().await;
+    // Otherwise the other launch may just wait for its role when the trial ends. The product
+    // then keeps it as unclear, and only the operator tool removes its resources.
+    cloud.roles_ready.store(true, Ordering::SeqCst);
     let widen = |c: &Cloud| c.widen_roles.store(true, Ordering::SeqCst);
     let containers = containers(&cloud, started, widen);
     let running = prepare(place, cloud.connector()).await;

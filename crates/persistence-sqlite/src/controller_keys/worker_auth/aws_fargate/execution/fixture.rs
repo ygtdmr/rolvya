@@ -22,6 +22,8 @@ pub(in crate::controller_keys::worker_auth) struct World {
     pub use_broker: AtomicBool,
     pub revoked: AtomicBool,
     pub behavior: AtomicU8,
+    /// How many launches AWS still refuses because the role is new.
+    pub role_not_ready: AtomicU8,
     pub status: Mutex<String>,
     pub requests: Mutex<Vec<Value>>,
     /// Stateful IAM, Secrets Manager and task definitions, where a test needs them.
@@ -52,6 +54,7 @@ impl World {
             use_broker: AtomicBool::new(false),
             revoked: AtomicBool::new(false),
             behavior: AtomicU8::new(0),
+            role_not_ready: AtomicU8::new(0),
             status: Mutex::new("RUNNING".into()),
             requests: Mutex::new(Vec::new()),
             resources: Mutex::new(None),
@@ -183,6 +186,26 @@ impl HttpConnector for Connector {
                     assert!(b.get("overrides").is_none());
                     if mode == 4 {
                         return Err(ConnectorError::io(Box::new(E::Transient)));
+                    }
+                    let waiting = c.world.role_not_ready.load(Ordering::SeqCst);
+                    if waiting > 0 || mode == 11 {
+                        c.world
+                            .role_not_ready
+                            .store(waiting.saturating_sub(1), Ordering::SeqCst);
+                        let message = if mode == 11 {
+                            "Another refusal."
+                        } else {
+                            resources_fixture::ROLE_NOT_READY
+                        };
+                        let refusal = json!({"__type":"ClientException","message":message});
+                        return Ok(HttpResponse::try_from(
+                            http::Response::builder()
+                                .status(400)
+                                .header("content-type", "application/x-amz-json-1.1")
+                                .body(SdkBody::from(refusal.to_string()))
+                                .unwrap(),
+                        )
+                        .unwrap());
                     }
                     let d = digest(&b).unwrap();
                     let mut tx = c.world.effects.begin_with("BEGIN IMMEDIATE").await.unwrap();

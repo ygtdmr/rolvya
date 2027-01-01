@@ -25,6 +25,8 @@ pub(in crate::controller_keys::worker_auth) struct State {
 }
 #[derive(Default)]
 pub(in crate::controller_keys::worker_auth) struct Cloud(pub Mutex<State>);
+/// How AWS refuses a launch with a role that was created a moment ago, as read on 2027-01-01.
+pub(super) const ROLE_NOT_READY: &str = "ECS was unable to assume the role 'arn:aws:iam::123456789012:role/rolvya/attempt/x' that was provided for this task. Please verify that the role being passed has the proper trust relationship and permissions and that your IAM user has permissions to pass this role.";
 /// A stored request as AWS describes it. It adds these values, as read from a real
 /// registration on 2027-01-01.
 fn described(mut d: Value) -> Value {

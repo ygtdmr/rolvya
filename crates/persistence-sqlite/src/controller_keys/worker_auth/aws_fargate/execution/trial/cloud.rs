@@ -20,6 +20,7 @@ struct Task {
     token: String,
     network: Value,
     status: &'static str,
+    since: std::time::Instant,
 }
 #[derive(Default)]
 struct Tasks {
@@ -27,6 +28,8 @@ struct Tasks {
     /// Secret name: resource policy, and the current version with its value.
     policies: BTreeMap<String, Value>,
     values: BTreeMap<String, (String, String)>,
+    /// Roles that a launch may use. At first AWS does not know a new one everywhere.
+    ready: std::collections::BTreeSet<String>,
 }
 /// What a container of a started task finds in its own description.
 #[derive(Debug, Clone)]
@@ -46,6 +49,8 @@ pub struct Cloud {
     pub lose_launch: AtomicBool,
     /// Another role policy than the controller wrote, as after a change by someone else.
     pub widen_roles: AtomicBool,
+    /// Each new role is usable at once, other than at AWS.
+    pub roles_ready: AtomicBool,
 }
 impl Cloud {
     pub fn new(controller: RoleArn, id: &str) -> (Arc<Self>, UnboundedReceiver<Started>) {
@@ -57,6 +62,7 @@ impl Cloud {
             started,
             lose_launch: AtomicBool::new(false),
             widen_roles: AtomicBool::new(false),
+            roles_ready: AtomicBool::new(false),
         });
         (cloud, receive)
     }
@@ -258,6 +264,15 @@ impl Cloud {
             "RunTask" => {
                 let arn = b["taskDefinition"].as_str().unwrap();
                 let definition = self.resources.0.lock().unwrap().definitions[arn].clone();
+                if s.ready.insert(definition["taskRoleArn"].to_string())
+                    && !self.roles_ready.load(Ordering::SeqCst)
+                {
+                    let message = resources_fixture::ROLE_NOT_READY;
+                    return Some((
+                        400,
+                        json!({"__type":"com.amazonaws.ecs#ClientException","message":message}),
+                    ));
+                }
                 let id = super::super::digest(&b["clientToken"]).unwrap();
                 let task = format!(
                     "arn:aws:ecs:eu-central-1:{ACCOUNT}:task/rolvya/{}",
@@ -279,6 +294,7 @@ impl Cloud {
                     token: text(&b["clientToken"]),
                     network: b["networkConfiguration"]["awsvpcConfiguration"].clone(),
                     status: "PENDING",
+                    since: std::time::Instant::now(),
                 };
                 let answer = self.task(&task, &made);
                 assert!(s.tasks.values().all(|t| t.token != made.token));
@@ -289,8 +305,11 @@ impl Cloud {
             "DescribeTasks" => {
                 let arn = b["tasks"][0].as_str().unwrap();
                 match s.tasks.get(arn) {
-                    Some(t) => (200, json!({"tasks":[self.task(arn, t)],"failures":[]})),
-                    None => (
+                    // AWS may not know a new task everywhere at first.
+                    Some(t) if t.since.elapsed().as_millis() >= 1000 => {
+                        (200, json!({"tasks":[self.task(arn, t)],"failures":[]}))
+                    }
+                    _ => (
                         200,
                         json!({"tasks":[],"failures":[{"arn":arn,"reason":"MISSING"}]}),
                     ),
@@ -345,7 +364,10 @@ impl HttpConnector for Connector {
                 let Some((status, body)) = c.cloud.answer(&op, &b, c.role.as_ref()) else {
                     return c.forward(request, &b).await;
                 };
-                if op == "RunTask" && c.cloud.lose_launch.swap(false, Ordering::SeqCst) {
+                if op == "RunTask"
+                    && status == 200
+                    && c.cloud.lose_launch.swap(false, Ordering::SeqCst)
+                {
                     return Err(ConnectorError::io(Box::new(E::Transient)));
                 }
                 (status, "application/x-amz-json-1.1", body.to_string())
