@@ -12,6 +12,7 @@ import type {
   PlanProposal,
   PlanReview,
 } from "../api/plan";
+import type { ModelSetup, PermitProposal } from "../api/model-access";
 import type { RepositoryProposal, RepositorySetup } from "../api/repository";
 import type { RestoreHold, RestoreProposal } from "../api/restore";
 import type { AuthState } from "../auth/session";
@@ -80,6 +81,32 @@ export class SimSession {
     input: ActionCommand<RepositoryProposal> | { status: string },
   ): Promise<ActionReceipt> => {
     throw new BudgetFailure(project && input ? 409 : 401);
+  };
+  /** The demo calls no model and spends nothing. */
+  modelSetup = async (project: string): Promise<ModelSetup | null> => {
+    if (!project) throw new BudgetFailure(401);
+    return null;
+  };
+  modelPrepare = async (project: string): Promise<RepositoryProposal> => {
+    throw new BudgetFailure(project ? 409 : 401);
+  };
+  modelConnect = async (
+    project: string,
+    input: ActionCommand<RepositoryProposal> | { status: string },
+  ): Promise<ActionReceipt> => {
+    throw new BudgetFailure(project && input ? 409 : 401);
+  };
+  modelCheck = async (project: string): Promise<void> => {
+    throw new BudgetFailure(project ? 409 : 401);
+  };
+  modelPermit = async (
+    project: string,
+    input: ActionCommand<PermitProposal> | { status: string },
+  ): Promise<ActionReceipt> => {
+    throw new BudgetFailure(project && input ? 409 : 401);
+  };
+  modelCancel = async (project: string, permit: string): Promise<void> => {
+    throw new BudgetFailure(project && permit ? 409 : 401);
   };
   subscribe = (listener: () => void) => {
     this.#listeners.add(listener);

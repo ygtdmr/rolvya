@@ -14,6 +14,7 @@ pub(in crate::controller_keys) mod aws_consumer;
 pub(in crate::controller_keys) mod crypto;
 pub(in crate::controller_keys) mod github_consumer;
 pub(in crate::controller_keys) mod github_intake;
+pub(in crate::controller_keys) mod model_intake;
 #[cfg(feature = "offline-validation")]
 pub mod offline;
 mod store;

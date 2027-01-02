@@ -9,11 +9,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
 use std::{future::Future, pin::Pin, sync::Arc};
+pub(in crate::controller_keys) mod access;
 pub(crate) mod gate;
 #[cfg(feature = "offline-validation")]
 pub mod offline;
+pub(crate) mod permit;
 mod reconciliation;
 pub(in crate::controller_keys) mod store;
+pub use access::ModelAccess;
 use reconciliation::ReconciliationAuthority;
 pub use reconciliation::{CapacityRelease, CapacityReleaseReceipt};
 #[cfg(test)]

@@ -2,7 +2,18 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Limits of a model call (2027-01-02; branch `feat/model-call-bounds`)
+## Permit for model calls (2027-01-02; branch `feat/model-call-permit`)
+
+Second part of [#59](https://github.com/ygtdmr/rolvya/issues/59), approved by the Owner as [ADR 0059](../decisions/0059-model-call-permit.md). **No real model has been called, no key was stored and nothing was spent. Starting workers stays closed, so an installed controller still makes no model call.** Concerns authentication, secrets, budget authority and architecture.
+
+- A project Owner permits paid model calls in the panel with the password: one account, chosen models, a total of at most 1,000 USD and at most seven days, at prices that the panel shows. Every call takes the most it can cost from the permit before it starts. Cancelling works at once.
+- This permit replaces the signed evidence record that every single call needed and that nobody could issue. Evidence for launching workers is unchanged.
+- The host names the account in its configuration and stores the key with `model-key-intake`; see [the steps](../operations/controller-installation.md#model-account). The controller checks key and models with a free request to the provider. This check was tested against a simulated provider only.
+- Found while testing: a permit that was renewed or cancelled during a call would have thrown away an answer that was already billed. The permit is therefore asked before a request leaves, not for its answer.
+- Migration `0036`; no new dependency. Anthropic only.
+- Open: a worker's credential ends after 15 minutes, and the installed listener admits no worker. Next, each with its own decision of the Owner: a small paid trial without AWS, then one with a real worker at AWS and a comparison of reserved and charged amounts.
+
+## Limits of a model call (2027-01-02; merged in PR #139 at `5a4c27d`)
 
 First part of [#59](https://github.com/ygtdmr/rolvya/issues/59). **No real model has been called, and production still refuses every model call.** Concerns budget and provider access.
 

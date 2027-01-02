@@ -16,6 +16,12 @@ S2-05 extends the existing Rust/SQLite authority. The verified merged base is PR
 
 The pre-installation synthetic kernel remains compatible only within its exact historical synthetic model/connection/infrastructure namespace. Once controller custody or an account is enrolled, missing registry authority fails closed. This compatibility seam is not a real-provider permission.
 
+## Live check of an API account (2027-01-02)
+
+When the host configuration names a [model account](../operations/controller-installation.md#model-account), `provider_accounts::access` installs the first verifier that asks a real provider: one free `GET /v1/models/{model}` for each approved model, with the stored key, without redirect, proxy or repetition, at most 64 KB and eight seconds. The use of the key is recorded before the requests leave. Only the exact model identity in the answer counts. HTTP 401 and 403 refuse the key and 404 the model; everything else is an outage that changes nothing.
+
+The result is valid for 30 days and only for this account, key version and list of models. It records no quota, because the provider does not report one, and no infrastructure, so the scheduler still matches no worker to such an account. Statements about final usage stay unavailable. See [ADR 0059](../decisions/0059-model-call-permit.md) for what the check does not prove.
+
 ## Executable evidence
 
 New provider-account, Owner-composition and worker tests cover missing/unavailable authority; independent account proof; exact-action consent; project model-scope expansion; policy rollback; mode/account/credential substitution; ciphertext and signed-metadata corruption; expired/revoked authority; ignored/aborted transactional writes; durable quota; competing SQLite pools; and final capacity reconciliation. Disposable database/WAL/snapshot scans test recognizable synthetic plaintext markers.

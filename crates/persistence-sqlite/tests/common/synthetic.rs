@@ -33,12 +33,22 @@ pub fn caps() -> DeclaredCapabilities {
         evidence: Some(CapabilityRef::new("synthetic-capability").unwrap()),
     }
 }
+/// A model of the real price list, for a fixture account with an Owner's permit.
+pub const LISTED_MODEL: &str = "claude-haiku-5-5";
+pub fn listed_caps() -> DeclaredCapabilities {
+    DeclaredCapabilities {
+        models: vec![ModelName::new(LISTED_MODEL).unwrap()],
+        ..caps()
+    }
+}
 #[derive(Default)]
 pub struct Authority {
     pub behaviors: BTreeMap<TaskId, FakeBehavior>,
     pub revoked: bool,
     pub fargate: bool,
     pub coding_agents: bool,
+    /// Reserved for the model calls of `LISTED_MODEL`, in cents.
+    pub listed: Option<i64>,
 }
 impl AssignmentPolicy for Authority {
     fn check(&self, a: &ExecutionAssignment) -> Result<(), AssignmentDenial> {
@@ -54,6 +64,9 @@ impl AssignmentPolicy for Authority {
         {
             let mut exact = a.clone();
             exact.connection_ref = "synthetic-connection".into();
+            if self.listed.is_some() && exact.model == LISTED_MODEL {
+                exact.model = "synthetic/model".into();
+            }
             return SyntheticPolicy.check(&exact);
         }
         SyntheticPolicy.check(a)
@@ -98,7 +111,7 @@ impl WorkerAuthority for Authority {
         !self.revoked
             && p.reference == peer_ref(b)
             && b.worker_id.as_str() == "synthetic-worker"
-            && c.is_some_and(|c| *c == caps())
+            && c.is_some_and(|c| *c == caps() || (self.listed.is_some() && *c == listed_caps()))
     }
 }
 pub fn peer_ref(b: &WorkerBinding) -> EvidenceRef {
@@ -114,6 +127,11 @@ impl SyntheticExecutionAuthority for Authority {
         ordinal: u8,
         now: i64,
     ) -> Result<SyntheticAssignment, OrchestrationError> {
+        let listed = self.listed.filter(|_| {
+            t.execution
+                .as_ref()
+                .is_some_and(|a| a.model == LISTED_MODEL)
+        });
         Ok(SyntheticAssignment {
             permit: ExecutionPermit {
                 id: e(&format!("cap-{}-{ordinal}", t.id.as_str())),
@@ -129,10 +147,17 @@ impl SyntheticExecutionAuthority for Authority {
                 }),
                 pool: e("synthetic-pool"),
                 executor: PrincipalId::new("synthetic-worker").unwrap(),
-                maximum: costs(),
+                maximum: CostBreakdown {
+                    ai_api: money(listed.unwrap_or(1)),
+                    ..costs()
+                },
                 valid_until: now + 3600,
             },
-            capabilities: caps(),
+            capabilities: if listed.is_some() {
+                listed_caps()
+            } else {
+                caps()
+            },
             seed: if t.id.as_str() == "task-a" { 1 } else { 2 },
             behavior: self
                 .behaviors

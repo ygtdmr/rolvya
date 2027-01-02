@@ -13,6 +13,7 @@ mod envelope;
 pub(crate) mod files;
 mod github_intake;
 mod host_checks;
+mod model_intake;
 #[cfg(feature = "offline-validation")]
 mod offline;
 mod offsite;
@@ -33,6 +34,7 @@ pub use config::{
 };
 pub use github_intake::{GitHubAppIntake, GitHubAppReferences, StoredVersions};
 pub use host_checks::{DirectoryCheck, SqliteCheck, StorageCheck, TlsCheck, WorkerTlsCheck};
+pub use model_intake::{ModelKeyIntake, ModelKeyReference};
 pub use offsite::{OffsiteConfig, OffsitePoint, OffsiteReceipt};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};
 pub use recovery::RestoreReceipt;

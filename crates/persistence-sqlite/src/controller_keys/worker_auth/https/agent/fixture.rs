@@ -27,6 +27,10 @@ impl ProviderEndpoint {
     pub(in crate::controller_keys) fn route(&self, transport: &mut api::ApiTransport) {
         transport.fixture_route(self.address, self.root.clone());
     }
+    /// Trusts only this local server.
+    pub(in crate::controller_keys) fn tls(&self) -> rustls::ClientConfig {
+        (*super::super::tls::fixture_client(self.root.clone())).clone()
+    }
     fn new(address: std::net::SocketAddr) -> Self {
         Self::with_names(
             address,
@@ -261,6 +265,45 @@ pub(in crate::controller_keys) async fn proxy_provider(
             adapter,
             &format!("synthetic-provider-key-{}", work.connection),
         )));
+    let task = tokio::spawn(serve_provider(listener, endpoint.clone(), routes));
+    (endpoint, task, count)
+}
+/// The provider's model list: one answer for each known model, 404 for others and 401
+/// for another key. Counts every request.
+pub(in crate::controller_keys) async fn models_provider(
+    key: &str,
+    models: &[(&str, u16, Value)],
+) -> (
+    ProviderEndpoint,
+    tokio::task::JoinHandle<()>,
+    Arc<AtomicUsize>,
+) {
+    let (listener, endpoint) = provider_listener().await;
+    let count = Arc::new(AtomicUsize::new(0));
+    let (seen, key) = (count.clone(), key.to_owned());
+    let models: std::collections::BTreeMap<String, (u16, String)> = models
+        .iter()
+        .map(|(m, status, body)| ((*m).to_owned(), (*status, body.to_string())))
+        .collect();
+    let routes = Router::new().route(
+        "/v1/models/{model}",
+        axum::routing::get(
+            move |axum::extract::Path(model): axum::extract::Path<String>, headers: HeaderMap| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let known = headers.get("x-api-key").is_some_and(|v| v == key.as_str())
+                    && headers["anthropic-version"] == "2023-06-01";
+                let (status, body) = if known {
+                    models
+                        .get(&model)
+                        .cloned()
+                        .unwrap_or((404, "{}".to_owned()))
+                } else {
+                    (401, "{}".to_owned())
+                };
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), body) }
+            },
+        ),
+    );
     let task = tokio::spawn(serve_provider(listener, endpoint.clone(), routes));
     (endpoint, task, count)
 }
@@ -617,27 +660,27 @@ pub(in crate::controller_keys) async fn proxy_response(
     let (listener, endpoint) = provider_listener().await;
     let count = Arc::new(AtomicUsize::new(0));
     let seen = count.clone();
-    let routes = Router::new().route(
-        "/v1/responses",
-        post(move || {
-            let body = body.clone();
-            let count = seen.clone();
-            let pause = pause.clone();
-            async move {
-                count.fetch_add(1, Ordering::SeqCst);
-                if let Some((arrived, release)) = pause {
-                    arrived.notify_one();
-                    release.notified().await;
-                }
-                (
-                    axum::http::StatusCode::from_u16(status).unwrap(),
-                    [("content-type", "application/json")],
-                    body,
-                )
-                    .into_response()
+    let answer = post(move || {
+        let body = body.clone();
+        let count = seen.clone();
+        let pause = pause.clone();
+        async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            if let Some((arrived, release)) = pause {
+                arrived.notify_one();
+                release.notified().await;
             }
-        }),
-    );
+            (
+                axum::http::StatusCode::from_u16(status).unwrap(),
+                [("content-type", "application/json")],
+                body,
+            )
+                .into_response()
+        }
+    });
+    let routes = Router::new()
+        .route("/v1/responses", answer.clone())
+        .route("/v1/messages", answer);
     let server = tokio::spawn(serve_provider(listener, endpoint.clone(), routes));
     (endpoint, server, count)
 }

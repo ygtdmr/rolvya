@@ -8,7 +8,7 @@ pub(super) struct ProviderProxy {
     broker: crate::controller_keys::secret_broker::SecretBroker,
     slots: tokio::sync::Semaphore,
     #[cfg(test)]
-    qualifications: std::sync::Mutex<
+    workers: std::sync::Mutex<
         std::collections::BTreeMap<
             String,
             std::sync::Arc<
@@ -36,7 +36,7 @@ impl ProviderProxy {
             // for its heartbeats, so calls of other workers never use these up.
             slots: tokio::sync::Semaphore::new(32),
             #[cfg(test)]
-            qualifications: Default::default(),
+            workers: Default::default(),
             broker: crate::controller_keys::secret_broker::SecretBroker::open(bootstrap)
                 .await
                 .map_err(|_| ErrorCode::Unavailable)?,
@@ -46,8 +46,8 @@ impl ProviderProxy {
     }
 }
 impl super::server::HttpsWorkerServer {
-    /// Constructs the trusted consumer, not effective remote runtime or spending
-    /// authority. Public production establishment remains unavailable.
+    /// Constructs the trusted consumer. It grants no spending: every call needs the
+    /// Owner's open permit (ADR 0059). The production listener does not install it.
     pub async fn with_provider_proxy(
         mut self: std::sync::Arc<Self>,
         bootstrap: &crate::controller_keys::ControllerBootstrap,
@@ -247,13 +247,11 @@ impl ProxyPermit<'_> {
             return Err(ErrorCode::UnauthorizedScope);
         }
         #[cfg(test)]
-        let fixture = self.server.provider_proxy.as_ref().and_then(|p| {
-            p.qualifications
-                .lock()
-                .unwrap()
-                .get(w.identity.as_str())
-                .cloned()
-        });
+        let fixture = self
+            .server
+            .provider_proxy
+            .as_ref()
+            .and_then(|p| p.workers.lock().unwrap().get(w.identity.as_str()).cloned());
         let legacy_fixture =
             {
                 #[cfg(test)]
@@ -269,7 +267,16 @@ impl ProxyPermit<'_> {
                 }
             };
         if !legacy_fixture {
-            crate::controller_keys::worker_auth::aws_fargate::execution::require_model_operation_in(c,self.server.security.store.clone(),key,&w,&self.receipt.operation,now,#[cfg(test)] fixture.as_deref()).await.map_err(|_|ErrorCode::Unavailable)?;
+            crate::controller_keys::worker_auth::aws_fargate::execution::require_model_worker_in(
+                c,
+                key,
+                &w,
+                now,
+                #[cfg(test)]
+                fixture.as_deref(),
+            )
+            .await
+            .map_err(|_| ErrorCode::Unavailable)?;
         }
         let expiry = co
             .coding_proxy_current_in(
@@ -299,6 +306,23 @@ impl ProxyPermit<'_> {
         .map_err(|_| ErrorCode::ProviderEntitlementUnavailable)?;
         Ok(())
     }
+    /// The same facts and the Owner's permit, before the request leaves (ADR 0059).
+    pub(in crate::controller_keys) async fn payable_in(
+        &self,
+        c: &mut SqliteConnection,
+        key: &ControllerKey,
+    ) -> Result<(), ErrorCode> {
+        self.current_in(c, key, true).await?;
+        let now = self
+            .server
+            .security
+            .now()
+            .map_err(|_| ErrorCode::Unavailable)?;
+        let co = self.server.coding.as_ref().ok_or(ErrorCode::Unavailable)?;
+        co.coding_proxy_payable_in(c, &self.lease, &self.work, self.step, now)
+            .await
+            .map_err(|_| ErrorCode::UnauthorizedScope)
+    }
 }
 pub(super) fn adapter(w: &CodingWork) -> Result<Adapter, ErrorCode> {
     let m = w
@@ -327,23 +351,17 @@ fn history(r: &ProxyRequest) -> Result<Vec<Zeroizing<Vec<u8>>>, ErrorCode> {
     Ok(out)
 }
 impl ProviderProxy {
-    fn runtime(&self, work: &CodingWork) -> Result<(), ErrorCode> {
-        #[cfg(not(test))]
-        {
-            let _ = work;
-            Err(ErrorCode::Unavailable)
+    /// A test never reaches a real provider: it needs a local route for this work.
+    #[cfg(test)]
+    fn local_route(&self, work: &CodingWork) -> Result<(), ErrorCode> {
+        let map = self.routes.lock().map_err(|_| ErrorCode::Unavailable)?;
+        let (expected, _) = map
+            .get(work.identity.as_str())
+            .ok_or(ErrorCode::Unavailable)?;
+        if expected != work {
+            return Err(ErrorCode::UnauthorizedScope);
         }
-        #[cfg(test)]
-        {
-            let map = self.routes.lock().map_err(|_| ErrorCode::Unavailable)?;
-            let (expected, _) = map
-                .get(work.identity.as_str())
-                .ok_or(ErrorCode::Unavailable)?;
-            if expected != work {
-                return Err(ErrorCode::UnauthorizedScope);
-            }
-            Ok(())
-        }
+        Ok(())
     }
 }
 impl super::server::HttpsWorkerServer {
@@ -432,7 +450,8 @@ impl super::server::HttpsWorkerServer {
         if work.identity != r.work {
             return Err(ErrorCode::UnauthorizedScope);
         }
-        service.runtime(&work)?;
+        #[cfg(test)]
+        service.local_route(&work)?;
         let adapter = adapter(&work)?;
         let (_, source, _) = co
             .coding_source_current_in(&mut read, &lease, now)
@@ -556,7 +575,7 @@ impl super::server::HttpsWorkerServer {
             .consume_model_proxy(&mut tx, &permit)
             .await
             .map_err(|_| ErrorCode::UnauthorizedScope)?;
-        permit.current_in(&mut tx, &self.security.key, true).await?;
+        permit.payable_in(&mut tx, &self.security.key).await?;
         co.coding_checkpoint("proxy-secret-before")
             .map_err(|_| ErrorCode::Unavailable)?;
         tx.commit().await.map_err(|_| ErrorCode::TransientStorage)?;
@@ -588,9 +607,7 @@ impl super::server::HttpsWorkerServer {
             .begin()
             .await
             .map_err(|_| ErrorCode::TransientStorage)?;
-        permit
-            .current_in(&mut check, &self.security.key, true)
-            .await?;
+        permit.payable_in(&mut check, &self.security.key).await?;
         check
             .commit()
             .await
@@ -665,11 +682,10 @@ impl super::server::HttpsWorkerServer {
     }
 }
 
+/// From now on, calls for this work also need its current simulated launch.
 #[cfg(test)]
-pub(in crate::controller_keys) async fn fixture_require_qualification(
+pub(in crate::controller_keys) fn fixture_require_worker(
     server: &super::server::HttpsWorkerServer,
-    b: &crate::controller_keys::ControllerBootstrap,
-    clock: std::sync::Arc<dyn crate::admission::Clock>,
     w: &CodingWork,
     execution: &crate::controller_keys::worker_auth::aws_fargate::execution::FargateExecution,
 ) -> std::sync::Arc<
@@ -677,15 +693,14 @@ pub(in crate::controller_keys) async fn fixture_require_qualification(
 > {
     let authority = std::sync::Arc::new(
         crate::controller_keys::worker_auth::aws_fargate::execution::FixtureModelAuthority::new(
-            b, clock, w, execution,
-        )
-        .await,
+            w, execution,
+        ),
     );
     server
         .provider_proxy
         .as_ref()
         .unwrap()
-        .qualifications
+        .workers
         .lock()
         .unwrap()
         .insert(w.identity.as_str().into(), authority.clone());

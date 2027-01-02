@@ -63,6 +63,28 @@ It prints the App ID and the two record references (`signing_key`, `webhook_secr
 
 The command cannot check that the key belongs to the App ID; GitHub does that at first use. After a successful intake, remove the plaintext files from the host, and keep any other copy only in protected custody. Replacing a record here does not delete the old key at GitHub.
 
+## Model account
+
+Without a `model` section in the controller configuration there is no model account, and the panel shows nothing about it. The section names exactly one account and up to eight models whose prices the controller knows (`claude-haiku-5-5`, `claude-sonnet-5-6`, `claude-opus-5-6`):
+
+```json
+"model": { "provider": "anthropic", "account": "main", "models": ["claude-haiku-5-5"] }
+```
+
+`account` is your own name for it: up to 40 lower-case letters, digits and hyphens. Use another name for another account; the key of each account is stored separately.
+
+Before you store a key, create it at the provider for this purpose only and set a low spending limit there. That limit is the only protection if somebody takes over this host. Use an ordinary API key; admin keys are refused.
+
+`model-key-intake CONFIG` stores the key encrypted for one existing project. It contacts nobody and permits nothing. Put the key on one line in a file that belongs to the service identity, with mode 0600 in a directory with mode 0700 outside every controller directory, as for the [GitHub App](#github-app-credentials). Then give the command strict JSON on stdin:
+
+```json
+{ "project": "PROJECT", "request": "model-key-1", "key_file": "/etc/rolvya/model/api-key" }
+```
+
+It prints provider, account and key version, never the key. If it is interrupted, repeat it with the same `request` and file. To replace the key, add `"replace": 1` with the current version and use a new `request`; approval, check and permit of the old version stop working at once. Remove the plaintext file afterwards. Replacing a key here does not delete the old one at the provider.
+
+In the panel an Owner then sees the card **Paid model calls**: approve the account with the password, run the free check, and give a [permit](../decisions/0059-model-call-permit.md) with models, total and end. Starting workers stays closed, so a permit alone leads to no call in this version.
+
 ## GitHub access gate
 
 Without a `github` section in the controller configuration, no GitHub client exists. The section names exactly one App, installation and repository, and a mode without a default:

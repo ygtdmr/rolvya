@@ -10,6 +10,7 @@ mod git;
 mod governance;
 mod infrastructure;
 mod invitations;
+mod model;
 mod panel;
 mod planning;
 mod projects;
@@ -123,6 +124,10 @@ enum Payload {
         version: i64,
         fingerprint: String,
     },
+    /// ADR 0059: a limited permit for paid model calls.
+    ModelPermit {
+        terms: crate::controller_keys::provider_accounts::permit::Terms,
+    },
     /// ADR 0056: release of this project from every current restore hold, for one exact
     /// reconciliation.
     RestoreRelease {
@@ -207,6 +212,16 @@ impl OwnerAction {
             Payload::ActivityStorage { proposal, digest } => Some((proposal, digest)),
             _ => None,
         }
+    }
+    /// The exact terms that the Owner reviewed (ADR 0059).
+    pub(in crate::controller_keys::human_auth) fn model_permit(
+        terms: crate::controller_keys::provider_accounts::permit::Terms,
+    ) -> Result<Self, AuthError> {
+        let action = Self {
+            payload: Payload::ModelPermit { terms },
+        };
+        action.validate()?;
+        Ok(action)
     }
     /// The newest hold and the digest of the reconciliation the Owner reviewed.
     pub fn restore_release(restore: &str, evidence: &str) -> Result<Self, AuthError> {
@@ -308,6 +323,9 @@ impl OwnerAction {
                 if *version < 1 || !lower_hex_64(fingerprint) {
                     return Err(AuthError::InvalidInput);
                 }
+            }
+            Payload::ModelPermit { terms } => {
+                terms.validate().map_err(|_| AuthError::InvalidInput)?;
             }
             Payload::RestoreRelease { restore, evidence } => {
                 if !lower_hex_64(restore) || !lower_hex_64(evidence) {
@@ -417,6 +435,11 @@ impl OwnerAction {
                 version.to_be_bytes().to_vec(),
                 fingerprint.as_bytes().to_vec(),
             ],
+            Payload::ModelPermit { terms } => {
+                let mut parts = vec![b"model_permit".to_vec()];
+                parts.extend(terms.parts());
+                parts
+            }
             Payload::RestoreRelease { restore, evidence } => vec![
                 b"restore_release".to_vec(),
                 restore.as_bytes().to_vec(),

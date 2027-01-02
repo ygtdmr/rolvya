@@ -709,14 +709,14 @@ impl QualificationStore {
 }
 
 /// Private simulated-evidence issuer with a per-process key, kept in the trusted
-/// process. It exists for tests and the RC-04 offline build only, signs only
+/// process. It exists for the RC-04 offline build only, signs only
 /// `Simulated` evidence, and is not part of worker transport or production builds.
-#[cfg(any(test, feature = "offline-validation"))]
+#[cfg(feature = "offline-validation")]
 pub(in crate::controller_keys) struct SimulationAuthority {
     q: QualificationStore,
     signer: ring::signature::Ed25519KeyPair,
 }
-#[cfg(any(test, feature = "offline-validation"))]
+#[cfg(feature = "offline-validation")]
 impl SimulationAuthority {
     pub(in crate::controller_keys) async fn open(
         b: &ControllerBootstrap,

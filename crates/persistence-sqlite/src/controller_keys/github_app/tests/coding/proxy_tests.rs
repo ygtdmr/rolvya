@@ -3,7 +3,7 @@ use super::*;
 use crate::controller_keys::worker_auth::https::proxy::{ProxyReply, ProxyRequest};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 impl Session {
-    fn proxy(&self, step: u16, previous: Vec<String>) -> ProxyRequest {
+    pub(super) fn proxy(&self, step: u16, previous: Vec<String>) -> ProxyRequest {
         ProxyRequest {
             version: 1,
             work: self.worker.work().identity.clone(),
@@ -17,8 +17,17 @@ impl Session {
         tokio::task::JoinHandle<()>,
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
+        self.route_to(Adapter::OpenAiApi).await
+    }
+    pub(super) async fn route_to(
+        &self,
+        adapter: Adapter,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
         let (endpoint, provider, count) =
-            agent::fixture::proxy_provider(self.worker.work(), Adapter::OpenAiApi).await;
+            agent::fixture::proxy_provider(self.worker.work(), adapter).await;
         crate::controller_keys::worker_auth::https::proxy::fixture_route(
             &self.server,
             self.worker.work(),
@@ -26,7 +35,7 @@ impl Session {
         );
         (provider, count)
     }
-    async fn call(
+    pub(super) async fn call(
         &self,
         r: ProxyRequest,
     ) -> Result<ProxyReply, crate::controller_keys::worker_auth::https::client::ClientError> {

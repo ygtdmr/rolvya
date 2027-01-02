@@ -7,6 +7,7 @@ mod envelopes;
 mod github_intake;
 mod host_checks;
 mod migration;
+mod model_intake;
 #[cfg(feature = "offline-validation")]
 mod offline;
 mod offsite;

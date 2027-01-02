@@ -3127,6 +3127,7 @@ async fn historical_status_is_read_only_and_requires_current_session_authority()
     assert_eq!(f.s.a.count("budget_approvals").await, 1);
 }
 
+mod model;
 mod plan;
 pub(in crate::controller_keys::human_auth) mod providers;
 mod restore;
@@ -3264,6 +3265,34 @@ impl GitOwnerFixture {
             approved.push(draft);
         }
         approved
+    }
+    /// A real permit with a fresh password proof. Returns its identity.
+    pub(in crate::controller_keys) async fn permit_model_calls(
+        &self,
+        terms: crate::controller_keys::provider_accounts::permit::Terms,
+        now: i64,
+    ) -> String {
+        let f = &self.0;
+        f.s.a.advance(now - f.s.a.now());
+        let action = OwnerAction::model_permit(terms).unwrap();
+        let id = f.prepare(&action).await;
+        assert!(f.execute(&id, &action).await.is_err());
+        f.prove(&id).await;
+        f.execute(&id, &action).await.unwrap();
+        id.as_str().to_owned()
+    }
+    pub(in crate::controller_keys) async fn cancel_model_permit(&self, id: &str) {
+        let f = &self.0;
+        f.s.a
+            .auth
+            .cancel_model_permit(
+                &f.owner.handle,
+                &f.project,
+                id,
+                &f.ctx(&f.owner, Operation::Write, 1),
+            )
+            .await
+            .unwrap();
     }
     pub(in crate::controller_keys) async fn rotate_signing_record(
         &self,

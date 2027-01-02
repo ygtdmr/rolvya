@@ -13,7 +13,7 @@ impl SecretBroker {
     ) -> Result<crate::controller_keys::worker_auth::https::agent::api::ApiTransport, BrokerError>
     {
         permit
-            .current_in(c, &self.key, true)
+            .payable_in(c, &self.key)
             .await
             .map_err(|_| BrokerError::AttemptAuthority)?;
         let (scope, version) = permit
@@ -60,6 +60,44 @@ impl SecretBroker {
             .await
             .map_err(|_| BrokerError::AttemptAuthority)?;
         Ok(transport)
+    }
+    /// The key as a header for the free account check (ADR 0059). Only the live
+    /// verifier calls this. The use is recorded; the value is never logged.
+    pub(in crate::controller_keys) async fn consume_model_check(
+        &self,
+        c: &mut SqliteConnection,
+        scope: &RecordScope,
+        version: u64,
+        check: &str,
+    ) -> Result<reqwest::header::HeaderValue, BrokerError> {
+        let version = SecretVersion::new(version)?;
+        if scope.purpose.as_str() != model_intake::RECORD.1 {
+            return Err(BrokerError::Forbidden);
+        }
+        active(c, &scope.connection).await?;
+        if head(c, scope).await? != Some(version) {
+            return Err(BrokerError::StaleVersion);
+        }
+        let value = crypto::open(&self.key, &load(c, scope, version).await?)?;
+        let mut key = reqwest::header::HeaderValue::from_bytes(&value.0)
+            .map_err(|_| BrokerError::InvalidInput)?;
+        key.set_sensitive(true);
+        drop(value);
+        let request = AdminRequest {
+            actor: PrincipalId::new("trusted-model-check")
+                .map_err(|_| BrokerError::InvalidInput)?,
+            request_id: crate::RequestId::new(check).map_err(|_| BrokerError::InvalidInput)?,
+        };
+        self.audit(
+            c,
+            &request,
+            &scope.connection,
+            Some(scope),
+            BrokerAction::Use,
+            "accepted",
+        )
+        .await?;
+        Ok(key)
     }
     pub(super) async fn audit(
         &self,

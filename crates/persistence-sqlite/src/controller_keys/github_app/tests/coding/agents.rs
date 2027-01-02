@@ -249,14 +249,29 @@ impl Session {
         price: Option<crate::orchestration::coding::price::ModelPrice>,
         seconds: Option<u64>,
     ) -> Self {
-        let f = Fixture::new_coding_mode(if qualified {
+        let mode = if qualified {
             "agents-openai-fargate"
         } else if seconds.is_some_and(|n| n > 60) {
             "agents-openai-long"
         } else {
             "agents-openai"
-        })
-        .await;
+        };
+        Self::open_as(mode, maximum, proxy, expire_at_io, price, seconds).await
+    }
+    /// An account of the real price list, without any simulated price.
+    async fn open_permitted() -> Self {
+        Self::open_as(PERMIT, None, true, false, None, Some(60)).await
+    }
+    async fn open_as(
+        mode: &str,
+        maximum: Option<i64>,
+        proxy: bool,
+        expire_at_io: bool,
+        price: Option<crate::orchestration::coding::price::ModelPrice>,
+        seconds: Option<u64>,
+    ) -> Self {
+        let qualified = mode.ends_with("-fargate");
+        let f = Fixture::new_coding_mode(mode).await;
         let leases = f.coding_admit().await;
         let mut co = f
             .bootstrap
@@ -293,6 +308,7 @@ impl Session {
             Arc::new(f.policy.fixture_reuse(synthetic::Authority {
                 coding_agents: true,
                 fargate: qualified,
+                listed: (mode == PERMIT).then_some(LISTED_CENTS),
                 ..Default::default()
             })),
             f.clock.clone(),
@@ -303,6 +319,9 @@ impl Session {
         .await;
         if proxy {
             net.enable_proxy(&f.bootstrap).await;
+        }
+        if mode == PERMIT {
+            net.capabilities = synthetic::listed_caps();
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!(
@@ -335,7 +354,7 @@ impl Session {
         let worker =
             crate::controller_keys::worker_auth::https::coding_worker::CodingWorker::begin(
                 client,
-                synthetic::caps(),
+                net.capabilities.clone(),
                 f.clock.now().unwrap(),
             )
             .await
@@ -1009,8 +1028,11 @@ async fn coding_account_home_identity_rejects_account_attempt_and_credential_sub
 #[path = "proxy_tests.rs"]
 mod proxy_tests;
 
+#[path = "permit_tests.rs"]
+mod permit_tests;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn qualified_model_proxy_checks_real_scope_and_revocation_before_the_next_provider_effect() {
+async fn model_proxy_checks_its_started_worker_and_revocation_before_the_next_provider_effect() {
     let s = Session::open_mode(Some(0), true, false, true).await;
     let coding = super::fargate::prepare_coding(&s.f, &s.lease, true).await;
     let (endpoint, provider, count) =
@@ -1020,15 +1042,11 @@ async fn qualified_model_proxy_checks_real_scope_and_revocation_before_the_next_
         s.worker.work(),
         endpoint,
     );
-    let authority =
-        crate::controller_keys::worker_auth::https::proxy::fixture_require_qualification(
-            &s.server,
-            &s.f.bootstrap,
-            s.f.clock.clone(),
-            s.worker.work(),
-            &coding.adapter,
-        )
-        .await;
+    let authority = crate::controller_keys::worker_auth::https::proxy::fixture_require_worker(
+        &s.server,
+        s.worker.work(),
+        &coding.adapter,
+    );
     let before = s.f.store.financial_snapshot(&s.f.project).await.unwrap();
     let reply = s
         .worker
@@ -1044,7 +1062,6 @@ async fn qualified_model_proxy_checks_real_scope_and_revocation_before_the_next_
         .unwrap();
     assert!(reply.response.is_ok());
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    assert_eq!(s.f.count("provider_qualification_evidence").await, 9);
     let delivered = reply.response.unwrap();
     authority.revoke();
     assert!(

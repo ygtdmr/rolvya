@@ -241,6 +241,20 @@ impl ControllerService {
             HumanBrowserServer::install_github(&mut server, std::sync::Arc::new(github))
                 .map_err(|_| OperationError::Unavailable)?;
         }
+        if let Some(access) = &operator.config.model {
+            let registry = crate::controller_keys::provider_accounts::ProviderRegistry::open_live(
+                &operator.bootstrap,
+                access,
+            )
+            .await
+            .map_err(|_| OperationError::RecoveryRequired)?;
+            HumanBrowserServer::install_model(
+                &mut server,
+                access.clone(),
+                std::sync::Arc::new(registry),
+            )
+            .map_err(|_| OperationError::Unavailable)?;
+        }
         if let Some(archive) = operator.activity().await? {
             HumanBrowserServer::install_activity(&mut server, archive)
                 .map_err(|_| OperationError::Unavailable)?;

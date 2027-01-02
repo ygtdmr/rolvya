@@ -104,6 +104,9 @@ pub struct DeploymentConfig {
     /// Absent: this controller has no GitHub client.
     #[serde(default)]
     pub github: Option<crate::controller_keys::github_app::GitHubAccess>,
+    /// ADR 0059. Absent: this controller has no model account.
+    #[serde(default)]
+    pub model: Option<crate::controller_keys::provider_accounts::ModelAccess>,
     /// Absent: browsers connect directly and every forwarded header is refused.
     #[serde(default)]
     pub reverse_proxy: Option<ReverseProxy>,
@@ -181,6 +184,7 @@ impl DeploymentConfig {
                 || self.email.is_some()
                 || self.support_url.is_some()
                 || self.github.is_some()
+                || self.model.is_some()
                 || self.reverse_proxy.is_some()
                 || self.offsite_backup.is_some()
                 || self.worker_listener.is_some()
@@ -200,6 +204,9 @@ impl DeploymentConfig {
         }
         if let Some(github) = &self.github {
             github.validate().map_err(|_| invalid)?;
+        }
+        if let Some(model) = &self.model {
+            model.validate().map_err(|_| invalid)?;
         }
         if let Some(email) = &self.email {
             email.validate()?;

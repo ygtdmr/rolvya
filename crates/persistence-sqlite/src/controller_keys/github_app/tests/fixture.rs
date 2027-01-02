@@ -37,6 +37,9 @@ use std::{
 use tokio::task::JoinHandle;
 pub const NOW: i64 = synthetic::T + 50;
 const TRIAL: &str = "agents-trial-fargate";
+/// task-a uses a model of the real price list; only an Owner's permit pays its calls.
+pub const PERMIT: &str = "agents-permit";
+pub const LISTED_CENTS: i64 = 5;
 /// The only tool in the verifier image is a shell without other programs.
 fn trial_command(task: &str) -> Vec<String> {
     let (file, wanted) = match task {
@@ -733,7 +736,7 @@ impl Fixture {
                 };
                 if mode.starts_with("agents") {
                     t.execution.as_mut().unwrap().connection_ref = match (mode, t.id.as_str()) {
-                        ("agents-anthropic", "task-a") => "claude-a",
+                        ("agents-anthropic" | PERMIT, "task-a") => "claude-a",
                         ("agents-anthropic", _) => "claude-b",
                         ("agents-cross-api" | "agents-cross-api-fargate", "task-b") => "claude-a",
                         (_, "task-a") => "openai-api-a",
@@ -741,6 +744,9 @@ impl Fixture {
                         _ => "codex-c",
                     }
                     .into();
+                }
+                if mode == PERMIT && t.id.as_str() == "task-a" {
+                    t.execution.as_mut().unwrap().model = synthetic::LISTED_MODEL.into();
                 }
                 if mode == TRIAL || mode == "agents-openai-long" {
                     // A container needs longer to start than a simulated worker, and
@@ -767,6 +773,7 @@ impl Fixture {
         let authority = synthetic::Authority {
             fargate: mode == "fargate" || mode.ends_with("-fargate"),
             coding_agents: mode.starts_with("agents") || mode == "panel",
+            listed: (mode == PERMIT).then_some(LISTED_CENTS),
             ..Default::default()
         };
         let valid = rolvya_plan_validator::validate(&plan, &authority, Limits::default()).unwrap();

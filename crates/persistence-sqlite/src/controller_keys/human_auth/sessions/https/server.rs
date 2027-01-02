@@ -26,6 +26,7 @@ pub struct HumanBrowserServer {
     /// Provider registry for Owner verification requests; `None` keeps the
     /// verification route unavailable.
     pub(super) provider: Option<Arc<crate::controller_keys::provider_accounts::ProviderRegistry>>,
+    pub(super) model: Option<crate::controller_keys::provider_accounts::ModelAccess>,
     /// Receives signed GitHub deliveries; `None` means that the route does not exist.
     pub(super) github: Option<Arc<crate::controller_keys::github_app::GitHubRemote>>,
 }
@@ -101,6 +102,17 @@ impl HumanBrowserServer {
         Arc::get_mut(server).ok_or(AuthError::Unavailable)?.github = Some(github);
         Ok(())
     }
+    /// ADR 0059: the model account that the host configuration names, with its check.
+    pub(in crate::controller_keys) fn install_model(
+        server: &mut Arc<Self>,
+        access: crate::controller_keys::provider_accounts::ModelAccess,
+        registry: Arc<crate::controller_keys::provider_accounts::ProviderRegistry>,
+    ) -> Result<(), AuthError> {
+        let server = Arc::get_mut(server).ok_or(AuthError::Unavailable)?;
+        server.model = Some(access);
+        server.provider = Some(registry);
+        Ok(())
+    }
     /// Read and verification side of the configured activity archive.
     pub(in crate::controller_keys) fn install_activity(
         server: &mut Arc<Self>,
@@ -158,6 +170,7 @@ impl HumanBrowserServer {
             open_bodies: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             producers: Mutex::new(JoinSet::new()),
             provider: None,
+            model: None,
             github: None,
         }))
     }

@@ -25,7 +25,8 @@ pub(crate) struct Authority {
     key: std::sync::Arc<ControllerKey>,
     /// Set only from a runtime authority's explicit [`runtime::CodingExecution`].
     admission: bool,
-    /// Reviewed prices for model calls. No production path installs them yet.
+    /// Prices of a simulated call. Otherwise they come from the Owner's permit.
+    #[cfg(test)]
     model_price: Option<price::ModelPrice>,
     #[cfg(test)]
     agent_maximum: Option<i64>,
@@ -81,6 +82,7 @@ impl SyntheticCoordinator {
         self.coding = Some(Authority {
             key: key.into(),
             admission: false,
+            #[cfg(test)]
             model_price: None,
             #[cfg(test)]
             agent_maximum: None,

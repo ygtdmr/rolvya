@@ -19,7 +19,7 @@ mod store;
 mod task_loader;
 #[cfg(test)]
 pub(in crate::controller_keys) use qualification::FixtureModelAuthority;
-pub(in crate::controller_keys) use qualification::require_model_operation_in;
+pub(in crate::controller_keys) use qualification::require_model_worker_in;
 pub mod verifier;
 use super::{AwsIdentityError as E, store::AccountRecord, *};
 use crate::BeginImmediate as _;

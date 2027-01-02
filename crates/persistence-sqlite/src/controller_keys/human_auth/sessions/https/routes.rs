@@ -335,6 +335,14 @@ impl HumanBrowserServer {
             }
             Some("activity-storage") if post => Some(OwnerCommand::Storage(decode(&body)?)),
             Some("restore-release") if post => Some(OwnerCommand::Restore(decode(&body)?)),
+            Some("model-access/permit") if post => Some(OwnerCommand::Model(decode(&body)?)),
+            _ => None,
+        };
+        use super::model::ModelCommand;
+        let mut model_command = match project_resource {
+            Some("model-access/prepare") if post => Some(ModelCommand::Prepare(decode(&body)?)),
+            Some("model-access/check") if post => Some(ModelCommand::Check(decode(&body)?)),
+            Some("model-access/cancel") if post => Some(ModelCommand::Cancel(decode(&body)?)),
             _ => None,
         };
         let mut storage_prepare = if project_resource == Some("activity-storage/prepare") && post {
@@ -425,6 +433,7 @@ impl HumanBrowserServer {
             "/api/control/v1/auth/project-binding" => Operation::Write,
             "/api/control/v1/projects" if method == axum::http::Method::POST => Operation::Write,
             _ if budget_command.is_some()
+                || model_command.is_some()
                 || plan_draft.is_some()
                 || conversation_archive.is_some()
                 || conversation_delete.is_some()
@@ -845,6 +854,11 @@ impl HumanBrowserServer {
                             .budget_command(handle, &p, command, context, &client)
                             .await;
                     }
+                    Some(OwnerCommand::Model(command)) if kind == "model-access/permit" => {
+                        return self
+                            .budget_command(handle, &p, command, context, &client)
+                            .await;
+                    }
                     Some(OwnerCommand::Restore(command)) if kind == "restore-release" => {
                         return self
                             .budget_command(handle, &p, command, context, &client)
@@ -852,6 +866,12 @@ impl HumanBrowserServer {
                     }
                     Some(_) => return Err(AuthError::InvalidInput),
                     None => {}
+                }
+                if let Some(command) = model_command.take() {
+                    return self.model_command(handle, &p, command, context).await;
+                }
+                if kind == "model-access" {
+                    return self.model_setup(handle, &p, context).await;
                 }
                 if kind == "activity-storage/prepare" {
                     let input = storage_prepare.take().ok_or(AuthError::InvalidInput)?;
@@ -929,6 +949,7 @@ impl HumanBrowserServer {
                     ),
                     ("activity-storage/", PanelActionKind::ActivityStorage),
                     ("restore-release/", PanelActionKind::RestoreRelease),
+                    ("model-access/permit/", PanelActionKind::ModelPermit),
                 ] {
                     if let Some(id) = kind.strip_prefix(prefix) {
                         return self.budget_status(handle, &p, id, context, action).await;
@@ -1028,6 +1049,7 @@ enum OwnerCommand {
     Repository(super::budget::Command<super::repository::RepositoryProposal>),
     Storage(super::budget::Command<super::activity::StorageProposal>),
     Restore(super::budget::Command<super::restore::ReleaseProposal>),
+    Model(super::budget::Command<super::model::PermitProposal>),
 }
 impl OwnerCommand {
     fn transport(&self) -> Option<TransportOperation> {
@@ -1039,6 +1061,7 @@ impl OwnerCommand {
             Self::Repository(c) => c.transport(),
             Self::Storage(c) => c.transport(),
             Self::Restore(c) => c.transport(),
+            Self::Model(c) => c.transport(),
         }
     }
 }
