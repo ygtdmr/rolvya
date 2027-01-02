@@ -40,6 +40,9 @@ impl Workspace {
         }
         String::from_utf8(b.clone()).map_err(|_| AgentError::ToolDenied)
     }
+    pub fn exists(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
     pub fn write(&mut self, path: &str, content: &str) -> Result<(), AgentError> {
         let mut next = self.files.clone();
         next.insert(path.into(), content.as_bytes().to_vec());

@@ -1,6 +1,6 @@
 # ADR 0059 — An Owner's permit pays for model calls
 
-Status: **Approved** by the Owner on 2027-01-02; implemented and tested against a simulated provider only. No real model has been called, and starting workers stays closed in production.
+Status: **Approved** by the Owner on 2027-01-02, merged with PR #140; implemented and tested against a simulated provider only. No real model has been called, and starting workers stays closed in production.
 Date: 2027-01-02
 Owner instruction: Shown the rules, the alternatives and the remaining risk below, the Owner accepted that a project Owner permits paid model calls in the panel with the password entered again.
 

@@ -9,6 +9,8 @@ pub(in crate::controller_keys) struct ApiTransport {
     adapter: Adapter,
     work: Digest,
     scope: crate::controller_keys::provider_accounts::CodingModelBinding,
+    #[cfg(test)]
+    watch: Option<super::fixture::Seen>,
 }
 impl ApiTransport {
     /// Filter public model fields and reject reflected credentials before the
@@ -86,6 +88,8 @@ impl ApiTransport {
             adapter,
             work: work.identity.clone(),
             scope,
+            #[cfg(test)]
+            watch: None,
         })
     }
     fn client_builder(tls: std::sync::Arc<rustls::ClientConfig>) -> reqwest::ClientBuilder {
@@ -162,6 +166,10 @@ impl ApiTransport {
             }
             out.extend_from_slice(&chunk);
         }
+        #[cfg(test)]
+        if let Some(seen) = &self.watch {
+            seen.note(status, &out, &self.credential);
+        }
         if status != 200 {
             let error = serde_json::from_slice(&out).unwrap_or(Value::Null);
             return Err(match status {
@@ -174,6 +182,10 @@ impl ApiTransport {
             });
         }
         Ok(out)
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_watch(&mut self, seen: super::fixture::Seen) {
+        self.watch = Some(seen);
     }
     #[cfg(test)]
     pub(crate) fn fixture_route(
@@ -466,13 +478,15 @@ impl Conversation {
                     } else {
                         item["input"].clone()
                     };
-                    let result = tool(
+                    let (result, failed) = tool(
                         item["name"].as_str().ok_or(AgentError::ToolDenied)?,
                         args,
                         workspace,
                     )?;
                     results.push(if self.adapter == Adapter::OpenAiApi {
                         json!({"type":"function_call_output","call_id":id,"output":result})
+                    } else if failed {
+                        json!({"type":"tool_result","tool_use_id":id,"content":result,"is_error":true})
                     } else {
                         json!({"type":"tool_result","tool_use_id":id,"content":result})
                     });
@@ -556,21 +570,34 @@ struct Write {
     path: String,
     content: String,
 }
-fn tool(name: &str, args: Value, w: &mut Workspace) -> Result<String, AgentError> {
+const UNREADABLE: &str =
+    "error: not read; only existing text files in the allowed paths can be read";
+const MISSING: &str = "error: not deleted; no such file in the allowed paths";
+/// The result, and whether it tells the model about a mistake. Reading what it may not
+/// read or deleting what does not exist has no effect, so the model may correct itself.
+/// Every other denied operation ends the attempt.
+fn tool(name: &str, args: Value, w: &mut Workspace) -> Result<(String, bool), AgentError> {
     match name {
         "read_file" => {
             let a: Read = serde_json::from_value(args).map_err(|_| AgentError::ToolDenied)?;
-            w.read(&a.path)
+            match w.read(&a.path) {
+                Ok(text) => Ok((text, false)),
+                Err(AgentError::ToolDenied) => Ok((UNREADABLE.into(), true)),
+                Err(e) => Err(e),
+            }
         }
         "write_file" => {
             let a: Write = serde_json::from_value(args).map_err(|_| AgentError::ToolDenied)?;
             w.write(&a.path, &a.content)?;
-            Ok("updated".into())
+            Ok(("updated".into(), false))
         }
         "delete_file" => {
             let a: Read = serde_json::from_value(args).map_err(|_| AgentError::ToolDenied)?;
+            if !w.exists(&a.path) {
+                return Ok((MISSING.into(), true));
+            }
             w.delete(&a.path)?;
-            Ok("deleted".into())
+            Ok(("deleted".into(), false))
         }
         _ => Err(AgentError::ToolDenied),
     }
@@ -799,6 +826,30 @@ mod tests {
             let turn = c.accept(&serde_json::to_vec(&v).unwrap(), &mut w).unwrap();
             assert!(turn.terminal);
             assert_eq!(turn.usage, Usage::default());
+        }
+    }
+    #[test]
+    fn a_useless_read_or_delete_is_answered_without_content_and_changes_nothing() {
+        for adapter in [Adapter::OpenAiApi, Adapter::AnthropicApi] {
+            for (name, path) in [
+                ("read_file", "src/missing.rs"),
+                ("read_file", "../outside"),
+                ("delete_file", "src/missing.rs"),
+            ] {
+                let (mut c, mut w) = (conversation(adapter), workspace());
+                let raw = response(adapter, name, json!({"path":path}), "a").to_string();
+                assert!(!c.accept(raw.as_bytes(), &mut w).unwrap().terminal);
+                assert!(w.changes().unwrap().is_empty());
+                let request = c.request(8192).unwrap();
+                let messages = request["messages"].as_array();
+                let items = messages.or(request["input"].as_array()).unwrap();
+                let last = items.last().unwrap().to_string();
+                assert!(last.contains("error: not "), "{last}");
+                assert_eq!(
+                    last.contains("\"is_error\":true"),
+                    adapter == Adapter::AnthropicApi
+                );
+            }
         }
     }
     #[test]

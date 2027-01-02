@@ -40,6 +40,18 @@ const TRIAL: &str = "agents-trial-fargate";
 /// task-a uses a model of the real price list; only an Owner's permit pays its calls.
 pub const PERMIT: &str = "agents-permit";
 pub const LISTED_CENTS: i64 = 5;
+/// Both tasks use that model and can be solved by a real one.
+pub const MODEL_TRIAL: &str = "agents-model-trial";
+/// One cent for each of the eight calls that a task may make.
+pub const TRIAL_CENTS: i64 = 8;
+/// What is reserved for the calls of a task with a listed model.
+pub fn listed(mode: &str) -> Option<i64> {
+    match mode {
+        PERMIT => Some(LISTED_CENTS),
+        MODEL_TRIAL => Some(TRIAL_CENTS),
+        _ => None,
+    }
+}
 /// The only tool in the verifier image is a shell without other programs.
 fn trial_command(task: &str) -> Vec<String> {
     let (file, wanted) = match task {
@@ -568,7 +580,7 @@ pub struct Live {
 }
 impl Fixture {
     pub async fn new_live(live: Live) -> Self {
-        Self::new_with(false, false, false, "", Some(live), synthetic::T).await
+        Self::new_with(false, false, false, "", Some(live), synthetic::T, None).await
     }
     pub async fn new() -> Self {
         Self::new_kind(false, false, false, "").await
@@ -589,14 +601,18 @@ impl Fixture {
         Self::new_kind(true, false, true, mode).await
     }
     async fn new_kind(coding: bool, overlap: bool, execution: bool, mode: &str) -> Self {
-        Self::new_with(coding, overlap, execution, mode, None, synthetic::T).await
+        Self::new_with(coding, overlap, execution, mode, None, synthetic::T, None).await
     }
     /// Two coding tasks at the real time, with commands that the verifier image can run.
     /// The scripted model solves task-a and gives a wrong answer for task-b.
     pub async fn new_trial() -> Self {
         // Everything synthetic happens in the minute before the trial.
         let start = SystemClock.now().unwrap() - 60;
-        Self::new_with(true, false, true, TRIAL, None, start).await
+        Self::new_with(true, false, true, TRIAL, None, start, None).await
+    }
+    /// Two small tasks for a model of the price list, with this key for its account.
+    pub async fn new_model_trial(key: Option<&[u8]>) -> Self {
+        Self::new_with(true, false, true, MODEL_TRIAL, None, synthetic::T, key).await
     }
     async fn new_with(
         coding: bool,
@@ -605,6 +621,7 @@ impl Fixture {
         mode: &str,
         live: Option<Live>,
         start: i64,
+        model_key: Option<&[u8]>,
     ) -> Self {
         let root = tempfile::tempdir_in("/workspace/scratch")
             .or_else(|_| tempfile::tempdir())
@@ -708,6 +725,8 @@ impl Fixture {
                         identity: "private-synthetic-verification-policy".into(),
                         commands: if mode == TRIAL {
                             vec![trial_command(t.id.as_str())]
+                        } else if mode == MODEL_TRIAL {
+                            vec![super::coding::model_command(t.id.as_str())]
                         } else if execution {
                             vec![{
                                 let mut c =
@@ -736,7 +755,7 @@ impl Fixture {
                 };
                 if mode.starts_with("agents") {
                     t.execution.as_mut().unwrap().connection_ref = match (mode, t.id.as_str()) {
-                        ("agents-anthropic" | PERMIT, "task-a") => "claude-a",
+                        ("agents-anthropic" | PERMIT, "task-a") | (MODEL_TRIAL, _) => "claude-a",
                         ("agents-anthropic", _) => "claude-b",
                         ("agents-cross-api" | "agents-cross-api-fargate", "task-b") => "claude-a",
                         (_, "task-a") => "openai-api-a",
@@ -745,10 +764,13 @@ impl Fixture {
                     }
                     .into();
                 }
-                if mode == PERMIT && t.id.as_str() == "task-a" {
+                if mode == MODEL_TRIAL || mode == PERMIT && t.id.as_str() == "task-a" {
                     t.execution.as_mut().unwrap().model = synthetic::LISTED_MODEL.into();
                 }
-                if mode == TRIAL || mode == "agents-openai-long" {
+                if mode == MODEL_TRIAL {
+                    (t.goal, t.instructions) = super::coding::model_goal(t.id.as_str());
+                }
+                if [TRIAL, MODEL_TRIAL, "agents-openai-long"].contains(&mode) {
                     // A container needs longer to start than a simulated worker, and
                     // one model call can outlast the usual 60 seconds.
                     t.execution.as_mut().unwrap().resources.timeout_seconds = 600;
@@ -773,7 +795,7 @@ impl Fixture {
         let authority = synthetic::Authority {
             fargate: mode == "fargate" || mode.ends_with("-fargate"),
             coding_agents: mode.starts_with("agents") || mode == "panel",
-            listed: (mode == PERMIT).then_some(LISTED_CENTS),
+            listed: listed(mode),
             ..Default::default()
         };
         let valid = rolvya_plan_validator::validate(&plan, &authority, Limits::default()).unwrap();
@@ -816,7 +838,7 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let registry = provider_accounts::fixture_registry_for(
+        let registry = provider_accounts::fixture_registry_keyed(
             &bootstrap,
             start,
             if mode == "fargate" || mode.ends_with("-fargate") {
@@ -825,6 +847,7 @@ impl Fixture {
                 "synthetic"
             },
             "synthetic-account",
+            model_key,
         )
         .await;
         let policy = registry.policy(authority);

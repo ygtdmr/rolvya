@@ -270,8 +270,19 @@ impl Session {
         price: Option<crate::orchestration::coding::price::ModelPrice>,
         seconds: Option<u64>,
     ) -> Self {
-        let qualified = mode.ends_with("-fargate");
         let f = Fixture::new_coding_mode(mode).await;
+        Self::begin(f, (mode, 0), maximum, (proxy, expire_at_io), price, seconds).await
+    }
+    /// The worker of this task, after its accepted lease.
+    async fn begin(
+        f: Fixture,
+        (mode, task): (&str, usize),
+        maximum: Option<i64>,
+        (proxy, expire_at_io): (bool, bool),
+        price: Option<crate::orchestration::coding::price::ModelPrice>,
+        seconds: Option<u64>,
+    ) -> Self {
+        let qualified = mode.ends_with("-fargate");
         let leases = f.coding_admit().await;
         let mut co = f
             .bootstrap
@@ -308,7 +319,7 @@ impl Session {
             Arc::new(f.policy.fixture_reuse(synthetic::Authority {
                 coding_agents: true,
                 fargate: qualified,
-                listed: (mode == PERMIT).then_some(LISTED_CENTS),
+                listed: listed(mode),
                 ..Default::default()
             })),
             f.clock.clone(),
@@ -320,7 +331,7 @@ impl Session {
         if proxy {
             net.enable_proxy(&f.bootstrap).await;
         }
-        if mode == PERMIT {
+        if listed(mode).is_some() {
             net.capabilities = synthetic::listed_caps();
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -338,7 +349,7 @@ impl Session {
                 .await
                 .unwrap()
         });
-        let config = net.bootstrap(&leases[0]).await;
+        let config = net.bootstrap(&leases[task]).await;
         let mut client = CodingNetwork::worker(&url, net.ca.clone());
         let binding = serde_json::from_value(config["binding"].clone()).unwrap();
         client
@@ -364,7 +375,7 @@ impl Session {
             ca: net.ca.clone(),
             server: net.server.clone(),
             f,
-            lease: leases[0].clone(),
+            lease: leases[task].clone(),
             worker,
             stop,
             serving,
@@ -1030,6 +1041,10 @@ mod proxy_tests;
 
 #[path = "permit_tests.rs"]
 mod permit_tests;
+
+#[path = "model_trial.rs"]
+mod model_trial;
+pub(in crate::controller_keys::github_app::tests) use model_trial::{model_command, model_goal};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn model_proxy_checks_its_started_worker_and_revocation_before_the_next_provider_effect() {

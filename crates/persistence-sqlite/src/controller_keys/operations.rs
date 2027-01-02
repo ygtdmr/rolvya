@@ -34,6 +34,8 @@ pub use config::{
 };
 pub use github_intake::{GitHubAppIntake, GitHubAppReferences, StoredVersions};
 pub use host_checks::{DirectoryCheck, SqliteCheck, StorageCheck, TlsCheck, WorkerTlsCheck};
+#[cfg(test)]
+pub(in crate::controller_keys) use model_intake::api_key;
 pub use model_intake::{ModelKeyIntake, ModelKeyReference};
 pub use offsite::{OffsiteConfig, OffsitePoint, OffsiteReceipt};
 pub use operator::{EnrollmentSpec, HostOperator, OperatorRequest, SignedEnrollment};

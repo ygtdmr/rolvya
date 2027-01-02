@@ -73,7 +73,7 @@ Without a `model` section in the controller configuration there is no model acco
 
 `account` is your own name for it: up to 40 lower-case letters, digits and hyphens. Use another name for another account; the key of each account is stored separately.
 
-Before you store a key, create it at the provider for this purpose only and set a low spending limit there. That limit is the only protection if somebody takes over this host. Use an ordinary API key; admin keys are refused.
+Before you store a key, create it at the provider for this purpose only and set a low spending limit there. That limit is the only protection if somebody takes over this host. Use an ordinary API key whose scope is one workspace; a key for the whole organization needs an additional header that the controller does not send. Admin keys are refused.
 
 `model-key-intake CONFIG` stores the key encrypted for one existing project. It contacts nobody and permits nothing. Put the key on one line in a file that belongs to the service identity, with mode 0600 in a directory with mode 0700 outside every controller directory, as for the [GitHub App](#github-app-credentials). Then give the command strict JSON on stdin:
 

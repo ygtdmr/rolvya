@@ -252,6 +252,23 @@ impl ModelCheck {
         Ok(())
     }
 }
+/// The request of the check alone, for the trial.
+#[cfg(test)]
+pub(in crate::controller_keys) async fn fixture_model_check(
+    key: &[u8],
+    model: &str,
+    local: Option<&crate::controller_keys::worker_auth::https::agent::fixture::ProviderEndpoint>,
+) -> Result<(), RegistryError> {
+    let client = match local {
+        None => ModelCheck::client()?,
+        Some(e) => ModelCheck::builder(e.tls()).resolve("api.anthropic.com", e.address),
+    };
+    let client = client.build().map_err(|_| RegistryError::Unavailable)?;
+    let mut key =
+        reqwest::header::HeaderValue::from_bytes(key).map_err(|_| RegistryError::InvalidInput)?;
+    key.set_sensitive(true);
+    ModelCheck::model(client, key, model.into()).await
+}
 impl EntitlementVerifier for ModelCheck {
     fn verify<'a>(&'a self, c: &'a VerificationCheck<'a>) -> VerificationFuture<'a> {
         Box::pin(async move {

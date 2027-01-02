@@ -15,7 +15,7 @@ fn terms(amount: i64) -> Terms {
     }
 }
 impl Session {
-    async fn grant(&self, amount: i64) -> String {
+    pub(super) async fn grant(&self, amount: i64) -> String {
         self.f
             .owner
             .permit_model_calls(terms(amount), self.f.clock.now().unwrap())

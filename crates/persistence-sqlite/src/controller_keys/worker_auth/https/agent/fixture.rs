@@ -113,6 +113,39 @@ fn main(){
         (dir,bin)
     }).1.clone()
 }
+/// What a provider answered, without any text of the model: enough to explain a failed
+/// trial. Only a trial installs it.
+#[derive(Clone, Default)]
+pub(in crate::controller_keys) struct Seen(Arc<std::sync::Mutex<Vec<Value>>>);
+impl Seen {
+    pub(super) fn note(&self, status: u16, raw: &[u8], key: &str) {
+        let v: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
+        let blocks: Vec<_> = v["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|b| json!([b["type"], b["name"], b["input"]["path"]]))
+            .collect();
+        let message: String = v["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(300)
+            .collect();
+        let note = json!({"status":status,"model":v["model"],"stop":v["stop_reason"],
+            "blocks":blocks,"usage":v["usage"],"error":v["error"]["type"],"message":message});
+        // An answer that repeats the key is refused later; it is not shown either.
+        let note = if note.to_string().contains(key) {
+            json!({"status":status,"error":"repeats the key"})
+        } else {
+            note
+        };
+        self.0.lock().unwrap().push(note);
+    }
+    pub(in crate::controller_keys) fn all(&self) -> Vec<Value> {
+        self.0.lock().unwrap().clone()
+    }
+}
 #[derive(Clone)]
 struct ApiFixture {
     adapter: Adapter,
