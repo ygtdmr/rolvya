@@ -390,6 +390,7 @@ async fn coding_work_end_to_end_qualified(
         co,
     )
     .await;
+    let mut guards = Vec::new();
     let mut provider_tasks = Vec::new();
     let mut qualified_coding = std::collections::BTreeMap::new();
     if qualified {
@@ -429,14 +430,13 @@ async fn coding_work_end_to_end_qualified(
                 endpoint,
             );
             if qualified {
-                crate::controller_keys::worker_auth::https::proxy::fixture_require_qualification(
-                    &net.server,
-                    &f.bootstrap,
-                    f.clock.clone(),
-                    &work,
-                    &qualified_coding[lease.attempt_id.as_str()].adapter,
-                )
-                .await;
+                guards.push(
+                    crate::controller_keys::worker_auth::https::proxy::fixture_require_worker(
+                        &net.server,
+                        &work,
+                        &qualified_coding[lease.attempt_id.as_str()].adapter,
+                    ),
+                );
             }
             provider_tasks.push(task);
         }
@@ -493,10 +493,10 @@ async fn coding_work_end_to_end_qualified(
         assert_eq!(accounts.len(), 2);
     }
     if qualified {
-        let count:i64=sqlx::query_scalar("SELECT count(*) FROM provider_qualification_evidence WHERE json_extract(record,'$.statement.scope.operation')='model_call'").fetch_one(&f.store.pool).await.unwrap();
+        assert_eq!(guards.len(), 2);
         assert!(
-            count >= 18,
-            "both API workers must exercise the new qualification guard"
+            guards.iter().all(|g| g.passed() > 0),
+            "both API workers must pass the check of their own launch"
         );
     }
     assert_eq!(f.count("task_acceptances").await, 0);

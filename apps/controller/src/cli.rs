@@ -415,6 +415,17 @@ pub(crate) async fn run(profile: Profile) -> Result<(), OperationError> {
             );
             Ok(())
         }
+        // ADR 0059: stores the API key of the configured model account. It permits no call.
+        ("model-key-intake", 2) if profile == Profile::Production => {
+            let body: ModelKeyIntake = serde_json::from_slice(&input(4096)?)
+                .map_err(|_| OperationError::InvalidConfiguration)?;
+            println!(
+                "{}",
+                serde_json::to_string(&op.model_key_intake(&body).await?)
+                    .map_err(|_| OperationError::Integrity)?
+            );
+            Ok(())
+        }
         // PROD-04: one read-only GitHub check; needs the `github` configuration section.
         ("github-inspect", 2) if profile == Profile::Production => {
             let body: ProjectInput = serde_json::from_slice(&input(4096)?)

@@ -13,7 +13,7 @@ mod exposure;
 mod store;
 pub use configuration::*;
 pub use exposure::*;
-#[cfg(any(test, feature = "offline-validation"))]
+#[cfg(feature = "offline-validation")]
 pub(in crate::controller_keys) use store::SimulationAuthority;
 pub(crate) use store::panel_summary;
 pub use store::{QualificationReport, QualificationStore, QualificationSummary};
@@ -82,13 +82,6 @@ pub(crate) fn launch_exposure_commitment(
 ) -> Result<String, E> {
     digest("rolvya/qualified-exposure/v1", &(e, m, event, bootstrap))
 }
-pub(crate) fn model_execution_commitment(
-    w: &crate::orchestration::coding::work::CodingWork,
-    operation: &rolvya_domain::worker::Digest,
-) -> Result<String, E> {
-    digest("rolvya/qualified-model-call/v1", &(w, operation))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Domain {
@@ -127,7 +120,6 @@ pub enum OperationClass {
     Inspection,
     CodingLaunch,
     VerifierLaunch,
-    ModelCall,
 }
 /// Untrusted input until compared with current controller state. This type has
 /// no dispatch methods and cannot construct an execution authority.

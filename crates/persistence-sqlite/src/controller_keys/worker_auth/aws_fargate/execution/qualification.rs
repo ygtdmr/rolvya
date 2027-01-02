@@ -97,12 +97,13 @@ impl FargateExecution {
     }
 }
 
-pub(in crate::controller_keys) async fn require_model_operation_in(
+/// The worker of this call is the one that was started for this work, on
+/// infrastructure that the Owner still approves. Whether the call may be paid is the
+/// permit's decision (ADR 0059); starting the worker needed its own evidence.
+pub(in crate::controller_keys) async fn require_model_worker_in(
     c: &mut SqliteConnection,
-    store: crate::PlanStore,
     key: &crate::controller_keys::ControllerKey,
     w: &crate::orchestration::coding::work::CodingWork,
-    operation: &rolvya_domain::worker::Digest,
     now: i64,
     #[cfg(test)] simulation: Option<&FixtureModelAuthority>,
 ) -> Result<(), E> {
@@ -124,33 +125,19 @@ pub(in crate::controller_keys) async fn require_model_operation_in(
     {
         return Err(E::Revoked);
     }
-    let credential_version = {
-        #[cfg(test)]
-        if let Some(f) = simulation {
-            if f.expected_work != w.identity || !f.enabled.load(std::sync::atomic::Ordering::SeqCst)
-            {
-                return Err(E::Revoked);
-            }
-            let account = f
-                .identity
-                .account(c, &w.binding.task.plan.project_id, &r.account_ref)
-                .await?;
-            if account.version != r.account_version
-                || !account.workload.approves(&r.workload)
-                || account.revoked
-                || now >= account.valid_until
-            {
-                return Err(E::Revoked);
-            }
-            account.credential.version
-        } else {
-            current_model_infrastructure(c, key, w, &r, now).await?
+    #[cfg(test)]
+    let simulated = match simulation {
+        Some(f) => {
+            f.current(c, w, &r, now).await?;
+            true
         }
-        #[cfg(not(test))]
-        {
-            current_model_infrastructure(c, key, w, &r, now).await?
-        }
+        None => false,
     };
+    #[cfg(not(test))]
+    let simulated = false;
+    if !simulated {
+        current_model_infrastructure(c, key, w, &r, now).await?;
+    }
     let m = crate::controller_keys::provider_accounts::coding_model_binding(
         c,
         key,
@@ -162,52 +149,7 @@ pub(in crate::controller_keys) async fn require_model_operation_in(
     if w.model_account.as_ref() != Some(&m) {
         return Err(E::Revoked);
     }
-    let budget = crate::finance::snapshot(c, &w.binding.task.plan.project_id)
-        .await
-        .map_err(|_| E::FinancialRisk)?;
-    let scope = QualificationScope {
-        installation: r.installation.clone(),
-        project: w.binding.task.plan.project_id.clone(),
-        infrastructure_account: r.account_ref.as_str().into(),
-        partition: r.workload.cluster.partition(),
-        region: r.workload.cluster.region().into(),
-        aws_account: r.workload.cluster.account(),
-        task_definition: r.workload.task_definition.clone(),
-        image_digest: r.workload.image_digest.clone(),
-        infrastructure_version: i64::try_from(r.account_version).map_err(|_| E::Integrity)?,
-        infrastructure_credential_version: credential_version,
-        configuration_sha256: "0".repeat(64),
-        workload_sha256: q::workload_commitment(&r.workload).map_err(|_| E::Integrity)?,
-        execution_sha256: q::model_execution_commitment(w, operation).map_err(|_| E::Integrity)?,
-        exposure_sha256: q::launch_exposure_commitment(
-            &r.exposure,
-            &r.maximum,
-            r.financial_event,
-            &r.bootstrap,
-        )
-        .map_err(|_| E::Integrity)?,
-        connection: m.connection,
-        connection_version: m.connection_version,
-        grant_version: m.grant_version,
-        credential_version: m.credential_version,
-        financial_revision: budget.version,
-        operation: OperationClass::ModelCall,
-        operation_id: operation.as_str().into(),
-        attempt: w.binding.attempt_id.as_str().into(),
-        epoch: w.binding.epoch,
-    };
-    #[cfg(test)]
-    if let Some(f) = simulation {
-        return f
-            .authority
-            .qualify_and_require_in(c, &scope, now)
-            .await
-            .map_err(|_| E::QualificationRequired);
-    }
-    QualificationStore::borrowed(store, key)
-        .require_operation_in(c, &scope, now)
-        .await
-        .map_err(|_| E::QualificationRequired)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -252,7 +194,7 @@ async fn current_model_infrastructure(
     w: &crate::orchestration::coding::work::CodingWork,
     r: &LaunchRequest,
     now: i64,
-) -> Result<i64, E> {
+) -> Result<(), E> {
     let consent = super::super::consent::current(
         c,
         key,
@@ -267,29 +209,58 @@ async fn current_model_infrastructure(
         return Err(E::Revoked);
     }
     super::super::trusted::load_check(c, key, &consent, now).await?;
-    Ok(consent.enrollment.credential.version)
+    Ok(())
 }
 #[cfg(test)]
 pub(in crate::controller_keys) struct FixtureModelAuthority {
     expected_work: rolvya_domain::worker::Digest,
     identity: std::sync::Arc<FargateIdentity>,
-    authority: q::SimulationAuthority,
     enabled: std::sync::atomic::AtomicBool,
+    passed: std::sync::atomic::AtomicUsize,
 }
 #[cfg(test)]
 impl FixtureModelAuthority {
-    pub(in crate::controller_keys) async fn new(
-        b: &ControllerBootstrap,
-        clock: std::sync::Arc<dyn Clock>,
+    pub(in crate::controller_keys) fn new(
         w: &crate::orchestration::coding::work::CodingWork,
         execution: &FargateExecution,
     ) -> Self {
         Self {
             expected_work: w.identity.clone(),
             identity: execution.identity.clone(),
-            authority: q::SimulationAuthority::open(b, clock).await.unwrap(),
             enabled: std::sync::atomic::AtomicBool::new(true),
+            passed: Default::default(),
         }
+    }
+    async fn current(
+        &self,
+        c: &mut SqliteConnection,
+        w: &crate::orchestration::coding::work::CodingWork,
+        r: &LaunchRequest,
+        now: i64,
+    ) -> Result<(), E> {
+        if self.expected_work != w.identity
+            || !self.enabled.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(E::Revoked);
+        }
+        let account = self
+            .identity
+            .account(c, &w.binding.task.plan.project_id, &r.account_ref)
+            .await?;
+        if account.version != r.account_version
+            || !account.workload.approves(&r.workload)
+            || account.revoked
+            || now >= account.valid_until
+        {
+            return Err(E::Revoked);
+        }
+        self.passed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    /// How often this worker passed the check.
+    pub(in crate::controller_keys) fn passed(&self) -> usize {
+        self.passed.load(std::sync::atomic::Ordering::SeqCst)
     }
     pub(in crate::controller_keys) fn revoke(&self) {
         self.enabled

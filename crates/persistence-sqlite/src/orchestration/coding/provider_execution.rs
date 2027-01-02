@@ -3,6 +3,7 @@
 use super::price::{CallSize, MAX_OUTPUT_TOKENS};
 use super::store::{decode, same};
 use super::*;
+use crate::controller_keys::provider_accounts::permit;
 use crate::controller_keys::worker_auth::https::agent::{
     Adapter, AgentOperation, ExecutionEvidence, MODEL_CALL_SECONDS, StepReceipt,
 };
@@ -78,14 +79,9 @@ impl SyntheticCoordinator {
         bounds: Option<ProxyBounds>,
     ) -> Result<StepReceipt, OrchestrationError> {
         let w = self.coding_agent_work_in(c, l, now).await?;
-        // No current production provider permits remote consumption with verified
-        // isolation AND independently enforceable cost bounds. Private fixtures
-        // exercise this implementation; no request object can enable it.
-        let authority = self.coding_authority()?;
-        let terms = authority.model_price.is_some();
-        #[cfg(test)]
-        let terms = terms || authority.agent_maximum.is_some();
-        if !terms {
+        // Only the controller's own call can be paid for: it alone knows the request
+        // and holds the key. A worker's report of a call is never an authority.
+        if bounds.is_none() && !self.simulated_price()? {
             return Err(OrchestrationError::VerificationUnavailable);
         }
         let proxy_expiry = bounds.map(|b| b.expires_at);
@@ -184,15 +180,32 @@ impl SyntheticCoordinator {
                             .and_then(|e| e.usage.output_tokens)
                             .unwrap_or(MAX_OUTPUT_TOKENS.into());
                     }
-                    call.maximum = self.call_maximum(
-                        &w,
-                        bounds.map(|b| CallSize {
-                            request_bytes: b.request_bytes,
-                            earlier_output,
-                        }),
-                        admitted.permit.maximum.ai_api.currency(),
-                        now,
-                    )?;
+                    let size = bounds.map(|b| CallSize {
+                        request_bytes: b.request_bytes,
+                        earlier_output,
+                    });
+                    let currency = admitted.permit.maximum.ai_api.currency();
+                    let permit = if self.simulated_price()? {
+                        None
+                    } else {
+                        Some(
+                            permit::for_work(c, &self.coding_authority()?.key, &w, now)
+                                .await
+                                .map_err(|_| OrchestrationError::VerificationUnavailable)?,
+                        )
+                    };
+                    call.maximum = match &permit {
+                        Some(permit) => permit.maximum(
+                            &w,
+                            size.ok_or(OrchestrationError::VerificationUnavailable)?,
+                            currency,
+                            now,
+                        )?,
+                        None => self.simulated_maximum(&w, size, currency, now)?,
+                    };
+                    if !(0..=1_000_000).contains(&call.maximum) {
+                        return Err(OrchestrationError::LimitExceeded);
+                    }
                     let total = used
                         .checked_add(call.maximum)
                         .ok_or(OrchestrationError::LimitExceeded)?;
@@ -212,6 +225,15 @@ impl SyntheticCoordinator {
                             .await?
                             .rows_affected(),
                     )?;
+                    // In the same transaction: a call without its share of the permit
+                    // is not recorded and therefore never sent.
+                    if let Some(permit) = permit {
+                        let until = call.expires_at.ok_or(OrchestrationError::ScopeMismatch)?;
+                        permit
+                            .take(c, &w, step, call.maximum, until, now)
+                            .await
+                            .map_err(|_| OrchestrationError::LimitExceeded)?;
+                    }
                     execute = true;
                 }
                 call
@@ -267,34 +289,46 @@ impl SyntheticCoordinator {
             execute,
         })
     }
-    fn call_maximum(
+    /// Whether a test calculates calls without a permit. Never in a built controller.
+    fn simulated_price(&self) -> Result<bool, OrchestrationError> {
+        let authority = self.coding_authority()?;
+        #[cfg(test)]
+        return Ok(authority.model_price.is_some() || authority.agent_maximum.is_some());
+        #[cfg(not(test))]
+        {
+            let _ = authority;
+            Ok(false)
+        }
+    }
+    fn simulated_maximum(
         &self,
         w: &super::work::CodingWork,
         size: Option<CallSize>,
         currency: rolvya_domain::money::Currency,
         now: i64,
     ) -> Result<i64, OrchestrationError> {
-        let authority = self.coding_authority()?;
-        let account = w
-            .model_account
-            .as_ref()
-            .ok_or(OrchestrationError::ScopeMismatch)?;
-        let maximum = match &authority.model_price {
-            Some(price) => price.maximum(
-                &account.provider,
-                w.profile.model.as_str(),
-                size.ok_or(OrchestrationError::VerificationUnavailable)?,
-                currency,
-                now,
-            )?,
-            #[cfg(test)]
-            None if authority.agent_maximum.is_some() => authority.agent_maximum.unwrap(),
-            None => return Err(OrchestrationError::VerificationUnavailable),
-        };
-        if !(0..=1_000_000).contains(&maximum) {
-            return Err(OrchestrationError::LimitExceeded);
+        #[cfg(test)]
+        {
+            let authority = self.coding_authority()?;
+            if let Some(price) = &authority.model_price {
+                let account = w
+                    .model_account
+                    .as_ref()
+                    .ok_or(OrchestrationError::ScopeMismatch)?;
+                return price.maximum(
+                    &account.provider,
+                    w.profile.model.as_str(),
+                    size.ok_or(OrchestrationError::VerificationUnavailable)?,
+                    currency,
+                    now,
+                );
+            }
+            if let Some(maximum) = authority.agent_maximum {
+                return Ok(maximum);
+            }
         }
-        Ok(maximum)
+        let _ = (w, size, currency, now);
+        Err(OrchestrationError::VerificationUnavailable)
     }
     async fn proxy_call(
         &self,
@@ -356,6 +390,26 @@ impl SyntheticCoordinator {
             return Err(OrchestrationError::RecoveryRequired);
         }
         Ok(expiry)
+    }
+    /// Asked before the key is opened and again before the request leaves: the permit
+    /// that paid for this call is still open. It is not asked for the answer. By then
+    /// the call is billed, and an Owner who renews or cancels must not lose it.
+    pub(crate) async fn coding_proxy_payable_in(
+        &self,
+        c: &mut SqliteConnection,
+        l: &LeaseRef,
+        w: &super::work::CodingWork,
+        step: u16,
+        now: i64,
+    ) -> Result<(), OrchestrationError> {
+        if self.simulated_price()? {
+            return Ok(());
+        }
+        let call = self.proxy_call(c, l, &w.identity, step).await?;
+        let key = &self.coding_authority()?.key;
+        permit::current(c, key, w, step, call.maximum, now)
+            .await
+            .map_err(|_| OrchestrationError::VerificationUnavailable)
     }
     async fn agent_observation(
         &self,

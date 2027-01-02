@@ -60,7 +60,10 @@ impl HumanAuth {
         let (r, e) = provider
             .staged_verification(id, expected, p, evidence, now)
             .await
-            .map_err(|_| AuthError::Denied)?;
+            .map_err(|e| match e {
+                registry::RegistryError::Unavailable => AuthError::Unavailable,
+                _ => AuthError::Denied,
+            })?;
         let (mut tx, f, end) = self.browser_transaction(c, Operation::Write).await?;
         let s = self
             .project_scope(&mut tx, h, &f, p, ProjectPermission::Govern, end)

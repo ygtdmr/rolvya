@@ -1,4 +1,5 @@
 use super::*;
+use crate::controller_keys::provider_accounts::permit;
 use crate::finance::{
     EvidenceRef, FinancialCommand, FinancialReceipt, FinancialRequest, OwnerProof,
 };
@@ -68,6 +69,12 @@ impl HumanAuth {
                 )
                 .await
                 .map_err(|_| AuthError::Denied)?;
+            }
+            Payload::ModelPermit { terms } => {
+                let now = self.now()?;
+                permit::validate(tx, &self.key, project, terms, now)
+                    .await
+                    .map_err(model::refused)?;
             }
             Payload::RestoreRelease { restore, evidence } => {
                 self.reconciled(tx, project, restore, evidence).await?;
@@ -432,6 +439,17 @@ impl HumanAuth {
                     .await
                     .map_err(|_| AuthError::Denied)?;
                 final_deadline = final_deadline.min(proposal_deadline);
+                None
+            }
+            Payload::ModelPermit { terms } => {
+                let by = permit::Decision {
+                    action: &id.0,
+                    actor: s.user()?,
+                    at: now,
+                };
+                permit::grant(&mut tx, &self.key, p, terms, by)
+                    .await
+                    .map_err(model::refused)?;
                 None
             }
             Payload::RestoreRelease { restore, evidence } => {

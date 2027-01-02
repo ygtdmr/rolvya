@@ -7,9 +7,12 @@ use crate::controller_keys::worker_auth::aws_fargate::execution::UnitRate;
 pub(crate) const MAX_OUTPUT_TOKENS: u32 = 8192;
 /// Room for input that the provider adds itself, such as its tool instructions.
 const ADDED_INPUT_TOKENS: u64 = 2048;
-/// Prices of one model. Holding them grants nothing: no production path installs
-/// them, and without them every call is refused.
-#[derive(Debug, Clone)]
+/// Longest time for which approved prices hold: the longest permit (ADR 0059).
+pub(crate) const PRICE_SECONDS: i64 = 7 * 86400;
+/// Prices of one model for requests up to `input_limit`. They reach a call only as
+/// part of a permit that a project Owner approved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelPrice {
     pub provider: String,
     pub model: String,
@@ -32,7 +35,7 @@ pub(crate) struct CallSize {
     pub earlier_output: u64,
 }
 impl ModelPrice {
-    pub(super) fn maximum(
+    pub(crate) fn maximum(
         &self,
         provider: &str,
         model: &str,
@@ -51,7 +54,7 @@ impl ModelPrice {
         if self.observed_at < 0
             || now < self.observed_at
             || now >= self.expires_at
-            || self.expires_at - self.observed_at > 86400
+            || self.expires_at - self.observed_at > PRICE_SECONDS
             || [self.input, self.output]
                 .iter()
                 .any(|r| r.units == 0 || r.charge.minor_units() <= 0)
@@ -78,6 +81,64 @@ impl ModelPrice {
             .ok_or(Exceeded)?;
         i64::try_from(total.div_ceil(units)).map_err(|_| Exceeded)
     }
+}
+/// The provider's public list price, in US cents for a million tokens.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ListPrice {
+    pub provider: &'static str,
+    pub model: &'static str,
+    pub input: i64,
+    pub output: i64,
+    pub input_limit: u64,
+}
+/// The day on which somebody compared [`LIST`] with the provider's price page.
+pub(crate) const LIST_CHECKED: &str = "2027-01-02";
+/// Our requests ask for no prompt cache and no faster or regional service, so the
+/// plain input price is the highest that applies. A model with a higher price for
+/// long prompts has one line for each size, the smaller one first.
+pub(crate) const LIST: &[ListPrice] = &[
+    line("claude-haiku-5-5", 10, 50, 100_000),
+    line("claude-haiku-5-5", 50, 250, 1_000_000),
+    line("claude-sonnet-5-6", 200, 1000, 1_000_000),
+    line("claude-opus-5-6", 400, 2000, 1_000_000),
+];
+const fn line(model: &'static str, input: i64, output: i64, input_limit: u64) -> ListPrice {
+    ListPrice {
+        provider: "anthropic",
+        model,
+        input,
+        output,
+        input_limit,
+    }
+}
+impl ListPrice {
+    pub(crate) fn valid(&self, from: i64, until: i64) -> Result<ModelPrice, OrchestrationError> {
+        let rate = |cents: i64| -> Result<UnitRate, OrchestrationError> {
+            use rolvya_domain::money::{Currency, Money};
+            Ok(UnitRate {
+                charge: Money::new(
+                    cents,
+                    Currency::new("USD").map_err(|_| OrchestrationError::InvalidArtifact)?,
+                )
+                .map_err(|_| OrchestrationError::InvalidArtifact)?,
+                units: 1_000_000,
+            })
+        };
+        Ok(ModelPrice {
+            provider: self.provider.into(),
+            model: self.model.into(),
+            input: rate(self.input)?,
+            output: rate(self.output)?,
+            input_limit: self.input_limit,
+            observed_at: from,
+            expires_at: until,
+        })
+    }
+}
+/// What the Owner saw: every line and the day of the check.
+pub(crate) fn list_digest() -> Result<String, OrchestrationError> {
+    Ok(commitment(&(LIST_CHECKED, LIST))?.as_str().to_owned())
 }
 #[cfg(test)]
 pub(crate) fn fixture(
@@ -128,6 +189,26 @@ mod tests {
         assert_eq!(most(size(65536, 8192)).unwrap(), 24);
     }
     #[test]
+    fn listed_prices_rise_with_the_prompt_size_and_change_the_digest() {
+        for pair in LIST.windows(2).filter(|p| p[0].model == p[1].model) {
+            assert!(pair[0].input_limit < pair[1].input_limit);
+            assert!(pair[0].input < pair[1].input && pair[0].output < pair[1].output);
+        }
+        assert!(LIST.iter().all(|p| p.input > 0 && p.output > p.input));
+        let p = LIST[0].valid(10, 20).unwrap();
+        // (10000 + 2048) * 10 + 8192 * 50 = 0.53 cents
+        assert_eq!(
+            p.maximum("anthropic", "claude-haiku-5-5", size(10_000, 0), usd(), 10)
+                .unwrap(),
+            1
+        );
+        assert!(
+            p.maximum("anthropic", "claude-haiku-5-5", size(10_000, 0), usd(), 20)
+                .is_err()
+        );
+        assert_eq!(list_digest().unwrap().len(), 64);
+    }
+    #[test]
     fn model_call_maximum_is_refused_without_valid_prices_for_exactly_this_model() {
         let p = fixture("anthropic", "m", 200, 1000, 10);
         let most = |p: &ModelPrice, s, now| p.maximum("anthropic", "m", s, usd(), now);
@@ -146,7 +227,7 @@ mod tests {
             units: 1,
         };
         for change in [
-            |p: &mut ModelPrice, _| p.expires_at = p.observed_at + 86401,
+            |p: &mut ModelPrice, _| p.expires_at = p.observed_at + PRICE_SECONDS + 1,
             |p: &mut ModelPrice, _| p.input.units = 0,
             |p: &mut ModelPrice, free| p.input = free,
             |p: &mut ModelPrice, free| p.output = free,

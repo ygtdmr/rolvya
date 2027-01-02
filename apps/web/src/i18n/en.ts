@@ -707,6 +707,74 @@ export const en = {
     "The consent was refused. Check the repository name, branch and folders, then prepare it again.",
   "repo.failed": "The GitHub setup of this project could not be read.",
   "repo.again": "Check again",
+  "models.title": "Paid model calls",
+  "models.lead":
+    "This controller is set up for one model account. An Owner decides how much this project may spend on model calls, and until when.",
+  "models.provider": "Provider",
+  "models.account": "Account",
+  "models.key": "Stored key",
+  "models.key.n": "Version {n}",
+  "models.checked": "Checked until",
+  "models.prices": "Prices",
+  "models.prices.d":
+    "US dollars for a million tokens, compared with the provider's price page on {date}.",
+  "models.model": "Model",
+  "models.limit": "Prompts up to",
+  "models.limit.n": "{n} tokens",
+  "models.input": "Input",
+  "models.output": "Output",
+  "models.step.key":
+    "The key of this account is not stored for this project yet. The operator of the host does this.",
+  "models.step.connect":
+    "No Owner has approved this account with its current key and these models yet.",
+  "models.step.check":
+    "The account must be checked before a permit. The check asks the provider whether the key and the models work. It is free.",
+  "models.step.revoked": "The use of this account was withdrawn.",
+  "models.connect.confirm":
+    "This project may use this account with the stored key and the models above. This spends nothing yet.",
+  "models.connect.prepare": "Prepare approval",
+  "models.connect.commit": "Approve account",
+  "models.connect.heldVerb": "an account approval",
+  "models.connect.denied":
+    "The approval was refused or something changed. Check again before you prepare it again.",
+  "models.check": "Check account",
+  "models.check.refused":
+    "The provider refused the key or one of the models. Check both, then try again.",
+  "models.check.failed":
+    "The provider did not give a usable answer. Try again later.",
+  "models.permit.none": "No permit: this project cannot call a model.",
+  "models.permit.active": "Model calls are permitted within the limits below.",
+  "models.permit.expired": "The permit has expired. New calls are refused.",
+  "models.permit.cancelled": "The permit was cancelled. New calls are refused.",
+  "models.permit.replaced": "The permit was replaced.",
+  "models.permit.used": "Used",
+  "models.permit.used.n": "{used} of {amount} in {calls} calls",
+  "models.permit.until": "Valid until",
+  "models.permit.cancel": "Cancel permit",
+  "models.permit.cancel.d":
+    "New calls stop at once. A call that has already started can still be billed.",
+  "models.permit.cancelFailed":
+    "The permit could not be cancelled. Check again.",
+  "models.permit.new": "New permit",
+  "models.permit.models": "Models",
+  "models.permit.amount": "Highest total in US dollars",
+  "models.permit.amount.d":
+    "At most {max}. Every call counts with the most that it can cost.",
+  "models.permit.amount.bad":
+    "Enter an amount between 0.01 and {max} US dollars.",
+  "models.permit.days": "Valid for",
+  "models.permit.days.n": "{n} days",
+  "models.permit.rules":
+    "A new permit ends the earlier one. The project budget still applies, and a permit starts no work. Keep a low spending limit at the provider too: it also holds if this controller is misused.",
+  "models.permit.confirm":
+    "I read the prices above. This project may spend up to this total on these models.",
+  "models.permit.prepare": "Prepare permit",
+  "models.permit.commit": "Give permit",
+  "models.permit.heldVerb": "a model permit",
+  "models.permit.denied":
+    "The permit was refused or something changed. Check again before you prepare it again.",
+  "models.failed": "The model account of this project could not be read.",
+  "models.again": "Check again",
   "toast.paging":
     "Older records could not be verified. Refresh before continuing.",
   "toast.demoAdvanced":

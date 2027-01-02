@@ -63,10 +63,10 @@ export function parseBudgetReceipt(
 }
 /** A committed budget carries a financial event; a committed plan activation
  * carries an activation receipt and no financial effect; a committed restore
- * release or repository consent carries neither. */
+ * release, repository consent or model decision carries neither. */
 export function parseActionReceipt(
   value: Record<string, unknown>,
-  kind: "budget" | "plan" | "restore" | "repository",
+  kind: "budget" | "plan" | "restore" | "repository" | "model",
 ): ActionReceipt {
   const hex = (v: unknown) => typeof v === "string" && /^[a-f0-9]{32}$/.test(v);
   const integer = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0;

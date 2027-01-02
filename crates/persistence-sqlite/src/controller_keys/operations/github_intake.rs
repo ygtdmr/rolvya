@@ -164,7 +164,11 @@ impl HostOperator {
     }
     /// A private file outside every controller directory, so that no backup, asset
     /// or custody directory ends up holding the plaintext key.
-    fn intake_file(&self, path: &Path, limit: usize) -> Result<Zeroizing<Vec<u8>>, OperationError> {
+    pub(super) fn intake_file(
+        &self,
+        path: &Path,
+        limit: usize,
+    ) -> Result<Zeroizing<Vec<u8>>, OperationError> {
         if !config::normalized(path)
             || self
                 .config

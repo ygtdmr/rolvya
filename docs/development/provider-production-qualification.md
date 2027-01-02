@@ -10,6 +10,8 @@ Configuration-inspected, simulated, externally-observed and independently-qualif
 
 The Fargate current-authority chain checks qualification before its existing submitting marker and immediately before RunTask, then rechecks after the response. The model proxy checks qualification before exact Broker consumption and at its existing current-authority boundaries. R06/R08, current human/infrastructure consent, provider registry, lease, fence, original holds and permanent restore guards remain additional requirements. Uncertainty after an external effect is retained by the existing journals; no new launch or call-execution journal is introduced. No networking occurs inside writer transactions.
 
+Since [ADR 0059](../decisions/0059-model-call-permit.md) this evidence concerns the launch of workers only. A single model call needs no record of its own any more, but the Owner's permit, the recorded launch of its worker and an approved infrastructure account that is still current.
+
 ## Inspection and costs
 
 The supported IAM declaration subset requires separate coding/verifier task roles, definitions, image digests and bootstrap resources; exact secret read resources; account-constrained ECS trust; exact PassRole resources/service and cluster-scoped RunTask. Expanded policies, unsupported constructs, wrong principals and unrelated resource access are rejected. This is exact structural validation, not a general AWS policy evaluator. Resource policies, SCPs, permission boundaries, role sessions, KMS and effective cross-attempt denial require separately authorized provider checks. Existing protected bootstrap policy readback and one-use TLS-exporter possession remain mandatory.

@@ -29,6 +29,12 @@ import {
   type RepositoryProposal,
   type RepositorySetup,
 } from "../api/repository";
+import {
+  parseDone,
+  parseModelSetup,
+  type ModelSetup,
+  type PermitProposal,
+} from "../api/model-access";
 /** Project-scoped command or read resources; never a generic router. */
 type ProjectResource =
   | "budget"
@@ -41,7 +47,13 @@ type ProjectResource =
   | "plan/conversations/delete"
   | "restore-release"
   | "connections/github/repository"
-  | "connections/github/repository/prepare";
+  | "connections/github/repository/prepare"
+  | "connections/provider"
+  | "model-access"
+  | "model-access/prepare"
+  | "model-access/check"
+  | "model-access/permit"
+  | "model-access/cancel";
 export type AuthPhase =
   | "checking"
   | "unauthenticated"
@@ -342,6 +354,47 @@ export class BrowserSession {
   ): Promise<ActionReceipt> =>
     this.#ownerAction(project, "connections/github/repository", input, (v) =>
       parseActionReceipt(v, "repository"),
+    );
+  /** ADR 0059: Owner-only; `null` when this controller has no model account. */
+  modelSetup = async (project: string): Promise<ModelSetup | null> =>
+    this.#ownerAction(project, "model-access", null, parseModelSetup);
+  /** Stages the consent to the configured account; the controller builds it. */
+  modelPrepare = async (project: string): Promise<RepositoryProposal> =>
+    this.#ownerAction(
+      project,
+      "model-access/prepare",
+      { confirm: true },
+      parseRepositoryProposal,
+    );
+  modelConnect = async (
+    project: string,
+    input: ActionCommand<RepositoryProposal> | { status: string },
+  ): Promise<ActionReceipt> =>
+    this.#ownerAction(project, "connections/provider", input, (v) =>
+      parseActionReceipt(v, "model"),
+    );
+  /** One free request for each model with the stored key. */
+  modelCheck = async (project: string): Promise<void> =>
+    this.#ownerAction(
+      project,
+      "model-access/check",
+      { confirm: true },
+      (v) => void parseDone(v, "checked"),
+    );
+  modelPermit = async (
+    project: string,
+    input: ActionCommand<PermitProposal> | { status: string },
+  ): Promise<ActionReceipt> =>
+    this.#ownerAction(project, "model-access/permit", input, (v) =>
+      parseActionReceipt(v, "model"),
+    );
+  /** Ends the permit; it only takes authority away, so no password is needed. */
+  modelCancel = async (project: string, permit: string): Promise<void> =>
+    this.#ownerAction(
+      project,
+      "model-access/cancel",
+      { permit, confirm: true },
+      (v) => void parseDone(v, "cancelled"),
     );
   /** RC-03: first activation of the exact reviewed frozen plan. */
   planActivation = async (

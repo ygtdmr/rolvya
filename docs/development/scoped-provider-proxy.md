@@ -4,7 +4,7 @@ G1-06 extends [G1-05 coding agents](provider-backed-coding-agents.md) on verifie
 
 ## Credential and operation boundary
 
-`HttpsWorkerServer::with_provider_proxy` constructs a closed Broker consumer. Its runtime authority remains unavailable in production. A separately established `ModelProxy` permission is required; ordinary coding/claim permissions do not imply it. Existing authenticated worker HTTPS, TLS-exporter request contexts, current credential generation, lease/fence, R08 execution, signed model-account binding, current registry grants/entitlement, exact encrypted credential version and all four financial holds are checked before use.
+`HttpsWorkerServer::with_provider_proxy` constructs a closed Broker consumer. Since [ADR 0059](../decisions/0059-model-call-permit.md) every call in production needs the Owner's open permit; the installed listener does not use the consumer yet. A separately established `ModelProxy` permission is required; ordinary coding/claim permissions do not imply it. Existing authenticated worker HTTPS, TLS-exporter request contexts, current credential generation, lease/fence, R08 execution, signed model-account binding, current registry grants/entitlement, exact encrypted credential version and all four financial holds are checked before use.
 
 The worker sends only work identity, step and exact prior delivered response bytes. It cannot provide an upstream URL, headers, credentials, provider, model, account or billing mode. The controller reconstructs the existing provider-specific conversation from pinned source in memory, matches every prior response to a sealed controller-owned observation and rejects terminal continuation. This runs mediated source edits, never submitted code or OS tools on the controller.
 
@@ -24,7 +24,7 @@ Before a call, `orchestration::coding::price` calculates the most it can cost an
 - **Output:** always the full 8,192 tokens that the request allows, hidden reasoning included.
 - The sum is rounded up once to the smallest currency unit, so a very cheap call reserves at least one cent.
 
-Prices belong to one provider and model, are valid for at most 24 hours and only up to a stated prompt size, because some models cost more above it. A missing, expired or foreign price, another currency or a sum above the hold refuses the call before the key is used. **No production path installs prices, so production still refuses every call.** The amount is a reservation. It is not enforced by the provider and not a measured charge.
+Prices belong to one provider and model, are valid for at most seven days and only up to a stated prompt size, because some models cost more above it. A missing, expired or foreign price, another currency or a sum above the hold refuses the call before the key is used. They reach a call only as part of a [permit](../decisions/0059-model-call-permit.md) whose Owner saw them; among several lines of a model, the first one that the request fits applies. The same transaction takes the amount from the permit, and nothing is given back. The amount is a reservation. It is not enforced by the provider and not a measured charge.
 
 Used-up credit or a reached spending limit is reported as `Quota`, a limit on the request rate as `RateLimited`. Anthropic reports its own spending limits as HTTP 400 or 429 and OpenAI as HTTP 429 with several codes; the forms that are recognized were [checked on 2027-01-02](../reference/provider-cli-api-policy-evidence.md). Neither is repeated.
 

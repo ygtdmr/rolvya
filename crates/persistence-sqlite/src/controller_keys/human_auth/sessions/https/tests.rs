@@ -1,5 +1,6 @@
 use super::*;
 mod driver;
+mod model;
 mod security;
 mod webhook;
 #[test]
@@ -43,6 +44,7 @@ fn canonical_origin_and_request_facts_do_not_accept_forwarding_or_cross_origin()
 use crate::controller_keys::human_auth::sessions::owner::tests::panel::{
     BrowserSeed, browser_seed,
 };
+use crate::controller_keys::provider_accounts::{ModelAccess, ProviderRegistry};
 use crate::controller_keys::worker_auth::https::tls::ServerIdentity;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use std::{sync::atomic::Ordering, time::Duration};
@@ -412,6 +414,15 @@ impl Running {
         proxy: Option<Vec<std::net::IpAddr>>,
         github: Option<crate::controller_keys::github_app::GitHubRemote>,
     ) -> Self {
+        Self::start_with(seed, assets, proxy, github, None).await
+    }
+    async fn start_with(
+        seed: BrowserSeed,
+        assets: Option<BrowserAssets>,
+        proxy: Option<Vec<std::net::IpAddr>>,
+        github: Option<crate::controller_keys::github_app::GitHubRemote>,
+        model: Option<(ModelAccess, ProviderRegistry)>,
+    ) -> Self {
         let assets = match assets {
             Some(a) => a,
             None => fixture_assets(seed.root.path()).await,
@@ -433,6 +444,9 @@ impl Running {
         }
         if let Some(github) = github {
             HumanBrowserServer::install_github(&mut server, Arc::new(github)).unwrap();
+        }
+        if let Some((access, registry)) = model {
+            HumanBrowserServer::install_model(&mut server, access, Arc::new(registry)).unwrap();
         }
         let http = reqwest::Client::builder()
             .no_proxy()

@@ -48,6 +48,13 @@ const RepositoryConsent = lazy(() =>
   })),
 );
 
+// Only a controller with a model account shows this decision.
+const ModelAccess = lazy(() =>
+  import("../features/model-access").then((m) => ({
+    default: m.ModelAccess,
+  })),
+);
+
 const RestoreRelease = lazy(() =>
   import("../features/restore-release").then((m) => ({
     default: m.RestoreRelease,
@@ -203,6 +210,11 @@ export function Shell() {
                 project={repositoryScope}
                 onCommitted={data.refresh}
               />
+            </Suspense>
+          )}
+          {!standalone && repositoryScope && (
+            <Suspense fallback={null}>
+              <ModelAccess key={repositoryScope} project={repositoryScope} />
             </Suspense>
           )}
           <div className="min-w-0">

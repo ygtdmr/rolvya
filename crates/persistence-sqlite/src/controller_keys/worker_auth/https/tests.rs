@@ -128,12 +128,13 @@ impl IdentityAuthority for SignedProvider {
     }
 }
 fn sign(key: &Ed25519KeyPair, scope: VerifiedIdentityScope) -> Attestation {
-    sign_model(key, scope, false)
+    sign_model(key, scope, false, synthetic::caps())
 }
 fn sign_model(
     key: &Ed25519KeyPair,
     scope: VerifiedIdentityScope,
     model_proxy: bool,
+    capabilities: DeclaredCapabilities,
 ) -> Attestation {
     let mut identity = VerifiedWorkerIdentity {
         subject: synthetic::e("independently-signed-test-subject"),
@@ -141,7 +142,7 @@ fn sign_model(
             "test-execution-{}",
             scope.binding.attempt_id.as_str()
         )),
-        capabilities: synthetic::caps(),
+        capabilities,
         permissions: vec![
             WorkerPermission::Register,
             WorkerPermission::Claim,
@@ -762,6 +763,7 @@ async fn real_tls_coding_upload_above_legacy_size_is_atomic_untrusted_evidence()
 
 /// Cross-component private TLS fixture. No such constructor exists in production.
 pub(crate) struct CodingNetwork {
+    pub(crate) capabilities: DeclaredCapabilities,
     model_proxy: bool,
     pub server: Arc<HttpsWorkerServer>,
     pub ca: Vec<u8>,
@@ -830,6 +832,7 @@ impl CodingNetwork {
         });
         Self {
             model_proxy: false,
+            capabilities: synthetic::caps(),
             server,
             ca: cert.cert.as_ref().to_vec(),
             provider,
@@ -895,7 +898,12 @@ impl CodingNetwork {
         };
         self.provider.prepare.lock().unwrap().insert(
             r.request_id.as_str().into(),
-            sign_model(&self.key, check.scope(), self.model_proxy),
+            sign_model(
+                &self.key,
+                check.scope(),
+                self.model_proxy,
+                self.capabilities.clone(),
+            ),
         );
         let ticket = s.security.prepare_bootstrap(&r).await.unwrap();
         s.transport
@@ -919,7 +927,7 @@ impl CodingNetwork {
         signed.request = id.clone();
         signed.evidence = synthetic::e("signed-bootstrap");
         signed.challenge = Some(ticket.id.clone());
-        serde_json::json!({"challenge":ticket.id,"secret":std::str::from_utf8(secret.as_ref()).unwrap(),"request":id,"proof":sign_model(&self.key,signed,self.model_proxy),"binding":scope.binding})
+        serde_json::json!({"challenge":ticket.id,"secret":std::str::from_utf8(secret.as_ref()).unwrap(),"request":id,"proof":sign_model(&self.key,signed,self.model_proxy,self.capabilities.clone()),"binding":scope.binding})
     }
     pub(crate) fn worker(url: &str, ca: Vec<u8>) -> WorkerHttpClient {
         WorkerHttpClient::with_tls(
