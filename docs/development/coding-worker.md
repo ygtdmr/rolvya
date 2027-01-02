@@ -63,8 +63,7 @@ Tested offline, with the real worker HTTPS server, SQLite and TLS: the first rea
 
 Not tested:
 
-- At AWS, everything after reading the secret. On 2026-12-30 the program [started there](../operations/aws-qualification.md#results), found its two labels at the metadata address, read its secret and stopped at the worthless content.
 - The complete program in one piece. It asks only AWS's real addresses for its secret, and there is no switch for a test.
-- A real model. The proxy allows a call 8 seconds and a run 8 calls, which may be too little for real work; this belongs to [#59](https://github.com/ygtdmr/rolvya/issues/59).
+- A real model. The proxy allows a call [240 seconds](scoped-provider-proxy.md#price-limit-and-usage-of-a-call-2027-01-02) and a run 8 calls. The credential of a worker ends after 15 minutes and is not renewed, so a run of several long calls can still end too early; this belongs to [#59](https://github.com/ygtdmr/rolvya/issues/59).
 
-Still missing for real workers: a [trial with real work](../operations/aws-worker-trial.md), a permanent worker network, and the open gates of [#58](https://github.com/ygtdmr/rolvya/issues/58) and #59.
+At AWS the whole way with scripted model answers [passed on 2027-01-01](../operations/aws-worker-trial.md#results). Still missing for real workers: a permanent worker network and the open gates of #59.

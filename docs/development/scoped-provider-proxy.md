@@ -12,9 +12,23 @@ The existing `coding_agent_calls` journal commits the canonical request commitme
 
 The actual OpenAI Responses and Anthropic Messages adapters retain fixed official HTTPS destinations, verified certificates/hostnames, no redirects, ambient proxy or automatic upstream retries. No generic forwarding interface or production custom-root setter exists. Responses retain only model-protocol fields, preserve opaque provider thinking/signature strings and reject recognized credential reflection, including escaped JSON tool arguments. This bounded heuristic is defense in depth, not proof against arbitrary malicious encodings, full controller compromise, memory extraction or host administrators. Sensitive temporary buffers use existing zeroizing/redacted types; HTTP/TLS implementations necessarily retain transient copies.
 
-Proxy calls have an eight-second absolute deadline, eight rounds, 64 KiB conversations/responses, 88 KiB encoded history and eight concurrent controller proxy slots. Existing worker 15-minute credential, 30-second heartbeat and 90-second lease policies remain unchanged. The worker heartbeats before each bounded proxy call. Current authority is checked after preparation immediately before I/O and after the response before recording/forwarding success. Network I/O occurs outside writer transactions. Revocation racing an already-started upstream call cannot undo its financial exposure; response authority is withheld and the hold remains.
+Proxy calls have an absolute deadline of 240 seconds, which never passes the end of the work or of the worker's credential, eight rounds, 64 KiB conversations/responses, 88 KiB encoded history and 32 concurrent controller proxy slots. Existing worker 15-minute credential, 30-second heartbeat and 90-second lease policies remain unchanged. The worker heartbeats before each proxy call and, on a second connection, while it runs; if a heartbeat is refused, it gives up the call. Only a model call may take longer than the 10 seconds of every other worker request. Current authority is checked after preparation immediately before I/O and after the response before recording/forwarding success. Network I/O occurs outside writer transactions. Revocation racing an already-started upstream call cannot undo its financial exposure; response authority is withheld and the hold remains.
 
 Duplicate/ambiguous operations never receive another execution permission. Client proxy requests do not automatically retry. Failed or missing observations prevent another turn. Usage and successful responses are not settlement, and no request releases financial holds. Original AI exposure is checked cumulatively; compute/storage/transfer holds retain their existing authority. Fixture integer terms prove local accounting behavior, not enforceable real provider charges. Unknown real charging bounds continue to deny production execution.
+
+## Price, limit and usage of a call (2027-01-02)
+
+Before a call, `orchestration::coding::price` calculates the most it can cost and the journal reserves that amount within the attempt's AI hold:
+
+- **Input:** every byte of the exact request counts as one token. Added are 2,048 tokens for what the provider inserts itself, and the output of all earlier calls of the attempt (8,192 tokens each if the count is unknown), because hidden reasoning can return as input. All of it is priced at the highest rate at which an input token can be billed, including cache writes that a provider makes unasked.
+- **Output:** always the full 8,192 tokens that the request allows, hidden reasoning included.
+- The sum is rounded up once to the smallest currency unit, so a very cheap call reserves at least one cent.
+
+Prices belong to one provider and model, are valid for at most 24 hours and only up to a stated prompt size, because some models cost more above it. A missing, expired or foreign price, another currency or a sum above the hold refuses the call before the key is used. **No production path installs prices, so production still refuses every call.** The amount is a reservation. It is not enforced by the provider and not a measured charge.
+
+Used-up credit or a reached spending limit is reported as `Quota`, a limit on the request rate as `RateLimited`. Anthropic reports its own spending limits as HTTP 400 or 429 and OpenAI as HTTP 429 with several codes; the forms that are recognized were [checked on 2027-01-02](../reference/provider-cli-api-policy-evidence.md). Neither is repeated.
+
+The observation of a call records input, output, cache read and cache write tokens as the provider reports them, also for an answer that is refused afterwards, because that is billed too. The input count of Anthropic excludes cache tokens, that of OpenAI includes them. Records from before keep their exact bytes.
 
 ## Remote and CLI boundaries
 

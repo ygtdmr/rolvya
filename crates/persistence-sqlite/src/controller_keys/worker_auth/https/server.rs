@@ -340,11 +340,24 @@ async fn handle(
     Extension(channel): Extension<TlsChannel>,
     r: Request<Body>,
 ) -> Response<Body> {
-    let result = tokio::time::timeout(
-        Duration::from_secs(state.transport.limits.request_seconds),
-        state.process(channel, r),
-    )
-    .await;
+    let limits = &state.transport.limits;
+    let started = tokio::time::Instant::now();
+    let usual = started + Duration::from_secs(limits.request_seconds);
+    let result = tokio::time::timeout_at(usual, state.receive(&channel, r)).await;
+    let result = match result {
+        Ok(Ok((credential, frame))) => {
+            // Only a model call may take longer than every other request.
+            let limit = match frame.operation {
+                wire::Operation::ModelProxy { .. } => {
+                    usual + Duration::from_secs(limits.model_call_seconds)
+                }
+                _ => usual,
+            };
+            tokio::time::timeout_at(limit, state.process(channel, credential, frame)).await
+        }
+        Ok(Err(code)) => Ok(Err(code)),
+        Err(late) => Err(late),
+    };
     match result {
         Ok(Ok(r)) => r,
         Ok(Err(code)) => {
@@ -359,14 +372,14 @@ async fn handle(
     }
 }
 impl HttpsWorkerServer {
-    async fn process(
+    async fn receive(
         &self,
-        channel: TlsChannel,
+        channel: &TlsChannel,
         r: Request<Body>,
-    ) -> Result<Response<Body>, wire::ErrorCode> {
+    ) -> Result<(WorkerCredential, wire::Request), wire::ErrorCode> {
         use wire::ErrorCode as E;
         self.transport
-            .network_rate_limit(&channel)
+            .network_rate_limit(channel)
             .map_err(auth_error)?;
         if r.uri().query().is_some() || r.headers().contains_key(header::COOKIE) {
             return Err(E::InvalidProtocol);
@@ -406,6 +419,15 @@ impl HttpsWorkerServer {
             &[&serde_json::to_vec(&frame).map_err(|_| E::InvalidProtocol)?],
         )
         .map_err(auth_error)?;
+        Ok((credential, frame))
+    }
+    async fn process(
+        &self,
+        channel: TlsChannel,
+        credential: WorkerCredential,
+        frame: wire::Request,
+    ) -> Result<Response<Body>, wire::ErrorCode> {
+        use wire::ErrorCode as E;
         let mut read = self
             .security
             .store

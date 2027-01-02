@@ -9,11 +9,14 @@ use rolvya_domain::{
 };
 
 pub struct CodingWorker {
-    client: WorkerHttpClient,
+    /// Shared, so that heartbeats can be sent while a model call is running.
+    client: std::sync::Arc<WorkerHttpClient>,
     work: CodingWork,
     source: PinnedSource,
     sequence: u64,
     stopped: bool,
+    #[cfg(test)]
+    pub(in crate::controller_keys) beat: Option<std::time::Duration>,
 }
 /// What the launched task may use: the model settings of its sealed work and the size
 /// of its own container. The controller compares this with its launch record.
@@ -38,10 +41,21 @@ impl CodingWorker {
         &self,
         r: super::proxy::ProxyRequest,
     ) -> Result<super::proxy::ProxyReply, ClientError> {
-        if r.work != self.work.identity {
-            return Err(ClientError::Protocol);
+        self.proxy_call(r).await
+    }
+    /// The same request without a borrow of the worker, which must send heartbeats.
+    pub(super) fn proxy_call(
+        &self,
+        r: super::proxy::ProxyRequest,
+    ) -> impl Future<Output = Result<super::proxy::ProxyReply, ClientError>> + use<> {
+        let client = self.client.clone();
+        let expected = r.work == self.work.identity;
+        async move {
+            if !expected {
+                return Err(ClientError::Protocol);
+            }
+            client.model_proxy(r).await
         }
-        self.client.model_proxy(r).await
     }
     pub async fn begin(
         client: WorkerHttpClient,
@@ -56,11 +70,13 @@ impl CodingWorker {
             .await?;
         let source = client.coding_source(&work).await?;
         let mut s = Self {
-            client,
+            client: client.into(),
             work,
             source,
             sequence: 1,
             stopped: false,
+            #[cfg(test)]
+            beat: None,
         };
         s.send(WorkerBody::Register { capabilities }, None).await?;
         let claim = s.send(WorkerBody::Claim {}, None).await?;
@@ -203,6 +219,10 @@ impl CodingWorker {
     ) -> Result<T, super::agent::AgentError> {
         use super::agent::AgentError;
         let mut interval = self.heartbeat_schedule().map_err(|_| AgentError::Scope)?;
+        #[cfg(test)]
+        if let Some(beat) = self.beat {
+            interval = tokio::time::interval(beat);
+        }
         tokio::pin!(future);
         loop {
             tokio::select! {

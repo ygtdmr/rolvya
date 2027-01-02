@@ -1,11 +1,11 @@
 ---
 title: Trial with a real worker at AWS
-status: Option A chosen; three runs on 2027-01-01 failed, the third after both workers had started, and a fourth needs a new approval
-updated: 2027-01-01
+status: Passed at AWS on 2027-01-01 in the fourth run, with scripted model answers; production launch stays closed
+updated: 2027-01-02
 ---
 # Trial with a real worker at AWS
 
-Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. **No worker has proved its identity to a controller at AWS or received work there.** That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. [Two paid runs](#results) stopped before any task started; in the third, both workers started but delivered no result. Another paid run, the worker port and the program on the host each need a new approval.
+Plan for the next step after the [worker network test](aws-qualification.md#results), for [PROD-05](https://github.com/ygtdmr/rolvya/issues/58). That test showed that a task can reach the controller and nothing else, that the permissions fit, and that both programs start. At that time no worker had proved its identity to a controller at AWS or received work there. That needs gates to open that are closed in every build. **On 2027-01-01 the Owner chose option A: a separate trial program.** It is written and tested against a simulated AWS. Three paid runs failed, and **the [fourth passed](#results)**. Another paid run, the worker port and the program on the host each need a new approval.
 
 ## What the trial should show
 
@@ -96,7 +96,7 @@ The estimate is lower than for the first test because the probe and its secrets 
    AWS_PROFILE=rolvya-test python3 deploy/aws-qualification/qualify.py trial --account 123456789012 --approved-usd 2.50 --controller '[2001:db8::1]:8444' --report /private/path/report.json -- ssh controller-host sudo -u trial-user /private/path/trial live_trial_at_aws --ignored --nocapture
    ```
 
-4. Run, close the port, delete everything, compare with AWS, record the result here. **Three runs failed, see below.** Steps 3 and 4 follow again after the correction is merged.
+4. Run, close the port, delete everything, compare with AWS, record the result here. **Done: three runs failed, the fourth passed, see below.**
 
 The trial **stops** and deletes its resources at the first launch with an unknown outcome, an unexpected task, a failed check of the secret, or when its time ends. It **passes** only if the result is accepted after the signed report, a changed result is rejected, and nothing is left at AWS.
 
@@ -107,6 +107,11 @@ The trial **stops** and deletes its resources at the first launch with an unknow
 | 2027-01-01 | `12f4a25` | **Failed before any task started.** The controller refused its own task definition with `IsolationMismatch`. Role and secret of the first attempt had been created and accepted. Everything was deleted; the tool and a separate query found nothing left. | At most 0.06 USD |
 | 2027-01-01 | `9cd5820` | **Failed before any task started.** The task definition was accepted. AWS refused the first launch, because the role created a few seconds before was not usable yet, and the trial stopped. Everything was deleted; the tool and a separate query found nothing left. | At most 0.07 USD |
 | 2027-01-01 | `066cf5a` | **Failed without a result.** Both workers started after 12 and 15 seconds and read their one-use secrets. At least the first stopped without a result, and no verifier was launched. Everything was deleted; the tool and a separate query found nothing left. | At most 0.09 USD |
+| 2027-01-01 | `40e08c7` | **Passed.** Details below. | At most 0.12 USD |
+
+**The fourth run** started four tasks, after 16, 33, 12 and 12 seconds, and took 17 minutes in all. Two workers proved their identity, took their work and delivered a result. One result was accepted after the signed report of its verifier, the changed one was rejected. The exit codes were the expected ones. Everything was deleted; the tool and separate queries, repeated later, found nothing left. The program on the host used at most 57,664 kB of memory. The model answers were scripted, so the run says nothing about a real model.
+
+**Actual cost:** the bill for December shows about 0.03 USD outside Lightsail, which includes one cost query. The bill for January is not final yet; the four runs are estimated at 0.34 USD at most, without tax.
 
 The isolation on the host worked: a temporary user without access to the directories of the installed controller ran the program, and the simulated scenario passed there too. The program used at most 52 MiB of memory.
 
@@ -137,6 +142,6 @@ Corrected:
 - **The simulation runs the worker as it is released,** from the library without its test additions. The verifier still runs in the test build, because the filter for its commands would also hold the test. Its code has no such exception.
 - **Both programs now name the reason of their end in the [exit code](../development/coding-worker.md#from-start-to-end).** AWS shows it without a container log. The trial reports the codes of all stopped tasks and its own last error.
 
-Still unproven at AWS is everything after reading the secret: the connection to the trial program with larger messages than the handshake of the network test, the proof, the work and the verification.
+The fourth run then proved the rest at AWS: the connection with larger messages, the proof, the work and the verification.
 
-After a pass, production stays closed. #59 and the decision about a [separate AWS account](aws-qualification.md#access) come before any permanent worker.
+Production stays closed. #59 and the decision about a [separate AWS account](aws-qualification.md#access) come before any permanent worker.

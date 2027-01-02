@@ -39,6 +39,9 @@ pub struct ResourceLimits {
     pub(super) handshake_seconds: u64,
     pub(super) connection_seconds: u64,
     pub(super) request_seconds: u64,
+    /// For a model call itself. Its request may take `request_seconds` longer, and
+    /// both together stay below `connection_seconds`.
+    pub(super) model_call_seconds: u64,
 }
 impl ResourceLimits {
     pub fn new(
@@ -60,7 +63,17 @@ impl ResourceLimits {
             handshake_seconds: 5,
             connection_seconds: 300,
             request_seconds: 10,
+            model_call_seconds: super::agent::MODEL_CALL_SECONDS as u64,
         })
+    }
+}
+#[cfg(test)]
+impl ResourceLimits {
+    pub(in crate::controller_keys) fn fixture_model_call(seconds: u64) -> Self {
+        Self {
+            model_call_seconds: seconds,
+            ..Self::default()
+        }
     }
 }
 impl Default for ResourceLimits {
@@ -144,7 +157,10 @@ impl HttpTransport {
                 channel: channel.exporter,
                 created: t,
                 attestation: None,
-                expires: t.saturating_add(15),
+                expires: t.saturating_add(15).saturating_add(match op {
+                    WorkerOperation::UseCredential => self.limits.model_call_seconds as i64,
+                    _ => 0,
+                }),
                 response: None,
                 delivered: false,
             },

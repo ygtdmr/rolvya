@@ -785,12 +785,30 @@ impl CodingNetwork {
         co: SyntheticCoordinator,
         host: &str,
     ) -> Self {
+        Self::limited(
+            bootstrap,
+            policy,
+            clock,
+            co,
+            host,
+            ResourceLimits::default(),
+        )
+        .await
+    }
+    pub(in crate::controller_keys) async fn limited(
+        bootstrap: &ControllerBootstrap,
+        policy: Arc<dyn SchedulerPolicy>,
+        clock: Arc<dyn Clock>,
+        co: SyntheticCoordinator,
+        host: &str,
+        limits: ResourceLimits,
+    ) -> Self {
         let cert = Certificate::new(host, false);
         let key = signing_key();
         let mut security = WorkerSecurity::open(bootstrap).await.unwrap();
         security.policy = policy;
         security.clock = clock.clone();
-        let transport = context::HttpTransport::new(ResourceLimits::default(), clock);
+        let transport = context::HttpTransport::new(limits, clock);
         let provider = Arc::new(SignedProvider {
             public: key.public_key().as_ref().to_vec(),
             transport: transport.clone(),

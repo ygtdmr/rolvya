@@ -47,6 +47,9 @@ impl ControllerEndpoint {
         Ok(Self(url))
     }
 }
+/// Longer than the controller's own limit, so that the controller's answer decides.
+const MODEL_REQUEST_LIMIT: Duration =
+    Duration::from_secs(super::agent::MODEL_CALL_SECONDS as u64 + 20);
 pub struct WorkerHttpClient {
     http: reqwest::Client,
     tls_config: Arc<rustls::ClientConfig>,
@@ -71,8 +74,12 @@ impl WorkerHttpClient {
                 .map_err(|_| ClientError::Protocol)?,
             operation: Operation::ModelProxy { request },
         };
+        // An own connection, because the controller closes each one after a fixed time
+        // and a model call must not start on one that is already old.
+        let http = Self::http(&self.tls_config, MODEL_REQUEST_LIMIT, 0)?;
         let raw = self
-            .exchange(
+            .exchange_with(
+                &http,
                 &frame,
                 self.credential
                     .as_ref()
@@ -99,25 +106,31 @@ impl WorkerHttpClient {
         endpoint: ControllerEndpoint,
         config: Arc<rustls::ClientConfig>,
     ) -> Result<Self, ClientError> {
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(config.as_ref().clone())
-            .https_only(true)
-            .http1_only()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(10))
-            .pool_max_idle_per_host(2)
-            .pool_idle_timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| ClientError::TlsOrNetwork)?;
         Ok(Self {
-            http,
+            http: Self::http(&config, Duration::from_secs(10), 2)?,
             tls_config: config,
             endpoint,
             credential: None,
             metadata: None,
         })
+    }
+    fn http(
+        config: &rustls::ClientConfig,
+        limit: Duration,
+        idle: usize,
+    ) -> Result<reqwest::Client, ClientError> {
+        reqwest::Client::builder()
+            .tls_backend_preconfigured(config.clone())
+            .https_only(true)
+            .http1_only()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(limit)
+            .pool_max_idle_per_host(idle)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|_| ClientError::TlsOrNetwork)
     }
     pub async fn prepare_possession(
         &self,
@@ -428,6 +441,16 @@ impl WorkerHttpClient {
         credential: &WorkerCredential,
         retry: bool,
     ) -> Result<Zeroizing<Vec<u8>>, ClientError> {
+        self.exchange_with(&self.http, request, credential, retry)
+            .await
+    }
+    async fn exchange_with(
+        &self,
+        http: &reqwest::Client,
+        request: &Request,
+        credential: &WorkerCredential,
+        retry: bool,
+    ) -> Result<Zeroizing<Vec<u8>>, ClientError> {
         request.validate().map_err(ClientError::Rejected)?;
         let body = Zeroizing::new(serde_json::to_vec(request).map_err(|_| ClientError::Protocol)?);
         if body.len() > MAX_HTTP_BODY {
@@ -447,8 +470,7 @@ impl WorkerHttpClient {
             authorization.set_sensitive(true);
             let outgoing =
                 axum::body::Bytes::from_owner(tls::SecretBytes(Zeroizing::new(body.to_vec())));
-            let result = self
-                .http
+            let result = http
                 .post(url.clone())
                 .header(reqwest::header::AUTHORIZATION, authorization)
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
