@@ -482,3 +482,39 @@ fn asset_digest_pins_chunks_css_and_fonts() {
         Err(OperationError::Integrity)
     ));
 }
+
+/// SQLite removes its side files when the last connection closes, also while another
+/// start looks at them. A file that is just being removed counts as absent.
+#[test]
+fn a_private_file_that_disappears_during_the_check_is_absent_and_not_unsafe() {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let directory = files::PrivateDirectory::open(&path).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(path.join("state-shm"))
+                    .unwrap();
+                std::fs::remove_file(path.join("state-shm")).unwrap();
+            }
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let (mut looks, mut failed) = (0u32, 0u32);
+        while std::time::Instant::now() < end {
+            looks += 1;
+            failed += u32::from(directory.present("state-shm").is_err());
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(failed, 0, "of {looks} looks");
+    });
+    write_private(&path.join("other"), b"");
+    std::fs::hard_link(path.join("other"), path.join("state-shm")).unwrap();
+    assert!(directory.present("state-shm").is_err(), "a second name");
+}

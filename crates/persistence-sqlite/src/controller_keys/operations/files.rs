@@ -73,6 +73,8 @@ impl PrivateDirectory {
         Self::name(name)?;
         self.validate()?;
         match fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            // Removed while the system looked it up: no name leads to this file any more.
+            Ok(stat) if stat.st_nlink == 0 => Ok(false),
             Ok(stat) => {
                 super::super::custody::check_key(&stat, super::super::ServiceIdentity::current())
                     .map_err(|_| OperationError::UnsafeFilesystem)?;
