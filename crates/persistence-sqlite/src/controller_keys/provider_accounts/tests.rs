@@ -190,6 +190,16 @@ pub(in crate::controller_keys) async fn fixture_registry_for(
     infrastructure: &str,
     account: &str,
 ) -> Arc<ProviderRegistry> {
+    fixture_registry_keyed(b, t, infrastructure, account, None).await
+}
+/// With another key than the made-up one for every API account of a model.
+pub(in crate::controller_keys) async fn fixture_registry_keyed(
+    b: &ControllerBootstrap,
+    t: i64,
+    infrastructure: &str,
+    account: &str,
+    key: Option<&[u8]>,
+) -> Arc<ProviderRegistry> {
     let mut registry = Arc::new(ProviderRegistry::open(b).await.unwrap());
     let mut current_grants = std::collections::BTreeSet::new();
     let rows=sqlx::query("SELECT DISTINCT project_id,json_extract(definition,'$.execution') AS assignment FROM tasks WHERE kind='executable_leaf'").fetch_all(&registry.store.pool).await.unwrap();
@@ -271,7 +281,8 @@ pub(in crate::controller_keys) async fn fixture_registry_for(
                 &registry.key,
                 &scope,
                 &broker::SecretValue::new(if k.purpose == "model-api" {
-                    format!("synthetic-provider-key-{}", id.as_str()).into_bytes()
+                    let made_up = format!("synthetic-provider-key-{}", id.as_str());
+                    key.unwrap_or(made_up.as_bytes()).to_vec()
                 } else {
                     broker::os_random::<32>().unwrap().to_vec()
                 })

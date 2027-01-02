@@ -26,6 +26,10 @@ pub(super) struct ProviderProxy {
             ),
         >,
     >,
+    /// Work of a trial: what the provider answered, and whether it is the real one.
+    #[cfg(test)]
+    trials:
+        std::sync::Mutex<std::collections::BTreeMap<String, (super::agent::fixture::Seen, bool)>>,
 }
 impl ProviderProxy {
     pub(super) async fn open(
@@ -42,6 +46,8 @@ impl ProviderProxy {
                 .map_err(|_| ErrorCode::Unavailable)?,
             #[cfg(test)]
             routes: Default::default(),
+            #[cfg(test)]
+            trials: Default::default(),
         })
     }
 }
@@ -84,6 +90,26 @@ pub(in crate::controller_keys) fn fixture_route(
         .lock()
         .unwrap()
         .insert(work.identity.as_str().into(), (work.clone(), endpoint));
+}
+
+/// Records the answers for this work. With `real`, its calls leave this machine and are
+/// billed; only a test that is started by hand may ask for that.
+#[cfg(test)]
+pub(in crate::controller_keys) fn fixture_trial(
+    server: &super::server::HttpsWorkerServer,
+    work: &crate::orchestration::coding::work::CodingWork,
+    real: bool,
+) -> super::agent::fixture::Seen {
+    let seen = super::agent::fixture::Seen::default();
+    server
+        .provider_proxy
+        .as_ref()
+        .unwrap()
+        .trials
+        .lock()
+        .unwrap()
+        .insert(work.identity.as_str().into(), (seen.clone(), real));
+    seen
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -252,20 +278,21 @@ impl ProxyPermit<'_> {
             .provider_proxy
             .as_ref()
             .and_then(|p| p.workers.lock().unwrap().get(w.identity.as_str()).cloned());
-        let legacy_fixture =
+        let legacy_fixture = {
+            #[cfg(test)]
             {
-                #[cfg(test)]
-                {
-                    fixture.is_none()
-                        && self.server.provider_proxy.as_ref().is_some_and(|p| {
-                            p.routes.lock().unwrap().contains_key(w.identity.as_str())
-                        })
-                }
-                #[cfg(not(test))]
-                {
-                    false
-                }
-            };
+                fixture.is_none()
+                    && self
+                        .server
+                        .provider_proxy
+                        .as_ref()
+                        .is_some_and(|p| p.local_route(&w).is_ok())
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
+        };
         if !legacy_fixture {
             crate::controller_keys::worker_auth::aws_fargate::execution::require_model_worker_in(
                 c,
@@ -351,9 +378,13 @@ fn history(r: &ProxyRequest) -> Result<Vec<Zeroizing<Vec<u8>>>, ErrorCode> {
     Ok(out)
 }
 impl ProviderProxy {
-    /// A test never reaches a real provider: it needs a local route for this work.
+    /// A test reaches no real provider: it needs a local route for this work. Only the
+    /// trial that is started by hand goes without one.
     #[cfg(test)]
     fn local_route(&self, work: &CodingWork) -> Result<(), ErrorCode> {
+        if self.real(work) {
+            return Ok(());
+        }
         let map = self.routes.lock().map_err(|_| ErrorCode::Unavailable)?;
         let (expected, _) = map
             .get(work.identity.as_str())
@@ -362,6 +393,13 @@ impl ProviderProxy {
             return Err(ErrorCode::UnauthorizedScope);
         }
         Ok(())
+    }
+    #[cfg(test)]
+    fn real(&self, work: &CodingWork) -> bool {
+        let trials = self.trials.lock().unwrap();
+        trials
+            .get(work.identity.as_str())
+            .is_some_and(|(_, real)| *real)
     }
 }
 impl super::server::HttpsWorkerServer {
@@ -584,12 +622,18 @@ impl super::server::HttpsWorkerServer {
         #[cfg(test)]
         let transport = {
             let mut transport = transport;
-            let routes = service.routes.lock().map_err(|_| ErrorCode::Unavailable)?;
-            routes
-                .get(permit.work.identity.as_str())
-                .ok_or(ErrorCode::Unavailable)?
-                .1
-                .route(&mut transport);
+            let id = permit.work.identity.as_str();
+            if let Some((seen, _)) = service.trials.lock().unwrap().get(id) {
+                transport.fixture_watch(seen.clone());
+            }
+            if !service.real(&permit.work) {
+                let routes = service.routes.lock().map_err(|_| ErrorCode::Unavailable)?;
+                routes
+                    .get(id)
+                    .ok_or(ErrorCode::Unavailable)?
+                    .1
+                    .route(&mut transport);
+            }
             transport
         };
         transport

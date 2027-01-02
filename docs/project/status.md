@@ -2,7 +2,16 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Permit for model calls (2027-01-02; branch `feat/model-call-permit`)
+## Trial with a real model, prepared (2027-01-02; branch `feat/model-trial`)
+
+Third part of [#59](https://github.com/ygtdmr/rolvya/issues/59). **Written and tested against a local provider. No real model has been called, and nothing was spent.**
+
+- [The trial](../operations/model-trial.md) gives two small coding tasks to a real model, without AWS, and compares reserved and stated cost. It can use at most 0.16 USD and needs the Owner's approval for each run. It is test code that no normal build contains.
+- Corrected in the product: a model that reads a missing or forbidden file, or deletes a missing one, now gets an error as the answer. Until now the whole attempt ended although its calls were already billed. Writing or deleting outside the allowed paths still ends it.
+- Found through a failed CI run: a start of the controller could refuse its own database as unsafe if another connection was just closing and its side files disappeared at that moment. Such a file now counts as absent; a wrong owner, mode or second name is still refused.
+- No migration, no new dependency, no change to a production gate.
+
+## Permit for model calls (2027-01-02; merged in PR #140 at `1095b2f`)
 
 Second part of [#59](https://github.com/ygtdmr/rolvya/issues/59), approved by the Owner as [ADR 0059](../decisions/0059-model-call-permit.md). **No real model has been called, no key was stored and nothing was spent. Starting workers stays closed, so an installed controller still makes no model call.** Concerns authentication, secrets, budget authority and architecture.
 

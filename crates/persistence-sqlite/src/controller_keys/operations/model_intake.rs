@@ -29,7 +29,7 @@ pub struct ModelKeyReference {
 }
 /// The form of an ordinary API key. An admin key can manage the whole organization,
 /// so it is refused.
-fn api_key(raw: &[u8]) -> Option<&[u8]> {
+pub(in crate::controller_keys) fn api_key(raw: &[u8]) -> Option<&[u8]> {
     let key = raw.strip_suffix(b"\n").unwrap_or(raw);
     let key = key.strip_suffix(b"\r").unwrap_or(key);
     ((40..=256).contains(&key.len())

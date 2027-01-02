@@ -247,7 +247,8 @@ async fn coding_execution_process() {
         let host = RemoteExecution::fixture(root.path().join("candidate"), &inputs, now);
         let report = client.execute(&inputs, host).await.unwrap();
         emit(
-            &serde_json::json!({"completed_at":report.report.completed_at,"execution":inputs.grant.execution}),
+            &serde_json::json!({"completed_at":report.report.completed_at,"execution":inputs.grant.execution,
+                "passed":report.report.terminal != VerificationTerminal::Failed}),
         );
         let confirm: serde_json::Value = serde_json::from_str(&line(&mut input).unwrap()).unwrap();
         assert_eq!(confirm["submit"], true);

@@ -247,6 +247,7 @@ Use explicit labels: **Approved**, **Proposed**, **Open**, **Implemented**, **Ve
 - [Public TLS and qualified storage](operations/public-tls-and-storage.md) — PROD-01 certificate issuance and verified renewal (`check-tls`, certbot hook), `qualify-storage` evidence; one real host qualified behind a proxy or domain qualified yet.
 - [AWS Fargate isolation test](operations/aws-qualification.md) — PROD-05 probe, template, limits, cost and results; passed at AWS on 2026-12-30, also with the path to the controller and the real programs
 - [Trial with a real worker at AWS](operations/aws-worker-trial.md) — chosen option, the trial program and its limits, cost, order and the three failed runs
+- [Trial with a real model](operations/model-trial.md) — two small tasks without AWS, limits, cost and the steps before a run; not run yet
 - [Container image](operations/container-image.md) — Docker as an alternative to the package: contents, setup on volumes, upgrade and limits.
 - [Activity archive and audit checkpoints](development/activity-archive.md) — RC-06 copied project activity, signed checkpoints outside SQLite, verification and Owner retrieval.
 - [Activity archive storage targets and migration](operations/activity-storage-migration.md) — RC-07 Owner-chosen targets, resumable bounded migration, budget pauses and integrity blocks.

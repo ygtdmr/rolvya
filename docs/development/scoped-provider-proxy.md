@@ -30,6 +30,8 @@ Used-up credit or a reached spending limit is reported as `Quota`, a limit on th
 
 The observation of a call records input, output, cache read and cache write tokens as the provider reports them, also for an answer that is refused afterwards, because that is billed too. The input count of Anthropic excludes cache tokens, that of OpenAI includes them. Records from before keep their exact bytes.
 
+A model that reads a file which does not exist or is outside its paths, or deletes a missing one, gets an error as the answer and can go on; it learns only that the file was not read. Every other denied operation ends the attempt.
+
 ## Remote and CLI boundaries
 
 An optional authenticated Fargate `credential_proxy_v1` coding profile pins the exact coding-worker command and reuses G1-04 inspection for one ephemeral `/workspace` volume, non-root user, read-only root, init process and dropped capabilities. Existing checks pin image digest, task revision, distinct roles, resources, network references and prohibit environment/secret injection or shared filesystems. Both prelaunch SDK inspection and postlaunch task inspection enforce it. Coding and independent verifier profiles cannot be substituted. Old workload JSON/MAC bytes omit the optional field.

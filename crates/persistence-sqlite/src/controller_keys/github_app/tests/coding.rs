@@ -1373,3 +1373,4 @@ mod fargate;
 mod trial;
 
 mod agents;
+pub(super) use agents::{model_command, model_goal};
