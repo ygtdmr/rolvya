@@ -279,7 +279,7 @@ async fn proxy_network_io_releases_writer_and_inflight_revocation_withholds_resp
 }
 #[tokio::test]
 async fn proxy_timeout_preserves_intent_and_replay_never_repeats_provider_effect() {
-    let s = Session::open_proxy(Some(0), true).await;
+    let s = Session::open_priced(None, 2).await;
     let arrived = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let (endpoint, provider, count) =
@@ -299,6 +299,127 @@ async fn proxy_timeout_preserves_intent_and_replay_never_repeats_provider_effect
     assert_eq!(
         s.f.store.financial_snapshot(&s.f.project).await.unwrap(),
         before
+    );
+    provider.abort();
+    s.close().await;
+}
+/// Counts of the only recorded answer.
+async fn observed(s: &Session) -> agent::ExecutionEvidence {
+    let body: Vec<u8> = sqlx::query_scalar("SELECT body FROM coding_agent_observations")
+        .fetch_one(&s.f.store.pool)
+        .await
+        .unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+#[tokio::test]
+async fn proxy_call_may_outlast_other_requests_and_the_lease_while_heartbeats_continue() {
+    let mut s = Session::open_priced(None, 240).await;
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (endpoint, provider, count) = agent::fixture::proxy_response(
+        json!({"error":{"code":"unavailable"}}).to_string(),
+        503,
+        Some((arrived.clone(), release.clone())),
+    )
+    .await;
+    crate::controller_keys::worker_auth::https::proxy::fixture_route(
+        &s.server,
+        s.worker.work(),
+        endpoint,
+    );
+    let clock = s.f.clock.clone();
+    let pool = s.f.store.pool.clone();
+    s.worker.beat = Some(std::time::Duration::from_millis(200));
+    let meanwhile = async {
+        arrived.notified().await;
+        let started = std::time::Instant::now();
+        // The first lease ends after 90 seconds on the controller's clock. Small steps,
+        // because a single request may not last longer than 15 seconds.
+        for passed in (10..=100).step_by(10) {
+            clock.advance_to(NOW + passed).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let extended = "SELECT COUNT(*) FROM worker_leases WHERE lease_until>=?";
+                while sqlx::query_scalar::<_, i64>(extended)
+                    .bind(NOW + passed + 90)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+                    == 0
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("heartbeats extend the lease during the call");
+        }
+        // More than the 10 real seconds that every other request may take.
+        let rest = std::time::Duration::from_secs(11).saturating_sub(started.elapsed());
+        tokio::time::sleep(rest).await;
+        release.notify_one();
+    };
+    let (answer, ()) = tokio::join!(
+        agent::fixture::run_proxy(&mut s.worker, Adapter::OpenAiApi, NOW),
+        meanwhile
+    );
+    assert_eq!(
+        answer.err(),
+        Some(agent::AgentError::ProviderUnavailable),
+        "the provider's own answer arrives, not a limit of the controller or the worker"
+    );
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(s.f.count("coding_agent_observations").await, 1);
+    provider.abort();
+    s.close().await;
+}
+#[tokio::test]
+async fn proxy_reserves_the_calculated_price_and_refuses_what_the_budget_cannot_cover() {
+    use crate::orchestration::coding::price;
+    // The reservation of this fixture holds one cent for model calls.
+    let price = |output| Some(price::fixture("openai", "synthetic/model", 1, output, NOW));
+    let s = Session::open_priced(price(1), 60).await;
+    let (provider, count) = s.route().await;
+    let first = s.call(s.proxy(1, vec![])).await.unwrap();
+    assert_eq!(first.receipt.authorized_minor, 1);
+    let history = vec![first.response.unwrap()];
+    assert!(s.call(s.proxy(2, history)).await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(s.f.count("coding_agent_calls").await, 1);
+    provider.abort();
+    s.close().await;
+    // 8192 output tokens at two dollars for a million are more than one cent.
+    let mut other_model = price(1).unwrap();
+    other_model.model = "synthetic/other".into();
+    let mut expired = price(1).unwrap();
+    expired.expires_at = NOW;
+    for refused in [price(200).unwrap(), other_model, expired] {
+        let s = Session::open_priced(Some(refused), 60).await;
+        let (provider, count) = s.route().await;
+        assert!(s.call(s.proxy(1, vec![])).await.is_err());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        assert_eq!(s.f.count("coding_agent_calls").await, 0);
+        provider.abort();
+        s.close().await;
+    }
+}
+#[tokio::test]
+async fn proxy_records_the_usage_of_a_refused_answer() {
+    let s = Session::open_proxy(Some(0), true).await;
+    let body = json!({"id":"one","model":"another-model","status":"completed","output":[],
+        "usage":{"input_tokens":120,"output_tokens":7,
+            "input_tokens_details":{"cached_tokens":20,"cache_write_tokens":90}}});
+    let (endpoint, provider, _) = agent::fixture::proxy_response(body.to_string(), 200, None).await;
+    crate::controller_keys::worker_auth::https::proxy::fixture_route(
+        &s.server,
+        s.worker.work(),
+        endpoint,
+    );
+    let reply = s.call(s.proxy(1, vec![])).await.unwrap();
+    assert_eq!(reply.response, Err(agent::AgentError::UnsupportedModel));
+    let evidence = observed(&s).await;
+    assert!(!evidence.completed);
+    assert_eq!(
+        evidence.usage.counts(),
+        [Some(120), Some(7), Some(20), Some(90)]
     );
     provider.abort();
     s.close().await;

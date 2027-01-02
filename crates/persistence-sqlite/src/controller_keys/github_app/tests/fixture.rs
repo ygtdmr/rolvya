@@ -742,8 +742,9 @@ impl Fixture {
                     }
                     .into();
                 }
-                if mode == TRIAL {
-                    // A container needs longer to start than a simulated worker.
+                if mode == TRIAL || mode == "agents-openai-long" {
+                    // A container needs longer to start than a simulated worker, and
+                    // one model call can outlast the usual 60 seconds.
                     t.execution.as_mut().unwrap().resources.timeout_seconds = 600;
                 }
                 t.scope = paths.clone();

@@ -285,7 +285,7 @@ pub(in crate::controller_keys) fn host(
         max_steps: 8,
         max_context: 65536,
         max_output: 65536,
-        max_output_tokens: 8192,
+        max_output_tokens: price::MAX_OUTPUT_TOKENS,
         api,
         cli: if adapter.api() {
             None
@@ -311,13 +311,17 @@ pub(in crate::controller_keys) async fn execute_proxy(
     adapter: Adapter,
     now: i64,
 ) -> CodingResult {
+    run_proxy(worker, adapter, now).await.unwrap()
+}
+pub(in crate::controller_keys) async fn run_proxy(
+    worker: &mut super::super::coding_worker::CodingWorker,
+    adapter: Adapter,
+    now: i64,
+) -> Result<CodingResult, AgentError> {
     let root = tempfile::tempdir().unwrap();
     let remote = host(worker.work(), root.path().join("runtime"), adapter, None);
     let verifier = format!("independent-{}", worker.work().binding.attempt_id.as_str());
-    worker
-        .execute_provider(remote, verifier, now)
-        .await
-        .unwrap()
+    worker.execute_provider(remote, verifier, now).await
 }
 pub(in crate::controller_keys) async fn execute_value(
     worker: &mut super::super::coding_worker::CodingWorker,

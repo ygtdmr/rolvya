@@ -75,12 +75,32 @@ impl Adapter {
         matches!(self, Self::OpenAiApi | Self::AnthropicApi)
     }
 }
+/// Longest time that one model call may take. Answers are not streamed, so this must
+/// cover a full answer of the largest size. The worker keeps its lease alive meanwhile.
+pub(crate) const MODEL_CALL_SECONDS: i64 = 240;
 /// Observed provider measurements, never billing settlement or trusted test evidence.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Counts are kept as the provider reports them. The input of Anthropic excludes cache
+/// reads and writes, the input of OpenAI includes them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Usage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// Absent from records that were sealed before these counts existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+}
+impl Usage {
+    pub(crate) fn counts(&self) -> [Option<u64>; 4] {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        ]
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -179,7 +199,7 @@ impl RemoteCoding {
             max_steps: 8,
             max_context: 65536,
             max_output: 65536,
-            max_output_tokens: 8192,
+            max_output_tokens: price::MAX_OUTPUT_TOKENS,
             #[cfg(test)]
             api: None,
             cli: None,
@@ -222,7 +242,7 @@ impl RemoteCoding {
             || self.max_output > 65536
             || self.max_output == 0
             || self.max_output_tokens == 0
-            || self.max_output_tokens > 8192
+            || self.max_output_tokens > price::MAX_OUTPUT_TOKENS
         {
             return Err(AgentError::ResourceLimit);
         }
@@ -263,20 +283,20 @@ impl super::coding_worker::CodingWorker {
             let request = conversation.request(host.max_context)?;
             let expected =
                 digest(&serde_json::to_vec(&request).map_err(|_| AgentError::InvalidResponse)?);
-            // Each proxy request is bounded below the existing heartbeat interval;
-            // the controller rechecks the current lease before any provider call.
-            let reply = tokio::time::timeout_at(
-                deadline,
-                self.proxy_request(super::proxy::ProxyRequest {
-                    version: 1,
-                    work: self.work().identity.clone(),
-                    step,
-                    previous: previous.clone(),
-                }),
-            )
-            .await
-            .map_err(|_| AgentError::Timeout)?
-            .map_err(|_| AgentError::Scope)?;
+            // A call can outlast the lease, so heartbeats continue while it runs. The
+            // controller checks the current lease before and after the provider call.
+            let call = self.proxy_call(super::proxy::ProxyRequest {
+                version: 1,
+                work: self.work().identity.clone(),
+                step,
+                previous: previous.clone(),
+            });
+            let reply = self
+                .during_provider(
+                    async { call.await.map_err(|_| AgentError::Scope) },
+                    deadline,
+                )
+                .await?;
             if !reply.receipt.execute {
                 return Err(AgentError::Replay);
             }
@@ -344,10 +364,7 @@ impl super::coding_worker::CodingWorker {
             let evidence = ExecutionEvidence {
                 adapter: host.adapter,
                 response_sha256: response.as_ref().ok().map(|v| digest(v)),
-                usage: parsed.as_ref().map(|v| v.usage.clone()).unwrap_or(Usage {
-                    input_tokens: None,
-                    output_tokens: None,
-                }),
+                usage: parsed.as_ref().map(|v| v.usage.clone()).unwrap_or_default(),
                 completed: parsed.is_ok(),
             };
             self.provider_step(AgentOperation::Finish {
@@ -462,10 +479,7 @@ impl super::coding_worker::CodingWorker {
             let evidence = ExecutionEvidence {
                 adapter: host.adapter,
                 response_sha256: output.as_ref().ok().map(|v| v.0.clone()),
-                usage: output.as_ref().map(|v| v.1.clone()).unwrap_or(Usage {
-                    input_tokens: None,
-                    output_tokens: None,
-                }),
+                usage: output.as_ref().map(|v| v.1.clone()).unwrap_or_default(),
                 completed: output.is_ok(),
             };
             self.provider_step(AgentOperation::Finish {

@@ -1,9 +1,10 @@
 //! Per-call evidence under existing attempt authority. Missing completion is an
 //! unknown external effect, never permission to repeat a paid request.
+use super::price::{CallSize, MAX_OUTPUT_TOKENS};
 use super::store::{decode, same};
 use super::*;
 use crate::controller_keys::worker_auth::https::agent::{
-    Adapter, AgentOperation, ExecutionEvidence, StepReceipt,
+    Adapter, AgentOperation, ExecutionEvidence, MODEL_CALL_SECONDS, StepReceipt,
 };
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -18,16 +19,22 @@ struct Call {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<i64>,
 }
+/// Limits that the controller sets for a call that it makes itself.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProxyBounds {
+    pub expires_at: i64,
+    pub request_bytes: u64,
+}
 impl SyntheticCoordinator {
     pub(crate) async fn coding_proxy_in(
         &self,
         c: &mut SqliteConnection,
         l: &LeaseRef,
         op: &AgentOperation,
-        expires_at: i64,
+        bounds: ProxyBounds,
         now: i64,
     ) -> Result<StepReceipt, OrchestrationError> {
-        self.coding_agent_origin_in(c, l, op, now, Some(expires_at))
+        self.coding_agent_origin_in(c, l, op, now, Some(bounds))
             .await
     }
     pub(crate) async fn coding_agent_in(
@@ -68,20 +75,20 @@ impl SyntheticCoordinator {
         l: &LeaseRef,
         op: &AgentOperation,
         now: i64,
-        proxy_expiry: Option<i64>,
+        bounds: Option<ProxyBounds>,
     ) -> Result<StepReceipt, OrchestrationError> {
         let w = self.coding_agent_work_in(c, l, now).await?;
         // No current production provider permits remote consumption with verified
         // isolation AND independently enforceable cost bounds. Private fixtures
         // exercise this implementation; no request object can enable it.
-        #[cfg(not(test))]
-        let terms: Option<i64> = None;
+        let authority = self.coding_authority()?;
+        let terms = authority.model_price.is_some();
         #[cfg(test)]
-        let terms = self.coding_authority()?.agent_maximum;
-        let maximum = terms.ok_or(OrchestrationError::VerificationUnavailable)?;
-        if !(0..=1_000_000).contains(&maximum) {
-            return Err(OrchestrationError::LimitExceeded);
+        let terms = terms || authority.agent_maximum.is_some();
+        if !terms {
+            return Err(OrchestrationError::VerificationUnavailable);
         }
+        let proxy_expiry = bounds.map(|b| b.expires_at);
         let (work, step) = match op {
             AgentOperation::Start { work, step, .. }
             | AgentOperation::Finish { work, step, .. } => (work, *step),
@@ -129,7 +136,9 @@ impl SyntheticCoordinator {
                     return Err(OrchestrationError::ScopeMismatch);
                 }
                 if let Some(expiry) = proxy_expiry
-                    && (expiry <= now || expiry > now.saturating_add(8) || expiry > w.expires_at)
+                    && (expiry <= now
+                        || expiry > now.saturating_add(MODEL_CALL_SECONDS)
+                        || expiry > w.expires_at)
                 {
                     return Err(OrchestrationError::LimitExceeded);
                 }
@@ -138,12 +147,14 @@ impl SyntheticCoordinator {
                     step,
                     adapter: *adapter,
                     request: request_sha256.clone(),
-                    maximum,
+                    maximum: 0,
                     proxy: proxy_expiry.is_some(),
                     expires_at: proxy_expiry,
                 };
                 if let Some(old) = calls.get(usize::from(step) - 1) {
-                    // Replay never extends the original call deadline.
+                    // Replay never extends the original call deadline and never
+                    // changes what was reserved for it.
+                    call.maximum = old.maximum;
                     if old.proxy {
                         call.expires_at = old.expires_at;
                     }
@@ -166,8 +177,24 @@ impl SyntheticCoordinator {
                         }
                     }
                     let admitted = admission::live(c, l, now).await?;
+                    let mut earlier_output = 0;
+                    for previous in &calls {
+                        let evidence = self.agent_observation(c, l, previous).await?;
+                        earlier_output += evidence
+                            .and_then(|e| e.usage.output_tokens)
+                            .unwrap_or(MAX_OUTPUT_TOKENS.into());
+                    }
+                    call.maximum = self.call_maximum(
+                        &w,
+                        bounds.map(|b| CallSize {
+                            request_bytes: b.request_bytes,
+                            earlier_output,
+                        }),
+                        admitted.permit.maximum.ai_api.currency(),
+                        now,
+                    )?;
                     let total = used
-                        .checked_add(maximum)
+                        .checked_add(call.maximum)
                         .ok_or(OrchestrationError::LimitExceeded)?;
                     if total > admitted.permit.maximum.ai_api.minor_units() {
                         return Err(OrchestrationError::LimitExceeded);
@@ -196,7 +223,9 @@ impl SyntheticCoordinator {
                 if call.proxy != proxy_expiry.is_some()
                     || (evidence.completed && evidence.response_sha256.is_none())
                     || call.adapter != evidence.adapter
-                    || [evidence.usage.input_tokens, evidence.usage.output_tokens]
+                    || evidence
+                        .usage
+                        .counts()
                         .iter()
                         .flatten()
                         .any(|v| *v > 1_000_000_000)
@@ -233,10 +262,39 @@ impl SyntheticCoordinator {
         };
         Ok(StepReceipt {
             operation: commitment(&call)?,
-            max_output_tokens: 8192,
+            max_output_tokens: MAX_OUTPUT_TOKENS,
             authorized_minor: call.maximum,
             execute,
         })
+    }
+    fn call_maximum(
+        &self,
+        w: &super::work::CodingWork,
+        size: Option<CallSize>,
+        currency: rolvya_domain::money::Currency,
+        now: i64,
+    ) -> Result<i64, OrchestrationError> {
+        let authority = self.coding_authority()?;
+        let account = w
+            .model_account
+            .as_ref()
+            .ok_or(OrchestrationError::ScopeMismatch)?;
+        let maximum = match &authority.model_price {
+            Some(price) => price.maximum(
+                &account.provider,
+                w.profile.model.as_str(),
+                size.ok_or(OrchestrationError::VerificationUnavailable)?,
+                currency,
+                now,
+            )?,
+            #[cfg(test)]
+            None if authority.agent_maximum.is_some() => authority.agent_maximum.unwrap(),
+            None => return Err(OrchestrationError::VerificationUnavailable),
+        };
+        if !(0..=1_000_000).contains(&maximum) {
+            return Err(OrchestrationError::LimitExceeded);
+        }
+        Ok(maximum)
     }
     async fn proxy_call(
         &self,
@@ -320,6 +378,10 @@ impl SyntheticCoordinator {
     #[cfg(test)]
     pub(crate) fn fixture_agent_enable(&mut self, maximum: i64) {
         self.coding.as_mut().unwrap().agent_maximum = Some(maximum);
+    }
+    #[cfg(test)]
+    pub(crate) fn fixture_model_price(&mut self, price: super::price::ModelPrice) {
+        self.coding.as_mut().unwrap().model_price = Some(price);
     }
 }
 

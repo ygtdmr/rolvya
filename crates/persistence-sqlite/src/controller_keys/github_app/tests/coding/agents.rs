@@ -134,7 +134,7 @@ async fn coding_proxy_claim_permission_does_not_grant_model_use() {
 }
 #[tokio::test]
 async fn coding_proxy_call_observation_cannot_be_written_by_worker() {
-    let s = Session::open(Some(0)).await;
+    let s = Session::open_limited(Some(0), false, false, false, None, Some(240)).await;
     let mut co =
         s.f.bootstrap
             .coding_coordinator(&s.f.project, &s.f.policy, Limits::default())
@@ -142,9 +142,24 @@ async fn coding_proxy_call_observation_cannot_be_written_by_worker() {
             .unwrap();
     co.fixture_agent_enable(0);
     let now = s.f.clock.now().unwrap();
+    let bounds = crate::orchestration::coding::provider_execution::ProxyBounds {
+        expires_at: now + agent::MODEL_CALL_SECONDS,
+        request_bytes: 1000,
+    };
     let mut tx = s.f.store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    for outside in [now, bounds.expires_at + 1] {
+        let bounds = crate::orchestration::coding::provider_execution::ProxyBounds {
+            expires_at: outside,
+            ..bounds
+        };
+        assert!(
+            co.coding_proxy_in(&mut tx, &s.lease, &s.start(1), bounds, now)
+                .await
+                .is_err()
+        );
+    }
     let receipt = co
-        .coding_proxy_in(&mut tx, &s.lease, &s.start(1), now + 8, now)
+        .coding_proxy_in(&mut tx, &s.lease, &s.start(1), bounds, now)
         .await
         .unwrap();
     assert!(receipt.execute);
@@ -155,7 +170,7 @@ async fn coding_proxy_call_observation_cannot_be_written_by_worker() {
     assert_eq!(s.f.count("coding_agent_observations").await, 0);
     let mut tx = s.f.store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     assert!(
-        !co.coding_proxy_in(&mut tx, &s.lease, &s.start(1), now + 8, now)
+        !co.coding_proxy_in(&mut tx, &s.lease, &s.start(1), bounds, now)
             .await
             .unwrap()
             .execute
@@ -209,14 +224,35 @@ impl Session {
     async fn open_proxy_expiry(maximum: Option<i64>, proxy: bool, expire_at_io: bool) -> Self {
         Self::open_mode(maximum, proxy, expire_at_io, false).await
     }
+    /// With calculated prices instead of a fixed amount, and a limit for each call.
+    async fn open_priced(
+        price: Option<crate::orchestration::coding::price::ModelPrice>,
+        seconds: u64,
+    ) -> Self {
+        let fixed = price.is_none().then_some(0);
+        Self::open_limited(fixed, true, false, false, price, Some(seconds)).await
+    }
     async fn open_mode(
         maximum: Option<i64>,
         proxy: bool,
         expire_at_io: bool,
         qualified: bool,
     ) -> Self {
+        let seconds = expire_at_io.then_some(8);
+        Self::open_limited(maximum, proxy, expire_at_io, qualified, None, seconds).await
+    }
+    async fn open_limited(
+        maximum: Option<i64>,
+        proxy: bool,
+        expire_at_io: bool,
+        qualified: bool,
+        price: Option<crate::orchestration::coding::price::ModelPrice>,
+        seconds: Option<u64>,
+    ) -> Self {
         let f = Fixture::new_coding_mode(if qualified {
             "agents-openai-fargate"
+        } else if seconds.is_some_and(|n| n > 60) {
+            "agents-openai-long"
         } else {
             "agents-openai"
         })
@@ -229,6 +265,9 @@ impl Session {
             .unwrap();
         if let Some(n) = maximum {
             co.fixture_agent_enable(n)
+        }
+        if let Some(price) = price {
+            co.fixture_model_price(price)
         }
         if expire_at_io {
             let clock = f.clock.clone();
@@ -248,7 +287,8 @@ impl Session {
                 }
             }));
         }
-        let mut net = CodingNetwork::new(
+        use crate::controller_keys::worker_auth::https::ResourceLimits;
+        let mut net = CodingNetwork::limited(
             &f.bootstrap,
             Arc::new(f.policy.fixture_reuse(synthetic::Authority {
                 coding_agents: true,
@@ -257,6 +297,8 @@ impl Session {
             })),
             f.clock.clone(),
             co,
+            "localhost",
+            seconds.map_or_else(ResourceLimits::default, ResourceLimits::fixture_model_call),
         )
         .await;
         if proxy {
@@ -327,6 +369,7 @@ impl Session {
                 usage: agent::Usage {
                     input_tokens: Some(10),
                     output_tokens: Some(5),
+                    ..Default::default()
                 },
                 completed,
             },
@@ -743,6 +786,11 @@ async fn coding_agent_provider_failures_never_retry_or_accept() {
             429,
             json!({"error":{"type":"rate_limit_error"}}),
             agent::AgentError::RateLimited,
+        ),
+        (
+            400,
+            json!({"error":{"type":"invalid_request_error","message":"You have reached your specified API usage limits. Access returns later."}}),
+            agent::AgentError::Quota,
         ),
         (
             503,

@@ -32,7 +32,9 @@ impl ProviderProxy {
         bootstrap: &crate::controller_keys::ControllerBootstrap,
     ) -> Result<Self, ErrorCode> {
         Ok(Self {
-            slots: tokio::sync::Semaphore::new(8),
+            // Half of the default connections: a worker uses one for its call and one
+            // for its heartbeats, so calls of other workers never use these up.
+            slots: tokio::sync::Semaphore::new(32),
             #[cfg(test)]
             qualifications: Default::default(),
             broker: crate::controller_keys::secret_broker::SecretBroker::open(bootstrap)
@@ -138,11 +140,11 @@ use super::super::{
     WorkerTransport,
 };
 use super::agent::{
-    Adapter, AgentError, AgentOperation, ExecutionEvidence, Usage, api::ProxyConversation,
+    Adapter, AgentError, AgentOperation, ExecutionEvidence, api::ProxyConversation,
 };
 use crate::admission::LeaseRef;
 use crate::controller_keys::{ControllerKey, secret_broker as broker};
-use crate::orchestration::coding::work::CodingWork;
+use crate::orchestration::coding::{provider_execution::ProxyBounds, work::CodingWork};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use sqlx::SqliteConnection;
 use std::time::Duration;
@@ -456,9 +458,10 @@ impl super::server::HttpsWorkerServer {
         let body = conversation
             .request()
             .map_err(|_| ErrorCode::InvalidArtifact)?;
-        let sha = super::agent::digest(
-            &serde_json::to_vec(&body).map_err(|_| ErrorCode::InvalidArtifact)?,
-        );
+        let encoded = serde_json::to_vec(&body).map_err(|_| ErrorCode::InvalidArtifact)?;
+        let sha = super::agent::digest(&encoded);
+        let request_bytes = encoded.len() as u64;
+        drop(encoded);
         read.commit()
             .await
             .map_err(|_| ErrorCode::TransientStorage)?;
@@ -487,7 +490,16 @@ impl super::server::HttpsWorkerServer {
             .await
             .map_err(|_| ErrorCode::ConflictingReplay)?;
         }
-        let expires = now.saturating_add(8).min(work.expires_at);
+        // The answer is withheld once the worker's credential has expired, so the call
+        // may not outlast it.
+        let expires = now
+            .saturating_add(self.transport.limits.model_call_seconds as i64)
+            .min(work.expires_at)
+            .min(cur.metadata.expires_at);
+        let bounds = ProxyBounds {
+            expires_at: expires,
+            request_bytes,
+        };
         let io_deadline =
             tokio::time::Instant::now() + Duration::from_secs((expires - now).max(0) as u64);
         let op = AgentOperation::Start {
@@ -497,7 +509,7 @@ impl super::server::HttpsWorkerServer {
             request_sha256: sha.clone(),
         };
         let receipt = co
-            .coding_proxy_in(&mut tx, &lease, &op, expires, now)
+            .coding_proxy_in(&mut tx, &lease, &op, bounds, now)
             .await
             .map_err(|_| ErrorCode::Unavailable)?;
         co.coding_checkpoint("proxy-intent-before")
@@ -602,9 +614,12 @@ impl super::server::HttpsWorkerServer {
         let evidence = ExecutionEvidence {
             adapter,
             response_sha256: response.as_ref().ok().map(|v| super::agent::digest(v)),
-            usage: parsed.as_ref().cloned().unwrap_or(Usage {
-                input_tokens: None,
-                output_tokens: None,
+            // A refused answer is billed as well, so its usage is recorded too.
+            usage: parsed.as_ref().ok().cloned().unwrap_or_else(|| {
+                response
+                    .as_ref()
+                    .map(|raw| super::agent::api::reported_usage(raw))
+                    .unwrap_or_default()
             }),
             completed: parsed.is_ok(),
         };
@@ -625,7 +640,7 @@ impl super::server::HttpsWorkerServer {
             &mut tx,
             &permit.lease,
             &op,
-            expires,
+            bounds,
             self.security.now().map_err(|_| ErrorCode::Unavailable)?,
         )
         .await

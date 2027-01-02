@@ -2,17 +2,29 @@
 
 Current authoritative decision cross-check: 2026-10-26 (see current ADRs; earlier sections are chronological historical checkpoints).
 
-## Worker network test passed at AWS, trial program written (2027-01-01; branch `feat/worker-trial`)
+## Limits of a model call (2027-01-02; branch `feat/model-call-bounds`)
 
-For [#58](https://github.com/ygtdmr/rolvya/issues/58), with the Owner's approval for the run. **Production launch stays closed, and no worker has proved its identity at AWS.**
+First part of [#59](https://github.com/ygtdmr/rolvya/issues/59). **No real model has been called, and production still refuses every model call.** Concerns budget and provider access.
+
+- A model call may take 240 seconds instead of 8. The worker keeps its lease with heartbeats meanwhile. All other worker requests keep their 10 seconds.
+- The controller calculates the most that a call can cost from the exact request and dated prices, and reserves it before the call. Without valid prices it refuses, and nothing installs prices in production yet.
+- Used-up credit and spending limits of Anthropic and OpenAI are recognized and differ from limits on the request rate.
+- Cache reads and writes are recorded beside input and output, also for refused answers, so that usage can later be compared with the bill. See [the rules](../development/scoped-provider-proxy.md#price-limit-and-usage-of-a-call-2027-01-02).
+- Found: a worker's credential ends after 15 minutes and is not renewed, so a run of several long calls can end too early.
+- Next, each with its own decision of the Owner: how provider keys are stored and how the Owner permits model calls on a running controller, then a small paid trial.
+
+## Trial with a real worker passed at AWS (2027-01-01; merged in PRs #135 to #138)
+
+For [#58](https://github.com/ygtdmr/rolvya/issues/58), with the Owner's approval for each run. **Production launch stays closed.** #58 is closed.
 
 - A task reaches only the worker port of a real installed controller. The controller's permissions work at AWS, and Fargate allows the filter for verification commands. [Results](../operations/aws-qualification.md#results).
 - Everything at AWS was deleted, and the listener's setting was removed from the host. Estimated spend: at most 0.14 USD. The actual cost is still to be read.
-- Next: a [trial with a real worker](../operations/aws-worker-trial.md) and scripted model answers. On 2027-01-01 the Owner chose a separate trial program. It is written as test code that no normal build contains, and passes against a simulated AWS: one result accepted after the signed report, one wrong result refused, nothing left. No worker has run with it at AWS yet. `qualify.py trial` creates and deletes its environment, tested the same way.
+- Next: a [trial with a real worker](../operations/aws-worker-trial.md) and scripted model answers. On 2027-01-01 the Owner chose a separate trial program. It is written as test code that no normal build contains, and passes against a simulated AWS: one result accepted after the signed report, one wrong result refused, nothing left. `qualify.py trial` creates and deletes its environment, tested the same way.
 - Writing the trial found two [timing problems](../operations/aws-worker-trial.md#what-writing-it-already-showed). Both task programs now wait 2 seconds between reading their secret and the first request, because an earlier request was refused for good. Open: a good report cannot be accepted any more once the controller has seen its verifier stop.
 - **The first paid run on 2027-01-01 failed before any task started** and cost at most 0.06 USD; nothing was left. Two checks expected answers that AWS never gives, which would have stopped every real worker. Both are corrected and the simulated AWS now answers like the real one. See [the results](../operations/aws-worker-trial.md#results).
 - **The second paid run on the same day also failed before any task started** and cost at most 0.07 USD; nothing was left. The controller used the new role of the attempt before AWS could. It now repeats the identical launch after exactly this refusal, see [the rule](../development/aws-fargate-launch-recovery.md). Security-relevant: until now a launch was never repeated. Before a third run, a more realistic simulation also showed that no worker could connect to an IPv6 address of its controller; corrected.
-- **The third paid run on the same day started both workers, but brought no result** and cost at most 0.09 USD; nothing was left. The released worker refused the trial's made-up model provider, which only test builds accepted. That exception is removed, the simulation now runs the released worker, and both programs name the reason of their end in the exit code, see [the results](../operations/aws-worker-trial.md#results). A fourth run needs a new approval.
+- **The third paid run on the same day started both workers, but brought no result** and cost at most 0.09 USD; nothing was left. The released worker refused the trial's made-up model provider, which only test builds accepted. That exception is removed, the simulation now runs the released worker, and both programs name the reason of their end in the exit code, see [the results](../operations/aws-worker-trial.md#results).
+- **The fourth run on the same day passed** and cost at most 0.12 USD; nothing was left. Two workers proved their identity and did their work at AWS, one result was accepted after its signed report and a changed one rejected. The model answers were scripted.
 
 ## Test of the worker network at AWS (2026-12-30; merged in PR #133 at `7bb3854`)
 
